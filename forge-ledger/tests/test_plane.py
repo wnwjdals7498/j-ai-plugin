@@ -619,6 +619,40 @@ class PlaneWorkWritesTest(unittest.TestCase):
         self.assertEqual(updated["state"], "s1")
         self.assertEqual(len(self.server.requests), 1)
 
+    def test_update_item_sends_blank_description_without_mutating_fields(self) -> None:
+        for blank in ("", "  \n"):
+            with self.subTest(blank=blank):
+                fields = {"description_html": blank, "state": "s1"}
+                self.client.update_item("p1", "i1", fields)
+                self.assertEqual(
+                    self._last(),
+                    (
+                        "PATCH",
+                        f"{_BASE}p1/work-items/i1/",
+                        {
+                            "description_html": "<p></p>",
+                            "state": "s1",
+                        },
+                    ),
+                )
+                self.assertEqual(fields, {"description_html": blank, "state": "s1"})
+
+    def test_update_item_description_sends_blank_description(self) -> None:
+        self.server.item = {"id": "i1", "updated_at": "t", "description_html": "<p>old</p>"}
+        for blank in ("", "  \n"):
+            with self.subTest(blank=blank):
+                self.client.update_item_description("p1", "i1", blank, expected_updated_at="t")
+                self.assertEqual(
+                    self._last(),
+                    (
+                        "PATCH",
+                        f"{_BASE}p1/work-items/i1/",
+                        {
+                            "description_html": "<p></p>",
+                        },
+                    ),
+                )
+
     def test_update_item_rejects_other_keys_before_any_request(self) -> None:
         for fields in ({"name": "x"}, {"state": "s1", "priority": "high"}, {"updated_at": "t"}):
             with self.subTest(fields=fields):
