@@ -521,11 +521,10 @@ class PlaneClient:
         external_source: Optional[str] = None,
         external_id: Optional[str] = None,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "name": name,
-            "description_html": description_html,
-            "labels": list(label_ids),
-        }
+        payload: dict[str, Any] = {"name": name, "labels": list(label_ids)}
+        # Plane은 빈 description_html을 "Invalid HTML passed"(400)로 거부하므로 본문이 없으면 보내지 않는다.
+        if description_html.strip():
+            payload["description_html"] = description_html
         optional = {
             "parent": parent,
             "state": state,
