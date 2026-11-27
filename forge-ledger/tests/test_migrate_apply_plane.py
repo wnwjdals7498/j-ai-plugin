@@ -14,9 +14,10 @@ from ledger.cli import main
 from ledger.flows import FlowError
 from ledger.migrate import ApplyPlan, load_manifest
 from ledger.migrate_apply import AppliedState, Outcome, apply_git, apply_plane, plan_apply, run_apply
-from ledger.plane import PlaneUnavailable
+from ledger.plane import PlaneClient, PlaneSettings, PlaneUnavailable
 from ledger.statusmap import STATUS_MAP, pick_state
-from tests.fakes import FakePlane
+from tests.fakes import FakePlane, FakePlaneServer
+from tests.test_plane import TEST_TOKEN
 from tests.test_migrate_apply_git import _ApplyCase
 
 _P = "pmt:demo"
@@ -669,6 +670,22 @@ class ConflictTest(_PlaneCase):
         self.assertEqual(item["parent"], self.by_key(_W1)["id"])
         self.assertEqual(len(self.method_calls("update_item")), 1)
         self.assert_all_same()
+
+    def test_blank_manifest_description_updates_once(self) -> None:
+        server = FakePlaneServer()
+        self.addCleanup(server.close)
+        client = PlaneClient(PlaneSettings(base_url=server.base_url, workspace="forge", token=TEST_TOKEN))
+        original_update = self.plane.update_item
+
+        def update_via_client(project_id: str, item_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+            client.update_item(project_id, item_id, fields)
+            return original_update(project_id, item_id, server.requests[-1].json)
+
+        _record(self.data, _I1).update(description_html="", status="Done")
+        with patch.object(self.plane, "update_item", side_effect=update_via_client):
+            self.assert_all_same(**{_I1: "updated"})
+            self.assertEqual(self.by_key(_I1)["description_html"], "<p></p>")
+            self.assert_all_same()
 
     def test_renamed_record_is_a_conflict_because_names_cannot_be_updated(self) -> None:
         _record(self.data, _I1).update(name="새 이름", description_html="<p>새 설명</p>")

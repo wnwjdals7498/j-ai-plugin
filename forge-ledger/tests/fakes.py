@@ -354,6 +354,15 @@ class FakePlaneServer:
                     return
 
                 if method == "PATCH":
+                    if (
+                        len(parts) >= 2
+                        and parts[-2] == "work-items"
+                        and isinstance(parsed_json, dict)
+                        and isinstance(parsed_json.get("description_html"), str)
+                        and not parsed_json["description_html"].strip()
+                    ):
+                        self._send_json(400, {"non_field_errors": ["Invalid HTML passed"]})
+                        return
                     pid = parts[-3] if len(parts) >= 3 else ""
                     item_id = parts[-1]
                     if owner.item is not None:

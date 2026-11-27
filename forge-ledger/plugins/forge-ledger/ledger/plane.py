@@ -28,6 +28,8 @@ _FORMAT_ERROR = "Plane 응답 형식 오류"
 _LIST_FORMAT_ERROR = "Plane 목록 응답 형식 오류"
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ITEM_CODE_RE = re.compile(r"(.+)-([0-9]+)")
+# Plane은 빈 HTML을 거부하므로 수정 시 기본 빈 본문으로 실제 내용을 비운다.
+_EMPTY_DESCRIPTION_HTML = "<p></p>"
 _UPDATABLE_ITEM_FIELDS = frozenset(
     {"state", "assignees", "labels", "parent", "description_html", "external_source", "external_id"}
 )
@@ -538,10 +540,14 @@ class PlaneClient:
     def update_item(self, project_id: str, item_id: str, fields: dict[str, Any]) -> dict[str, Any]:
         """허용한 필드만 PATCH한다. `None` 값은 그 필드를 비운다."""
         check_update_fields(fields)
+        payload = dict(fields)
+        description = payload.get("description_html")
+        if isinstance(description, str) and not description.strip():
+            payload["description_html"] = _EMPTY_DESCRIPTION_HTML
         return self._request_dict(
             "PATCH",
             self._projects_path(project_id, "work-items", item_id),
-            payload=dict(fields),
+            payload=payload,
         )
 
     def find_item_by_external(self, project_id: str, source: str, external_id: str) -> Optional[dict[str, Any]]:
@@ -604,5 +610,5 @@ class PlaneClient:
         return self._request_dict(
             "PATCH",
             self._projects_path(project_id, "work-items", item_id),
-            payload={"description_html": html},
+            payload={"description_html": html if html.strip() else _EMPTY_DESCRIPTION_HTML},
         )
