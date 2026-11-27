@@ -597,10 +597,11 @@ class PlaneWorkWritesTest(unittest.TestCase):
     def test_create_item_sends_only_given_options(self) -> None:
         self.client.create_item("p1", "W1", "<p>b</p>", [])
         self.assertEqual(self._last()[2], {"name": "W1", "description_html": "<p>b</p>", "labels": []})
-        self.client.create_item("p1", "W2", "", [], external_id="pmt:s/W2")
-        self.assertEqual(
-            self._last()[2], {"name": "W2", "description_html": "", "labels": [], "external_id": "pmt:s/W2"}
-        )
+        # 실서버(Plane v1.5)는 빈 description_html을 "Invalid HTML passed"(400)로 거부한다. 빈 본문은 보내지 않는다.
+        for blank in ("", "  \n"):
+            with self.subTest(blank=blank):
+                self.client.create_item("p1", "W2", blank, [], external_id="pmt:s/W2")
+                self.assertEqual(self._last()[2], {"name": "W2", "labels": [], "external_id": "pmt:s/W2"})
 
     def test_update_item_patches_allowed_fields(self) -> None:
         fields: dict[str, Any] = {

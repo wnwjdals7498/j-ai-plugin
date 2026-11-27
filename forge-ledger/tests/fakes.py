@@ -271,6 +271,13 @@ class FakePlaneServer:
                         return
                     if clean_path.endswith("/work-items/"):
                         pid = parts[-2] if len(parts) >= 2 else ""
+                        # 실서버는 lxml로 파싱하지 못하는 빈 HTML을 거부한다(Plane v1.5 issue 직렬화기).
+                        if (
+                            isinstance(parsed_json, dict)
+                            and str(parsed_json.get("description_html", "x")).strip() == ""
+                        ):
+                            self._send_json(400, {"non_field_errors": ["Invalid HTML passed"]})
+                            return
                         if (
                             isinstance(parsed_json, dict)
                             and parsed_json.get("external_source") is not None
