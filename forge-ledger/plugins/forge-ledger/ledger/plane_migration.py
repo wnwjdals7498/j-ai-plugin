@@ -5,17 +5,22 @@ import html
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, Optional, cast
 
 from ledger.adapters import Marker, StateKind, StateRef
 from ledger.documents import PlanDoc
 from ledger.migration_target import DecisionSection, DesiredItem, TargetItem
 from ledger.plane import PlaneLike
-from ledger.plane_tracker import pick_state
+from ledger.plane_tracker import LABEL_COLOR, pick_state
 from ledger.statusmap import STATUS_MAP
 from ledger.sections import split_html_headings, split_html_sections
 
 _TAG_RE = re.compile(r"<[^>]+>")
+
+
+def plain_text(source: str) -> str:
+    return " ".join(html.unescape(_TAG_RE.sub(" ", source)).split())
 
 
 class PlaneDecisionCodec:
@@ -24,7 +29,7 @@ class PlaneDecisionCodec:
         return "".join(f"<p>{html.escape(p, quote=False).replace(chr(10), '<br>')}</p>" for p in paragraphs)
 
     def plain_text(self, source: str) -> str:
-        return " ".join(html.unescape(_TAG_RE.sub(" ", source)).split())
+        return plain_text(source)
 
     def decision_sections(self, doc: PlanDoc) -> dict[str, DecisionSection]:
         headings = split_html_headings(doc.raw)
@@ -54,10 +59,12 @@ class PlaneMigration(PlaneDecisionCodec):
 
     def __init__(self, client: PlaneLike) -> None:
         self.client = client
+        self._project_id = ""
         self._states: list[dict[str, Any]] = []
         self._label_ids: dict[str, str] = {}
 
     def snapshot(self, project_id: str) -> list[TargetItem]:
+        self._project_id = project_id
         items = self.client.list_items(project_id)
         self._states = self.client.list_states(project_id)
         self._label_ids = {str(label["name"]): str(label["id"]) for label in self.client.list_labels(project_id)}
@@ -108,3 +115,46 @@ class PlaneMigration(PlaneDecisionCodec):
             and {str(i) for i in raw.get("labels") or []} == {self._label_ids[n] for n in desired.labels}
             and (raw.get("parent") or None) == parent_id
         )
+
+    def name_matches(self, item: TargetItem, name: str) -> bool:
+        return cast(Mapping[str, Any], item.handle).get("name") == name
+
+    def reload(self, item_id: str) -> TargetItem:
+        return plane_target_item(self.client.get_item(self._project_id, item_id))
+
+    def _labels(self, names: tuple[str, ...]) -> list[str]:
+        for name in names:
+            if name not in self._label_ids:
+                label = self.client.create_label(self._project_id, name, LABEL_COLOR)
+                self._label_ids[name] = str(label["id"])
+        return [self._label_ids[name] for name in names]
+
+    def create_item(
+        self, project_id: str, desired: DesiredItem, parent_id: Optional[str], marker: Marker
+    ) -> TargetItem:
+        labels = self._labels(desired.labels)
+        return plane_target_item(
+            self.client.create_item(
+                project_id, desired.name, desired.body, labels, parent=parent_id, state=desired.state.id,
+                external_source=marker.source, external_id=marker.key,
+            )
+        )
+
+    def update_item(self, item: TargetItem, desired: DesiredItem, parent_id: Optional[str]) -> TargetItem:
+        fields = {
+            "state": desired.state.id,
+            "labels": self._labels(desired.labels),
+            "parent": parent_id,
+            "description_html": desired.body,
+        }
+        return plane_target_item(self.client.update_item(self._project_id, item.id, fields))
+
+    def attach_marker(self, item: TargetItem, marker: Marker) -> TargetItem:
+        return plane_target_item(
+            self.client.update_item(
+                self._project_id, item.id, {"external_source": marker.source, "external_id": marker.key}
+            )
+        )
+
+    def with_marker(self, item: TargetItem, marker: Marker) -> TargetItem:
+        return replace(item, marker=marker, marked=True)

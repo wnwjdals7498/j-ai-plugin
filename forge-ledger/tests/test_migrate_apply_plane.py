@@ -270,6 +270,16 @@ class StatusMapTest(unittest.TestCase):
 
 
 class FullSampleTest(_PlaneCase):
+    def test_resumes_a_half_written_record_from_the_old_code(self):
+        self.assertEqual(self.apply_actions()[_I3], "created")
+        data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        data["entries"][_I3]["remote_updated_at"] = ""
+        self.state_path.write_text(json.dumps(data), encoding="utf-8")
+        before = len(self.stored())
+        _record(self.data, _I3)["description_html"] = "<p>바뀐 설명</p>"
+        self.assertEqual(self.apply_actions()[_I3], "updated")
+        self.assertEqual(len(self.stored()), before)
+
     def test_everything_is_created_with_parents_states_labels_and_markers(self) -> None:
         outcomes = self.run_plane()
         self.assertEqual({k: o.action for k, o in outcomes.items()}, dict.fromkeys(_PLANE_KEYS, "created"))

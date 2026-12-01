@@ -3,7 +3,7 @@ import json
 import unittest
 
 from ledger.plane_documents import plane_doc
-from ledger.adapters import StateRef
+from ledger.adapters import Marker, StateRef
 from ledger.plane_migration import PlaneDecisionCodec, PlaneMigration, plane_target_item
 from tests.fakes import FakePlane
 
@@ -86,3 +86,40 @@ class PlaneMigrationTest(unittest.TestCase):
             {"name": "n", "status": "Planned", "labels": ["unknown"], "description_html": "<p>d</p>"}, state
         )
         self.assertFalse(migration.matches(item, unknown, None))
+
+    def test_item_write_methods_and_marker_preview(self):
+        client = FakePlane()
+        project_id = client.create_project("test", "TEST")["id"]
+        migration = PlaneMigration(client)
+        migration.snapshot(project_id)
+        state = migration.resolve_state(project_id, "unstarted")
+        desired = migration.desired({"name": "n", "status": "Planned", "labels": ["new"],
+                                     "description_html": "<p>d</p>"}, state)
+        raw = client.create_item(project_id, "old", "", [])
+        item = plane_target_item(raw)
+        marker = Marker("source", "key")
+        client.calls.clear()
+        preview = migration.with_marker(item, marker)
+        self.assertEqual((preview.marker, preview.marked), (marker, True))
+        self.assertFalse([c for c in client.calls if c[0] in ("create_item", "update_item", "create_label")])
+        attached = migration.attach_marker(item, marker)
+        self.assertEqual(list([c for c in client.calls if c[0] == "update_item"][-1][3]),
+                         ["external_source", "external_id"])
+        migration.update_item(attached, desired, None)
+        self.assertEqual(list([c for c in client.calls if c[0] == "update_item"][-1][3]),
+                         ["state", "labels", "parent", "description_html"])
+        other = Marker("source", "other")
+        created = migration.create_item(project_id, desired, None, other)
+        self.assertEqual(created.marker, other)
+
+    def test_missing_parent_does_not_match_empty_remote_parent(self):
+        client = FakePlane()
+        project_id = client.create_project("test", "TEST")["id"]
+        migration = PlaneMigration(client)
+        migration.snapshot(project_id)
+        state = migration.resolve_state(project_id, "unstarted")
+        desired = migration.desired({"name": "n", "status": "Planned", "labels": [],
+                                     "description_html": "", "parent": "parent"}, state)
+        item = plane_target_item({"id": "i", "name": "n", "description_html": "", "state": state.id,
+                                  "labels": [], "parent": ""})
+        self.assertFalse(migration.matches(item, desired, None))
