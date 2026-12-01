@@ -1,0 +1,237 @@
+{
+  "version": 1,
+  "slug": "demo",
+  "source_dir": "~/src",
+  "records": [
+    {
+      "key": "pmt:demo/project",
+      "kind": "project",
+      "body_md": "# 목표\n",
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/D1",
+      "kind": "decision",
+      "date": "2026-11-20",
+      "status": "대체",
+      "title": "첫 결정",
+      "detail": "첫 결정의 근거 <b> & 둘\n다음 줄",
+      "redactions": [],
+      "replaced_by": "pmt:demo/D2"
+    },
+    {
+      "key": "pmt:demo/D2",
+      "kind": "decision",
+      "date": "2026-11-22",
+      "status": "승인",
+      "title": "둘째 결정",
+      "detail": "둘째 결정의 근거 <b> & 둘\n다음 줄",
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/D3",
+      "kind": "decision",
+      "date": "2026-11-21",
+      "status": "폐기",
+      "title": "셋째 결정",
+      "detail": "셋째 결정의 근거 <b> & 둘\n다음 줄",
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/F1",
+      "kind": "fact",
+      "date": "2026-11-20",
+      "status": "Active",
+      "text": "사실 | 파이프",
+      "ref": "PR",
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/F7",
+      "kind": "fact",
+      "date": "2026-11-21",
+      "status": "Active",
+      "text": "일곱째",
+      "ref": "PR",
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/resources/derived/a.txt",
+      "kind": "resource",
+      "path": "derived/a.txt",
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/B1",
+      "kind": "backlog",
+      "name": "백로그 하나",
+      "status": "Active",
+      "labels": [
+        "backlog",
+        "kind:req"
+      ],
+      "description_html": "<h2>기본 내용</h2><p>백로그 하나 설명</p>",
+      "link_to": null,
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/B1#c1",
+      "kind": "comment",
+      "item": "pmt:demo/B1",
+      "at": "2026-11-20T08:00",
+      "body_html": "<p>백로그 댓글</p>",
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/_default/Work1-1#c10",
+      "kind": "comment",
+      "item": "pmt:demo/_default/Work1-1",
+      "at": "2026-11-23T12:00",
+      "body_html": "<p>열째</p>",
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/_default/Work1-1#c2",
+      "kind": "comment",
+      "item": "pmt:demo/_default/Work1-1",
+      "at": "2026-11-22 11:00",
+      "body_html": "<p>둘째</p>",
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/_default/Work1-1#c1",
+      "kind": "comment",
+      "item": "pmt:demo/_default/Work1-1",
+      "at": "2026-11-22T10:00",
+      "body_html": "<p>첫째</p>",
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/_default/Work1-5",
+      "kind": "item",
+      "name": "깊이 셋",
+      "status": "Planned",
+      "labels": [
+        "kind:job"
+      ],
+      "description_html": "<h2>기본 내용</h2><p>깊이 셋 설명</p>",
+      "link_to": null,
+      "redactions": [],
+      "blocked_by": [],
+      "parent": "pmt:demo/_default/Work1-2"
+    },
+    {
+      "key": "pmt:demo/_default/Work1-2",
+      "kind": "item",
+      "name": "손자",
+      "status": "Paused",
+      "labels": [
+        "kind:test"
+      ],
+      "description_html": "<h2>기본 내용</h2><p>손자 설명</p>",
+      "link_to": null,
+      "redactions": [],
+      "blocked_by": [
+        "pmt:demo/_default/Work1-3",
+        "pmt:demo/_default/Work1-4"
+      ],
+      "parent": "pmt:demo/_default/Work1-1"
+    },
+    {
+      "key": "pmt:demo/_default/Work1-1",
+      "kind": "item",
+      "name": "자식",
+      "status": "In Progress",
+      "labels": [
+        "kind:job"
+      ],
+      "description_html": "<h2>기본 내용</h2><p>자식 설명</p>",
+      "link_to": null,
+      "redactions": [],
+      "blocked_by": [],
+      "parent": "pmt:demo/_default/Work1"
+    },
+    {
+      "key": "pmt:demo/_default/Work1-3",
+      "kind": "item",
+      "name": "실패한 일",
+      "status": "Failed",
+      "labels": [
+        "kind:job"
+      ],
+      "description_html": "<h2>기본 내용</h2><p>실패한 일 설명</p>",
+      "link_to": null,
+      "redactions": [],
+      "blocked_by": [],
+      "parent": "pmt:demo/_default/Work1"
+    },
+    {
+      "key": "pmt:demo/_default/Work1-4",
+      "kind": "item",
+      "name": "건너뛴 일",
+      "status": "Skipped",
+      "labels": [],
+      "description_html": "<h2>기본 내용</h2><p>건너뛴 일 설명</p>",
+      "link_to": null,
+      "redactions": [],
+      "blocked_by": [],
+      "parent": "pmt:demo/_default/Work2"
+    },
+    {
+      "key": "pmt:demo/_default/Work1",
+      "kind": "work",
+      "name": "일 하나",
+      "status": "Done",
+      "labels": [
+        "work"
+      ],
+      "description_html": "<h2>기본 내용</h2><p>일 하나 설명</p>",
+      "link_to": null,
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/_default/Work2",
+      "kind": "work",
+      "name": "일 둘",
+      "status": "Planned",
+      "labels": [
+        "work"
+      ],
+      "description_html": "<h2>기본 내용</h2><p>일 둘 설명</p>",
+      "link_to": null,
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/_default/Work1#c1",
+      "kind": "comment",
+      "item": "pmt:demo/_default/Work1",
+      "at": "2026-11-24T09:00",
+      "body_html": "<p>Work 댓글</p>",
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/B2",
+      "kind": "backlog",
+      "name": "백로그 둘",
+      "status": "Done",
+      "labels": [
+        "backlog"
+      ],
+      "description_html": "<h2>기본 내용</h2><p>백로그 둘 설명</p>",
+      "link_to": null,
+      "redactions": []
+    },
+    {
+      "key": "pmt:demo/B3",
+      "kind": "backlog",
+      "name": "백로그 셋",
+      "status": "폐기",
+      "labels": [
+        "backlog"
+      ],
+      "description_html": "<h2>기본 내용</h2><p>백로그 셋 설명</p>",
+      "link_to": null,
+      "redactions": []
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+[
+  [
+    "preview",
+    [
+      0,
+      "이전 미리 보기: demo\n\n종류별 개수\n- project: 1\n- work: 2\n- item: 5\n- comment: 5\n- backlog: 3\n- decision: 3\n- fact: 2\n- resource: 1\n\n적용 계획\n- 새로 만들 것: 22\n- 바꿀 것: 0\n- 그대로 둘 것: 0\n- 충돌: 0\n\n충돌(덮어쓰지 않음)\n- 없음\n\n기존 항목에 연결(link_to)\n- 없음\n\n치환 목록\n- 없음\n\n레코드 견본\n- [project] pmt:demo/project: # 목표\n- [work] pmt:demo/_default/Work1: 일 하나\n- [item] pmt:demo/_default/Work1-5: 깊이 셋\n- [comment] pmt:demo/B1#c1: <p>백로그 댓글</p>\n- [backlog] pmt:demo/B1: 백로그 하나\n- [decision] pmt:demo/D1: 첫 결정\n- [fact] pmt:demo/F1: 사실 | 파이프\n- [resource] pmt:demo/resources/derived/a.txt: derived/a.txt\n",
+      ""
+    ]
+  ],
+  [
+    "apply",
+    [
+      0,
+      "종류 | 새로 만듦 | 바꿈 | 그대로 | 충돌\n--- | --- | --- | --- | ---\nproject | 1 | 0 | 0 | 0\ndecision | 3 | 0 | 0 | 0\nfact | 2 | 0 | 0 | 0\nresource | 1 | 0 | 0 | 0\nwork | 2 | 0 | 0 | 0\nitem | 5 | 0 | 0 | 0\ncomment | 5 | 0 | 0 | 0\nbacklog | 3 | 0 | 0 | 0\n",
+      ""
+    ]
+  ],
+  [
+    "apply",
+    [
+      0,
+      "종류 | 새로 만듦 | 바꿈 | 그대로 | 충돌\n--- | --- | --- | --- | ---\nproject | 0 | 0 | 1 | 0\ndecision | 0 | 0 | 3 | 0\nfact | 0 | 0 | 2 | 0\nresource | 0 | 0 | 1 | 0\nwork | 0 | 0 | 2 | 0\nitem | 0 | 0 | 5 | 0\ncomment | 0 | 0 | 5 | 0\nbacklog | 0 | 0 | 3 | 0\n",
+      ""
+    ]
+  ],
+  [
+    "preview after edit",
+    [
+      0,
+      "이전 미리 보기: demo\n\n종류별 개수\n- project: 1\n- work: 2\n- item: 5\n- comment: 5\n- backlog: 3\n- decision: 3\n- fact: 2\n- resource: 1\n\n적용 계획\n- 새로 만들 것: 0\n- 바꿀 것: 0\n- 그대로 둘 것: 21\n- 충돌: 1\n\n충돌(덮어쓰지 않음)\n- pmt:demo/_default/Work1\n\n기존 항목에 연결(link_to)\n- 없음\n\n치환 목록\n- 없음\n\n레코드 견본\n- [project] pmt:demo/project: # 목표\n- [work] pmt:demo/_default/Work1: 일 하나\n- [item] pmt:demo/_default/Work1-5: 깊이 셋\n- [comment] pmt:demo/B1#c1: <p>백로그 댓글</p>\n- [backlog] pmt:demo/B1: 백로그 하나\n- [decision] pmt:demo/D1: 첫 결정\n- [fact] pmt:demo/F1: 사실 | 파이프\n- [resource] pmt:demo/resources/derived/a.txt: derived/a.txt\n",
+      ""
+    ]
+  ],
+  [
+    "project.md",
+    "# 목표\n"
+  ],
+  [
+    "history.md",
+    "# 이력\n\n날짜 | 종류 | ID | Plane 프로젝트 | 제목 | 상세@수정 시각\n2026-11-20 | decision | D-261120-abd0 | * | 첫 결정 | 원래 ID: demo D1 · 상태: 대체 · 대체: D-261122-abd1 · plane:SAMPM-1@2026-11-23T00:00:03Z\n2026-11-22 | decision | D-261122-abd1 | * | 둘째 결정 | 원래 ID: demo D2 · 상태: 승인 · plane:SAMPM-1@2026-11-23T00:00:04Z\n2026-11-21 | decision | D-261121-abd2 | * | 셋째 결정 | 원래 ID: demo D3 · 상태: 폐기 · plane:SAMPM-1@2026-11-23T00:00:05Z\n"
+  ],
+  [
+    "facts.md",
+    "# 사실\n\n| ID | 상태 | 생성 | 내용 | 출처 |\n| --- | --- | --- | --- | --- |\n| F1 | Active | 2026-11-20 | 사실 \\| 파이프 | PR |\n| F7 | Active | 2026-11-21 | 일곱째 | PR |\n"
+  ]
+]

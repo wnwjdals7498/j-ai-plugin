@@ -1,0 +1,21 @@
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/ {"name": "작업 일지", "identifier": "WLOG", "cycle_view": true, "module_view": true}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "테스트 2026-11", "labels": [], "external_source": "forge-ledger-worklog", "external_id": "user-1/2026-11"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/id-2/comments/ {"comment_html": "<p>[일지] 2026-11-20T09:05:00+00:00 basehost manual</p><p>한 일</p><p>둘째 줄 &lt;b&gt; &amp; ```</p>", "external_source": "forge-ledger-worklog", "external_id": "<ID1>"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/id-2/comments/ {"comment_html": "<p>[일지] 2026-11-20T09:06:00+00:00 basehost manual item=SAMPM-1</p><p>x</p>", "external_source": "forge-ledger-worklog", "external_id": "<ID2>"}
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-2/comments/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-2/comments/?per_page=100 -

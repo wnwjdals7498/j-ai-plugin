@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import io
 import itertools
 import json
@@ -14,9 +15,12 @@ import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from hooks.session_start import main as hook_main
 from ledger.cli import main
+from ledger.hubstore import HubStore
+from ledger.hubview import health, worklog_view
 from tests.fakes import FakePlaneServer
 from tests.hub_fakes import FakeGiteaServer
 
@@ -78,8 +82,8 @@ def normalize(text: str, ids: IdMap) -> str:
 
 
 def normalize_hub(text: str, ids: IdMap) -> str:
-    text = normalize(text, ids)
     text = re.sub(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", "<TS>", text)
+    text = normalize(text, ids)
     text = re.sub(r'("duration_ms":\s*)\d+', r"\g<1>0", text)
     text = re.sub(r"\d+일", "<N>일", text)
     return re.sub(r'("(?:gate_days|oldest_days)":\s*)-?\d+', r"\g<1><N>", text)
@@ -204,7 +208,14 @@ class BaselineTest(unittest.TestCase):
 
     @contextmanager
     def hook_popen(self):
-        with patch("subprocess.Popen") as popen:
+        real_popen = subprocess.Popen
+
+        def spawn(*args, **kwargs):
+            if kwargs.get("start_new_session"):
+                return Mock()
+            return real_popen(*args, **kwargs)
+
+        with patch("subprocess.Popen", side_effect=spawn) as popen:
             yield popen
 
     def assert_golden(self, name, text):
@@ -410,6 +421,225 @@ class BaselineTest(unittest.TestCase):
         result = self.run_cli("next")
         self.assertEqual(result[0], 0, result)
         self.snapshot("next", [["next", result]])
+
+    def worklog_scenario(self):
+        self.env["FORGE_LEDGER_PLANE_TOKEN"] = "fixture"
+        commands = [
+            ("log", "init"),
+            ("log", "add", "--at", "2026-11-20T09:05:00+00:00", "한 일\n둘째 줄 <b> & ```"),
+            ("log", "add", "--at", "2026-11-20T09:06:00+00:00", "--item", "SAMPM-1", "x"),
+            ("log", "sync"),
+            ("log", "show", "--date", "2026-11-20"),
+            ("log", "show", "--all", "--from", "2026-11-01", "--to", "2026-11-30"),
+        ]
+        results = []
+        for command in commands:
+            result = self.run_cli(*command)
+            self.assertEqual(result[0], 0, (command, result))
+            results.append([command, result])
+        ids = IdMap.from_local_log(self.state_dir)
+        self.assertEqual(len(ids.ids), 2)
+        worklog = self.state_dir / "worklog"
+        files = sorted(path.name for path in worklog.iterdir())
+        contents = {path.name: path.read_text(encoding="utf-8") for path in sorted(worklog.glob("*.jsonl"))}
+        results.extend([["files", files], ["jsonl", contents]])
+        self.assert_golden("worklog", normalize(json.dumps(results, ensure_ascii=False, indent=2) + "\n", ids))
+        self.assert_requests("worklog_requests", self.plane.requests, ids)
+        return ids, self.plane.requests
+
+    def test_worklog(self):
+        self.worklog_scenario()
+
+    def test_id_mapping_detects_swapped_links(self):
+        if os.environ.get("FORGE_BASELINE_UPDATE") == "1":
+            self.skipTest("request baseline must already exist")
+        ids, requests = self.worklog_scenario()
+        first, second = ids.ids
+        swapped = copy.deepcopy(requests)
+        for request in swapped:
+            request.path = (
+                request.path.replace(first, "SWAPPED_ID").replace(second, first).replace("SWAPPED_ID", second)
+            )
+            if request.json is not None:
+                body = json.dumps(request.json, ensure_ascii=False)
+                body = body.replace(first, "SWAPPED_ID").replace(second, first).replace("SWAPPED_ID", second)
+                request.json = json.loads(body)
+        with self.assertRaises(AssertionError):
+            self.assert_requests("worklog_requests", swapped, ids)
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+
+    def make_repo(self, *, branch=None, remote=False):
+        self.git("init", "-q")
+        if branch:
+            self.git("checkout", "-q", "-b", branch)
+        if remote:
+            self.git("remote", "add", "origin", "https://" + "example.invalid/o/n.git")
+
+    def test_migrate(self):
+        self.make_repo(branch="migrate/demo")
+        self.init_project()
+        state_dir = self.state_dir
+
+        class RequestLog(list):
+            def append(self, request):
+                super().append(request)
+                for path in state_dir.glob("plane-rate-*.json"):
+                    path.unlink(missing_ok=True)
+
+        self.plane.requests = RequestLog(self.plane.requests)
+        source = self.tmp / "home" / "src" / "resources" / "derived" / "a.txt"
+        source.parent.mkdir(parents=True)
+        source.write_bytes("줄 하나\r\n줄 둘 (줄 끝 그대로)\n".encode())
+        manifest = self.tmp / "manifest.json"
+        manifest.write_bytes((BASELINE_DIR / "input" / "manifest.json").read_bytes())
+        results = []
+        for command in ("preview", "apply", "apply"):
+            result = self.run_cli("migrate", command, str(manifest))
+            self.assertEqual(result[0], 0, (command, result))
+            results.append([command, result])
+        pid = self.project_id("SAMPM")
+        changed = next(
+            item for item in self.plane.items[pid].values() if item.get("external_id") == "pmt:demo/_default/Work1"
+        )
+        changed["description_html"] = "<p>수정된 내용</p>"
+        changed["updated_at"] = "2026-11-25T00:00:00Z"
+        result = self.run_cli("migrate", "preview", str(manifest))
+        self.assertEqual(result[0], 0, result)
+        results.append(["preview after edit", result])
+        applied_path = self.tmp / "xdg-state" / "forge-ledger" / "migrations" / "demo.applied.json"
+        applied = json.loads(applied_path.read_text(encoding="utf-8"))
+
+        def remove_applied_at(obj):
+            if isinstance(obj, dict):
+                return {key: remove_applied_at(value) for key, value in obj.items() if key != "applied_at"}
+            if isinstance(obj, list):
+                return [remove_applied_at(value) for value in obj]
+            return obj
+
+        # Preserve digests verbatim: they are part of the compatibility contract.
+        self.assert_golden(
+            "migrate_applied", json.dumps(remove_applied_at(applied), ensure_ascii=False, indent=2) + "\n"
+        )
+        for name in ("project.md", "history.md", "facts.md"):
+            results.append([name, (self.repo / ".ledger" / name).read_text(encoding="utf-8")])
+        self.snapshot("migrate", results)
+
+    def setup_hub(self):
+        self.make_repo(remote=True)
+        self.init_project()
+        self.env["FORGE_LEDGER_GITEA_TOKEN"] = "fixture"
+        for command in (("log", "init"), ("log", "add", "--at", "2026-11-20T09:05:00+00:00", "허브 기록")):
+            result = self.run_cli(*command)
+            self.assertEqual(result[0], 0, result)
+        self.gitea.issues = [
+            {"number": n, "title": f"이슈 {n}", "labels": [], "created_at": "2026-11-20T00:00:00Z"} for n in (1, 2)
+        ]
+        self.gitea.pulls = [
+            {"number": n, "title": f"변경 {n}", "draft": n == 1, "created_at": "2026-11-20T00:00:00Z"} for n in (1, 2)
+        ]
+        self.gitea.runs = [
+            {
+                "id": n,
+                "run_number": n,
+                "event": "pull_request",
+                "status": "completed",
+                "conclusion": conclusion,
+                "path": f"check-{n}.yml",
+                "head_branch": "main",
+                "head_sha": "abc",
+                "pull_requests": [{"number": 2}],
+                "started_at": "2026-11-20T09:05:00Z",
+            }
+            for n, conclusion in ((1, "failure"), (2, "success"))
+        ]
+        pid = self.project_id("SAMPM")
+        self.plane.cycles[pid] = [
+            {"id": "cycle-1", "name": "출시", "end_date": "2026-11-29", "total_issues": 8, "completed_issues": 3}
+        ]
+
+    def sync_hub(self):
+        (self.state_dir / "hub-worklog.json").unlink(missing_ok=True)
+        return self.run_cli("sync", "--repo", str(self.repo))
+
+    def test_hub(self):
+        self.setup_hub()
+        results = []
+        result = self.sync_hub()
+        self.assertEqual(result[0], 0, result)
+        results.append(["sync", result])
+        for command in (("status",), ("status", "--json")):
+            result = self.run_cli(*command)
+            self.assertEqual(result[0], 0, result)
+            results.append([command, result])
+        store = HubStore(self.state_dir)
+        results.append(["health", health(store, datetime.now(timezone.utc))])
+        results.append(["worklog", worklog_view(store, date(2026, 11, 1), date(2026, 11, 30), None)])
+        (self.repo / ".ledger" / "ledger.yml").unlink()
+        result = self.sync_hub()
+        self.assertEqual(result[0], 0, result)
+        results.append(["sync without ledger.yml", result])
+        ids = IdMap.from_local_log(self.state_dir)
+        normalized = []
+        for label, value in results:
+            if isinstance(value, tuple):
+                normalized.append([label, [value[0], normalize_hub(value[1], ids), normalize_hub(value[2], ids)]])
+            else:
+                normalized.append([label, normalize_hub(json.dumps(value, ensure_ascii=False), ids)])
+        self.assert_golden("hub", json.dumps(normalized, ensure_ascii=False, indent=2) + "\n")
+        self.assert_requests("hub_plane_requests", self.plane.requests, ids)
+        self.assert_requests("hub_gitea_requests", self.gitea.requests, ids)
+
+    def test_session_start(self):
+        self.setup_hub()
+        self.seed_item(self.project_id("SAMPM"), 2, "이어갈 작업")
+        self.env["CLAUDE_PROJECT_DIR"] = str(self.repo)
+        outputs = []
+
+        def run_hook():
+            out = io.StringIO()
+            with self.hook_popen(), redirect_stdout(out):
+                self.assertEqual(hook_main(), 0)
+            return out.getvalue()
+
+        outputs.append(["ledger", run_hook()])
+        synced = self.sync_hub()
+        self.assertEqual(synced[0], 0, synced)
+        outputs.append(["hub", run_hook()])
+        empty = self.tmp / "empty-repo"
+        empty.mkdir()
+        self.env["CLAUDE_PROJECT_DIR"] = str(empty)
+        outputs.append(["empty", run_hook()])
+        ids = IdMap.from_local_log(self.state_dir)
+        self.assert_golden(
+            "session_start", normalize_hub(json.dumps(outputs, ensure_ascii=False, indent=2) + "\n", ids)
+        )
+
+    def test_error_precedence(self):
+        self.init_project()
+        (self.repo / ".ledger" / "ledger.yml").write_text("broken: [\n", encoding="utf-8")
+        manifest = self.tmp / "manifest.json"
+        manifest.write_bytes((BASELINE_DIR / "input" / "manifest.json").read_bytes())
+        body = self.tmp / "body.html"
+        body.write_text("<p>내용</p>", encoding="utf-8")
+        commands = [
+            ("next",),
+            ("init",),
+            ("plan", "check"),
+            ("plan", "get", "APP", "PRD1"),
+            ("decide", "결정", "--project", "APP", "--body-file", str(body)),
+            ("migrate", "preview", str(manifest)),
+        ]
+        results = []
+        for condition in ("missing", "present"):
+            env = dict(self.env)
+            if condition == "missing":
+                env = {key: value for key, value in env.items() if not key.startswith("FORGE_LEDGER_PLANE_")}
+            for command in commands:
+                result = self.run_cli(*command, env=env)
+                results.append([condition, command, result])
+        self.snapshot("error_precedence", results)
 
     def test_normalize_keeps_offsets_and_fixed_times(self):
         ids = IdMap.from_local_log(self.empty_state_dir)

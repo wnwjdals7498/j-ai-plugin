@@ -1,0 +1,95 @@
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/ {"name": "sample app 유지보수", "identifier": "SAMPM", "cycle_view": true, "module_view": true}
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "계획서", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/modules/ {"name": "계획서"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "[계획서] 결정", "labels": ["id-2"], "description_html": "<h1>결정 상세</h1>\n"}
+POST /api/v1/workspaces/forge/projects/id-1/modules/id-3/module-issues/ {"issues": ["id-4"]}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ -
+PATCH /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ {"description_html": "<h1>결정 상세</h1>\n<h2>D-261120-abd0 첫 결정</h2><p>원래 ID: demo D1 · 상태: 대체 · 대체: D-261122-abd1</p><p>첫 결정의 근거 &lt;b&gt; &amp; 둘<br>다음 줄</p>"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ -
+PATCH /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ {"description_html": "<h1>결정 상세</h1>\n<h2>D-261120-abd0 첫 결정</h2><p>원래 ID: demo D1 · 상태: 대체 · 대체: D-261122-abd1</p><p>첫 결정의 근거 &lt;b&gt; &amp; 둘<br>다음 줄</p><h2>D-261122-abd1 둘째 결정</h2><p>원래 ID: demo D2 · 상태: 승인</p><p>둘째 결정의 근거 &lt;b&gt; &amp; 둘<br>다음 줄</p>"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ -
+PATCH /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ {"description_html": "<h1>결정 상세</h1>\n<h2>D-261120-abd0 첫 결정</h2><p>원래 ID: demo D1 · 상태: 대체 · 대체: D-261122-abd1</p><p>첫 결정의 근거 &lt;b&gt; &amp; 둘<br>다음 줄</p><h2>D-261122-abd1 둘째 결정</h2><p>원래 ID: demo D2 · 상태: 승인</p><p>둘째 결정의 근거 &lt;b&gt; &amp; 둘<br>다음 줄</p><h2>D-261121-abd2 셋째 결정</h2><p>원래 ID: demo D3 · 상태: 폐기</p><p>셋째 결정의 근거 &lt;b&gt; &amp; 둘<br>다음 줄</p>"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "work", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "일 하나", "labels": ["id-9"], "description_html": "<h2>기본 내용</h2><p>일 하나 설명</p>", "state": "st-completed", "external_source": "forge-ledger-pmt", "external_id": "pmt:demo/_default/Work1"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-10/ -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "일 둘", "labels": ["id-9"], "description_html": "<h2>기본 내용</h2><p>일 둘 설명</p>", "state": "st-unstarted", "external_source": "forge-ledger-pmt", "external_id": "pmt:demo/_default/Work2"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-11/ -
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "kind:job", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "자식", "labels": ["id-12"], "description_html": "<h2>기본 내용</h2><p>자식 설명</p>", "parent": "id-10", "state": "st-started", "external_source": "forge-ledger-pmt", "external_id": "pmt:demo/_default/Work1-1"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-13/ -
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "failed", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "실패한 일", "labels": ["id-12", "id-14"], "description_html": "<h2>기본 내용</h2><p>실패한 일 설명</p>", "parent": "id-10", "state": "st-cancelled", "external_source": "forge-ledger-pmt", "external_id": "pmt:demo/_default/Work1-3"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-15/ -
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "skipped", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "건너뛴 일", "labels": ["id-16"], "description_html": "<h2>기본 내용</h2><p>건너뛴 일 설명</p>", "parent": "id-11", "state": "st-cancelled", "external_source": "forge-ledger-pmt", "external_id": "pmt:demo/_default/Work1-4"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-17/ -
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "kind:test", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "blocked", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "paused", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "손자", "labels": ["id-18", "id-19", "id-20"], "description_html": "<p>차단: pmt:demo/_default/Work1-3, pmt:demo/_default/Work1-4</p><h2>기본 내용</h2><p>손자 설명</p>", "parent": "id-13", "state": "st-unstarted", "external_source": "forge-ledger-pmt", "external_id": "pmt:demo/_default/Work1-2"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-21/ -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "깊이 셋", "labels": ["id-12"], "description_html": "<h2>기본 내용</h2><p>깊이 셋 설명</p>", "parent": "id-21", "state": "st-unstarted", "external_source": "forge-ledger-pmt", "external_id": "pmt:demo/_default/Work1-5"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-22/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-13/comments/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/id-13/comments/ {"comment_html": "<p>2026-11-22T10:00</p><p>첫째</p><p data-fl-key=\"pmt:demo/_default/Work1-1#c1\"></p>"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/id-13/comments/ {"comment_html": "<p>2026-11-22 <HM></p><p>둘째</p><p data-fl-key=\"pmt:demo/_default/Work1-1#c2\"></p>"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/id-13/comments/ {"comment_html": "<p>2026-11-23T12:00</p><p>열째</p><p data-fl-key=\"pmt:demo/_default/Work1-1#c10\"></p>"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-13/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-10/comments/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/id-10/comments/ {"comment_html": "<p>2026-11-24T09:00</p><p>Work 댓글</p><p data-fl-key=\"pmt:demo/_default/Work1#c1\"></p>"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-10/ -
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "backlog", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "kind:req", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "백로그 하나", "labels": ["id-27", "id-28"], "description_html": "<h2>기본 내용</h2><p>백로그 하나 설명</p>", "state": "st-backlog", "external_source": "forge-ledger-pmt", "external_id": "pmt:demo/B1"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-29/ -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "백로그 둘", "labels": ["id-27"], "description_html": "<h2>기본 내용</h2><p>백로그 둘 설명</p>", "state": "st-completed", "external_source": "forge-ledger-pmt", "external_id": "pmt:demo/B2"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-30/ -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "백로그 셋", "labels": ["id-27"], "description_html": "<h2>기본 내용</h2><p>백로그 셋 설명</p>", "state": "st-cancelled", "external_source": "forge-ledger-pmt", "external_id": "pmt:demo/B3"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-31/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-29/comments/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/id-29/comments/ {"comment_html": "<p>2026-11-20T08:00</p><p>백로그 댓글</p><p data-fl-key=\"pmt:demo/B1#c1\"></p>"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-29/ -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-13/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-10/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-29/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-4/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-13/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-10/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/id-29/comments/?per_page=100 -

@@ -1,0 +1,156 @@
+[
+  [
+    "missing",
+    [
+      "next"
+    ],
+    [
+      2,
+      "",
+      "설정 없음: FORGE_LEDGER_PLANE_URL\n"
+    ]
+  ],
+  [
+    "missing",
+    [
+      "init"
+    ],
+    [
+      2,
+      "",
+      "설정 없음: FORGE_LEDGER_PLANE_URL\n"
+    ]
+  ],
+  [
+    "missing",
+    [
+      "plan",
+      "check"
+    ],
+    [
+      2,
+      "",
+      "설정 없음: FORGE_LEDGER_PLANE_URL\n"
+    ]
+  ],
+  [
+    "missing",
+    [
+      "plan",
+      "get",
+      "APP",
+      "PRD1"
+    ],
+    [
+      2,
+      "",
+      "설정 없음: FORGE_LEDGER_PLANE_URL\n"
+    ]
+  ],
+  [
+    "missing",
+    [
+      "decide",
+      "결정",
+      "--project",
+      "APP",
+      "--body-file",
+      "<TMP>/body.html"
+    ],
+    [
+      2,
+      "",
+      "설정 없음: FORGE_LEDGER_PLANE_URL\n"
+    ]
+  ],
+  [
+    "missing",
+    [
+      "migrate",
+      "preview",
+      "<TMP>/manifest.json"
+    ],
+    [
+      2,
+      "",
+      "설정 없음: FORGE_LEDGER_PLANE_URL\n"
+    ]
+  ],
+  [
+    "present",
+    [
+      "next"
+    ],
+    [
+      1,
+      "",
+      "line 1: unterminated list\n"
+    ]
+  ],
+  [
+    "present",
+    [
+      "init"
+    ],
+    [
+      1,
+      "",
+      "이미 초기화된 저장소입니다: .ledger/ledger.yml\n"
+    ]
+  ],
+  [
+    "present",
+    [
+      "plan",
+      "check"
+    ],
+    [
+      1,
+      "",
+      "line 1: unterminated list\n"
+    ]
+  ],
+  [
+    "present",
+    [
+      "plan",
+      "get",
+      "APP",
+      "PRD1"
+    ],
+    [
+      1,
+      "",
+      "line 1: unterminated list\n"
+    ]
+  ],
+  [
+    "present",
+    [
+      "decide",
+      "결정",
+      "--project",
+      "APP",
+      "--body-file",
+      "<TMP>/body.html"
+    ],
+    [
+      1,
+      "",
+      "line 1: unterminated list\n"
+    ]
+  ],
+  [
+    "present",
+    [
+      "migrate",
+      "preview",
+      "<TMP>/manifest.json"
+    ],
+    [
+      1,
+      "pmt:demo/resources/derived/a.txt: resource 파일이 없음\n문제 1건\n",
+      ""
+    ]
+  ]
+]
