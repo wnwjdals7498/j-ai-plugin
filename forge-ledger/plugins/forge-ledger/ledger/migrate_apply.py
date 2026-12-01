@@ -19,12 +19,14 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from ledger.facts import Fact, format_row, normalize_fact, parse_facts, upsert_fact
 from ledger.documents import DocumentStore
 from ledger.flows import FlowError, Repo, SecretFound, append_decision, decision_item, default_project_id
-from ledger.migration_target import DecisionCodec, DecisionSection
+from ledger.adapters import StateKind, StateRef
+from ledger.migration_target import DecisionCodec, DecisionSection, DesiredItem
+from ledger.plane_migration import PlaneMigration, plane_target_item
 from ledger.history import HistoryEntry, append_entry, format_entry, new_decision_id, parse_history
 from ledger.migrate import (
     ApplyPlan,
@@ -53,7 +55,6 @@ _REPLACEMENT_PATTERN = r" 상태: (?:승인|대체|폐기) · 대체: (D-[0-9]{6
 _TAG_RE = re.compile(r"<[^>]+>")
 _PLANE_REF_PATTERN = r" · plane:[^\s·]+@[^\s·]+"  # `plane_ref`가 만드는 모양 하나만
 _SOURCE = "forge-ledger-pmt"  # Plane 원천 표식의 `external_source`. `external_id`는 원천 키다.
-_BLOCKED_LABEL = "blocked"
 _NEW_ID = "new:"  # 미리 보기에서 아직 없는 항목의 자리 id
 _MARKER_ATTRIBUTE_RE = re.compile(r"""data-fl-key\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 _VISIBLE_MARKER = "fl:"
@@ -521,55 +522,6 @@ def _run_git(
 # --- Plane: 작업 항목 ---
 
 
-@dataclass(frozen=True)
-class _Desired:
-    """작업 항목에 쓰려는 내용. 부모와 라벨은 아직 Plane id가 아니라 원천 키와 이름이다."""
-
-    name: str
-    description_html: str
-    state_id: str
-    labels: tuple[str, ...]
-    parent_key: str  # 부모가 없으면 빈 문자열
-
-
-def _desired(record: Mapping[str, Any], states: list[dict[str, Any]]) -> _Desired:
-    group, status_label = STATUS_MAP[record["status"]]
-    description = record["description_html"]
-    labels = list(record["labels"])
-    blocked_by = record.get("blocked_by")
-    if blocked_by:
-        description = f"<p>차단: {html.escape(', '.join(blocked_by), quote=False)}</p>{description}"
-        labels.append(_BLOCKED_LABEL)
-    if status_label:
-        labels.append(status_label)
-    return _Desired(
-        name=record["name"],
-        description_html=description,
-        state_id=pick_state(states, group),
-        labels=tuple(dict.fromkeys(label for label in labels if label.strip())),
-        parent_key=record.get("parent", ""),
-    )
-
-
-def _json_sha(value: Any) -> str:
-    return _sha(json.dumps(value, ensure_ascii=False).encode("utf-8"))
-
-
-def _manifest_digest(record: Mapping[str, Any], desired: _Desired) -> str:
-    """매니페스트 쪽 내용. `link_to` 레코드는 표식만 쓰므로 대상 id만 담는다."""
-    if record.get("link_to"):
-        return _json_sha(record["link_to"])
-    content = [desired.name, desired.description_html, record["status"], sorted(desired.labels), desired.parent_key]
-    return _json_sha(content)
-
-
-def _item_digest(item: Mapping[str, Any]) -> str:
-    """Plane이 저장한 항목에서 이전이 쓰는 필드만 담는다."""
-    labels = sorted(str(label) for label in item.get("labels") or [])
-    description = item.get("description_html") or ""
-    return _json_sha([item.get("name"), description, item.get("state"), labels, item.get("parent") or None])
-
-
 # --- Plane: 댓글 표식 ---
 
 
@@ -614,6 +566,7 @@ class _PlaneRun:
         self, tracker: PlaneLike, project_id: str, state: AppliedState, comment_keys: list[str], dry_run: bool
     ) -> None:
         self._tracker = tracker
+        self._migration = PlaneMigration(tracker)
         self._project_id = project_id
         self._state = state
         self._comment_keys = comment_keys
@@ -622,7 +575,7 @@ class _PlaneRun:
         self.states = tracker.list_states(project_id)
         self._label_ids = {str(label["name"]): str(label["id"]) for label in tracker.list_labels(project_id)}
         self._ids: dict[str, str] = {}  # 원천 키 → 항목 id. 자식을 붙이고 댓글을 읽을 수 있는 것만
-        self._desired: dict[str, _Desired] = {}  # 원천 키 → 쓰려는 내용
+        self._desired: dict[str, DesiredItem] = {}  # 원천 키 → 쓰려는 내용
         self._clean: set[str] = set()  # 충돌이 아닌 항목. 이 항목에만 댓글을 쓴다.
         self._pending: set[str] = set()  # 댓글을 쓰는 중이라고 표시한 항목
         self.disturbed: set[str] = set()  # 댓글을 쓰는 사이에 다른 곳에서 고친 항목
@@ -632,17 +585,17 @@ class _PlaneRun:
 
     # 항목
 
-    def item(self, record: Mapping[str, Any], desired: _Desired) -> Outcome:
+    def item(self, record: Mapping[str, Any], desired: DesiredItem) -> Outcome:
         self._desired[record["key"]] = desired
         outcome = self._judge_item(record, desired)
         if outcome.action != "conflict":
             self._clean.add(outcome.key)
         return outcome
 
-    def _judge_item(self, record: Mapping[str, Any], desired: _Desired) -> Outcome:
+    def _judge_item(self, record: Mapping[str, Any], desired: DesiredItem) -> Outcome:
         key = record["key"]
         link_to = record.get("link_to")
-        wanted = _manifest_digest(record, desired)
+        wanted = self._migration.desired_fingerprint(record, desired)
         mode = "link" if link_to else "item"
         recorded = self._state.get(key)
         applied = recorded if recorded is not None and recorded.digest else None
@@ -664,7 +617,7 @@ class _PlaneRun:
         self,
         key: str,
         found: dict[str, Any],
-        desired: _Desired,
+        desired: DesiredItem,
         mode: str,
         wanted: str,
         applied: Optional[AppliedEntry],
@@ -679,11 +632,11 @@ class _PlaneRun:
         fresh = applied is not None and recorded_wanted == wanted
         unchanged = applied is not None and applied.remote_updated_at == updated_at
         # 저장 내용 그대로인가. 서버가 저장하며 글을 다듬었어도 알아본다.
-        as_stored = applied is not None and _item_digest(found) == stored
+        as_stored = applied is not None and self._migration.stored_fingerprint(plane_target_item(found)) == stored
         # 관리 필드를 먼저 비교한다. 매니페스트와 같으면 수정 시각과 상관없이 같다. 쓰지 않고 기록만 맞춘다.
         # `link_to` 항목에서 관리하는 것은 원천 표식뿐이고, 여기까지 왔으면 표식은 맞다.
         if mode == "link" or self._matches(found, desired) or (fresh and as_stored):
-            digest = f"{mode}:{wanted}:{_item_digest(found)}"
+            digest = f"{mode}:{wanted}:{self._migration.stored_fingerprint(plane_target_item(found))}"
             if applied is None or (applied.digest, applied.remote_updated_at) != (digest, updated_at):
                 _remember(self._state, key, item_id, digest, updated_at)
             return Outcome(key, "same", item_id)
@@ -693,14 +646,14 @@ class _PlaneRun:
             return self._update(key, found, desired, wanted)
         return conflict
 
-    def _matches(self, found: Mapping[str, Any], desired: _Desired) -> bool:
+    def _matches(self, found: Mapping[str, Any], desired: DesiredItem) -> bool:
         parent = self._ids.get(desired.parent_key) if desired.parent_key else None
         if (desired.parent_key and parent is None) or any(name not in self._label_ids for name in desired.labels):
             return False
         return (
             found.get("name") == desired.name
-            and _plain_text(found.get("description_html") or "") == _plain_text(desired.description_html)
-            and found.get("state") == desired.state_id
+            and _plain_text(found.get("description_html") or "") == _plain_text(desired.body)
+            and found.get("state") == desired.state.id
             and {str(i) for i in found.get("labels") or []} == {self._label_ids[n] for n in desired.labels}
             and (found.get("parent") or None) == parent
         )
@@ -713,7 +666,7 @@ class _PlaneRun:
                 self._label_ids[name] = str(label["id"])
         return [self._label_ids[name] for name in names]
 
-    def _create(self, key: str, desired: _Desired, wanted: str) -> Outcome:
+    def _create(self, key: str, desired: DesiredItem, wanted: str) -> Outcome:
         if desired.parent_key and desired.parent_key not in self._ids:
             return Outcome(key, "conflict", "")
         if self._dry_run:
@@ -723,10 +676,10 @@ class _PlaneRun:
         created = self._tracker.create_item(
             self._project_id,
             desired.name,
-            desired.description_html,
+            desired.body,
             labels,
             parent=self._ids.get(desired.parent_key),
-            state=desired.state_id,
+            state=desired.state.id,
             external_source=_SOURCE,
             external_id=key,
         )
@@ -745,7 +698,7 @@ class _PlaneRun:
         response = self._tracker.update_item(self._project_id, link_to, dict(marker))
         return self._written(key, "updated", response, "link", wanted)
 
-    def _update(self, key: str, found: Mapping[str, Any], desired: _Desired, wanted: str) -> Outcome:
+    def _update(self, key: str, found: Mapping[str, Any], desired: DesiredItem, wanted: str) -> Outcome:
         """적용한 뒤 Plane에서 손대지 않은 항목에 바뀐 매니페스트를 쓴다."""
         item_id = str(found["id"])
         conflict = Outcome(key, "conflict", item_id)
@@ -758,10 +711,10 @@ class _PlaneRun:
         if self._tracker.get_item(self._project_id, item_id).get("updated_at") != found.get("updated_at"):
             return conflict
         fields = {
-            "state": desired.state_id,
+            "state": desired.state.id,
             "labels": self._labels(desired.labels),
             "parent": self._ids.get(desired.parent_key),
-            "description_html": desired.description_html,
+            "description_html": desired.body,
         }
         response = self._tracker.update_item(self._project_id, item_id, fields)
         return self._written(key, "updated", response, "item", wanted)
@@ -772,21 +725,31 @@ class _PlaneRun:
         다르면 그사이에 다른 곳에서 고친 것이다. 시각을 기록하지 않고 충돌로 알린다.
         """
         item_id = str(response["id"])
-        saved = _item_digest(response)
+        saved = self._migration.stored_fingerprint(plane_target_item(response))
         _remember(self._state, key, item_id, f"{mode}:{wanted}:{saved}", "")
         self._ids[key] = item_id
         current = self._tracker.get_item(self._project_id, item_id)
         self._items[item_id] = current
         if not self._as_written(key, current, mode, saved):
             return Outcome(key, "conflict", item_id)
-        _remember(self._state, key, item_id, f"{mode}:{wanted}:{_item_digest(current)}", str(current["updated_at"]))
+        _remember(
+            self._state,
+            key,
+            item_id,
+            f"{mode}:{wanted}:{self._migration.stored_fingerprint(plane_target_item(current))}",
+            str(current["updated_at"]),
+        )
         return Outcome(key, action, item_id)
 
     def _as_written(self, key: str, current: dict[str, Any], mode: str, saved: str) -> bool:
         """다시 읽은 항목의 관리 필드가 우리가 보낸 내용이나 저장된 내용(`saved`) 그대로인가."""
         if match_external([current], _SOURCE, key) is None:
             return False
-        return mode == "link" or _item_digest(current) == saved or self._matches(current, self._desired[key])
+        return (
+            mode == "link"
+            or self._migration.stored_fingerprint(plane_target_item(current)) == saved
+            or self._matches(current, self._desired[key])
+        )
 
     # 댓글
 
@@ -935,7 +898,13 @@ def _run_plane(
     tree = [*of_kind("work"), *sorted(of_kind("item"), key=depth)]
     backlog = of_kind("backlog")
     # 쓰려는 내용을 모두 만든 뒤에 쓰기를 시작한다(상태 그룹이 없으면 여기서 멈춘다).
-    desired = {r["key"]: _desired(r, run.states) for r in (*tree, *backlog)}
+    migration = PlaneMigration(tracker)
+    desired = {
+        r["key"]: migration.desired(
+            r, StateRef(pick_state(run.states, STATUS_MAP[r["status"]][0]), cast(StateKind, STATUS_MAP[r["status"]][0]))
+        )
+        for r in (*tree, *backlog)
+    }
     backlog_keys = {r["key"] for r in backlog}
 
     outcomes = [run.item(r, desired[r["key"]]) for r in tree]
