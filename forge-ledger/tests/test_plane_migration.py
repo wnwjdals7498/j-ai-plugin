@@ -33,7 +33,7 @@ class PlaneMigrationTest(unittest.TestCase):
         comments = self.fixture_comments(snapshot)
         for comment in comments:
             self.assertEqual(sorted(comment.markers), expected["marker_keys"][comment.id])
-        pattern = 'data-fl-key' if kind == "attribute_markers" else '<p>fl:'
+        pattern = "data-fl-key" if kind == "attribute_markers" else "<p>fl:"
         matched = [c for c in comments if c.markers and pattern in str(c.handle.get("comment_html", ""))]
         self.assertEqual(len(matched), expected["counts"][kind])
         self.assertGreaterEqual(len(matched), 1)

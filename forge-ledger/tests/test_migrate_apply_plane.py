@@ -393,6 +393,7 @@ class ResumeTest(_PlaneCase):
         data = json.loads(self.state_path.read_text(encoding="utf-8"))
         data["entries"][_C1].update(applied_at="", digest="")
         self.state_path.write_text(json.dumps(data), encoding="utf-8")
+
         def count():
             return sum(len(v) for v in self.plane._project_by_id(self.pid).comments.values())
 

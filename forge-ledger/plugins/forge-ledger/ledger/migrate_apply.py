@@ -762,7 +762,11 @@ class _TargetRun:
         entries = (self._state.get(key) for key in self._comment_keys)
         claimed = self._stand_ins | {entry.target for entry in entries if entry is not None}
         for comment in existing:
-            if comment.id not in claimed and not comment.markers and self._migration.comment_matches(comment, body, None):
+            if (
+                comment.id not in claimed
+                and not comment.markers
+                and self._migration.comment_matches(comment, body, None)
+            ):
                 return comment
         return None
 
