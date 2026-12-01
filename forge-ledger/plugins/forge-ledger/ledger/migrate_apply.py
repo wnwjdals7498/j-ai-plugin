@@ -10,7 +10,6 @@ Plane 쪽(work·item·comment·backlog)은 작업 항목과 댓글로 쓴다. �
 from __future__ import annotations
 
 import hashlib
-import html
 import json
 import os
 import re
@@ -26,7 +25,7 @@ from ledger.documents import DocumentStore
 from ledger.flows import FlowError, Repo, SecretFound, append_decision, decision_item, default_project_id
 from ledger.adapters import Marker, StateKind
 from ledger.migration_target import DecisionCodec, DecisionSection, DesiredItem, TargetComment, TargetItem
-from ledger.plane_migration import PlaneMigration, plain_text
+from ledger.plane_migration import PlaneMigration
 from ledger.history import HistoryEntry, append_entry, format_entry, new_decision_id, parse_history
 from ledger.migrate import (
     ApplyPlan,
