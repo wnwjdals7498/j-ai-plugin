@@ -25,7 +25,12 @@ from ledger.documents import DocumentStore
 from ledger.flows import FlowError, Repo, SecretFound, append_decision, decision_item
 from ledger.adapters import Marker, StateKind
 from ledger.migration_target import (
-    DecisionCodec, DecisionSection, DesiredItem, MigrationTarget, TargetComment, TargetItem,
+    DecisionCodec,
+    DecisionSection,
+    DesiredItem,
+    MigrationTarget,
+    TargetComment,
+    TargetItem,
 )
 from ledger.history import HistoryEntry, append_entry, format_entry, new_decision_id, parse_history
 from ledger.migrate import (
@@ -910,8 +915,12 @@ def _render_result(m: Manifest, outcomes: list[Outcome]) -> str:
 
 
 def run_preview(
-    path: Path, repo: Repo, docs: DocumentStore, target: MigrationTarget,
-    resolve_project: Callable[[], str], env: Mapping[str, str]
+    path: Path,
+    repo: Repo,
+    docs: DocumentStore,
+    target: MigrationTarget,
+    resolve_project: Callable[[], str],
+    env: Mapping[str, str],
 ) -> int:
     """`ledger migrate preview`. 아무것도 쓰지 않는다. 검사에 걸리면 1이다."""
     m = load_checked(path, env)
@@ -923,8 +932,12 @@ def run_preview(
 
 
 def run_apply(
-    path: Path, repo: Repo, docs: DocumentStore, target: MigrationTarget,
-    resolve_project: Callable[[], str], env: Mapping[str, str]
+    path: Path,
+    repo: Repo,
+    docs: DocumentStore,
+    target: MigrationTarget,
+    resolve_project: Callable[[], str],
+    env: Mapping[str, str],
 ) -> int:
     """`ledger migrate apply`. 검사를 통과해야 쓴다. 검사 실패는 1, 충돌이 있으면 3이다."""
     m = load_checked(path, env)

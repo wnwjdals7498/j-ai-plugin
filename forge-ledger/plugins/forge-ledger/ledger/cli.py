@@ -314,8 +314,12 @@ def main(
         if args.command == "migrate":
             run_migrate = run_preview if args.migrate_command == "preview" else run_apply
             return run_migrate(
-                Path(args.file), repo, PlaneDocuments(client), PlaneMigration(client),
-                lambda: flows.default_project(repo, PlaneTracker(client)).id, effective_env
+                Path(args.file),
+                repo,
+                PlaneDocuments(client),
+                PlaneMigration(client),
+                lambda: flows.default_project(repo, PlaneTracker(client)).id,
+                effective_env,
             )
 
         if args.command == "plan":
