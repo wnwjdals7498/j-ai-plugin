@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from typing import Any, Optional, Protocol
+from typing import Any, Literal, Optional, Protocol
 
 from ledger.worklog import Entry, RemoteEntry
 
@@ -62,6 +62,65 @@ class ProjectInfo:
     id: str
     identifier: str
     name: str
+
+
+MIGRATION_SOURCE = "forge-ledger-pmt"
+StateKind = Literal["backlog", "unstarted", "started", "completed", "canceled"]
+
+
+@dataclass(frozen=True)
+class Marker:
+    source: str
+    key: str
+
+
+@dataclass(frozen=True)
+class ItemRef:
+    id: str
+    project_id: str
+    code: str
+    title: str
+    state_id: str
+    assignee_ids: tuple[str, ...]
+    revision: str
+    handle: object = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class StateRef:
+    id: str
+    kind: StateKind
+
+
+@dataclass(frozen=True)
+class Blocker:
+    ref: str
+    state: Optional[StateKind]
+
+
+@dataclass(frozen=True)
+class ActiveItem:
+    ref: ItemRef
+    kind: Literal["started", "unstarted"]
+    labels: tuple[str, ...]
+    has_children: bool
+    blockers: Optional[tuple[Blocker, ...]]
+
+
+@dataclass(frozen=True)
+class Comment:
+    id: str
+    author_id: str
+    created_at: str
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ItemChange:
+    state: StateRef
+    add_labels: tuple[str, ...] = ()
+    remove_labels: tuple[str, ...] = ()
+    assignee_ids: Optional[tuple[str, ...]] = None
 
 
 @dataclass(frozen=True)
