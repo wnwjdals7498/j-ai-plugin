@@ -108,7 +108,7 @@
 | 일지 id(32자리와 앞 8자리) | `ids`의 `<IDn>`, `<IDn:8>` |
 | 지금 시각 `\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00` 중 고정 입력이 아닌 것 | `<NOW>` |
 | 오늘 날짜(`date.today().isoformat()`)와 `D-` 뒤의 오늘 `yymmdd` | `<TODAY>`, `D-<YMD>` |
-| 독립된 시·분 `(?<![\d:T+])(?<!:\d\d-)\d{2}:\d{2}(?![\d:])`(시간대 `+00:00`·`-05:00`은 대상이 아니다) 중 `FIXED_TIMES`에 없는 것 | `<HM>` |
+| 독립된 시·분 `(?<![\d:T+-])\d{2}:\d{2}(?![\d:])`(시간대 `+00:00`·`-05:00`은 대상이 아니다. `-` 바로 뒤의 시·분은 바꾸지 않는다) 중 `FIXED_TIMES`에 없는 것 | `<HM>` |
 | 독립된 연·월 `(?<![\d-])\d{4}-(0[1-9]\|1[0-2])(?!-?\d)` 중 `FIXED_MONTHS`에 없는 것(항목 이름 `테스트 2026-11`, `external_id`의 `user-1/2026-11`, 로컬 파일명 `2026-11.jsonl` 포함) | `<YM>` |
 | `head=[0-9a-f]{7}` | `head=<HEAD>` |
 | `\d+분 전` | `<N>분 전` |
@@ -125,7 +125,7 @@
 
 Run: 전체 시험. Expected: `OK`, 764개.
 
-- [ ] **Step 2: 시나리오 9개를 작성한다**
+- [ ] **Step 2: 시나리오 9개와 비교 도구 검사 2개를 작성한다**
 
 각 시나리오는 명령마다 `(종료 코드, 정규화한 stdout, 정규화한 stderr)`를 한 파일로, 요청 목록을 다른 파일로 남긴다. 가짜 서버의 상태 목록은 비어 있으므로 `init` 뒤에 `server.states[<프로젝트 id>]`에 다섯 상태(id `st-<group>`, group `backlog, unstarted, started, completed, cancelled`)를 직접 넣는다. 시험용 작업 항목도 `server.items`에 직접 넣는다.
 
@@ -143,10 +143,31 @@ Run: 전체 시험. Expected: `OK`, 764개.
 
 `check_corpus.json`의 사례(각각 `{"name", "container", "html"}`). 각 규칙마다 통과 하나와 실패 하나를 만든다: PRD1(필드 표, 진행 상태 값 오류), PRD2(`th` 머리에 `확인 방법`이 있는 표 / `th`는 있으나 그 이름이 없는 표 / 머리 없는 표 / `<table>` 없이 `<tr>`만 / 빈 칸), PRD4(`고르지 않은 안` 뒤가 빈 것과 있는 것), PRD5, PRD8, PRD9(`<li>` 없음), IMPL7, `해당 없음: 이유`(허용 문서와 불가 문서), `{{` 자리표시자, 본문 글에 `&lt;b&gt;`가 든 것, 같은 코드의 `<h2>`가 두 번 있는 것, 표 밖에 남은 `<tr>`이 있는 PRD1·PRD5, 절 밖에 비밀값 패턴이 든 것(패턴 문자열은 시험 코드에서 조각을 이어 만든다).
 
+비교 도구 검사도 `test_baseline.py`에 상시 시험으로 둔다.
+
+① `test_id_mapping_detects_swapped_links`: `test_worklog` 시나리오의 **정규화 전** 요청에서 두 일지 id를 서로 바꾼 사본을 만들어 `assert_requests`에 넘기면 `AssertionError`가 나야 한다(같은 대응표를 쓴다). 기준값 파일을 읽는 시험이므로 `FORGE_BASELINE_UPDATE=1`이면 `skipTest`한다(갱신 모드에서는 바꾼 사본이 기준값을 덮어쓴다).
+
+② `test_normalize_keeps_offsets_and_fixed_times`: 시간대와 고정 시각은 남고 그 밖의 시·분은 바뀐다. `FIXED_TIMES`에는 `09:05`가 있고 `09:30`은 없다. `self.empty_state_dir`는 기록이 없는 임시 상태 폴더다.
+
+```python
+def test_normalize_keeps_offsets_and_fixed_times(self):
+    ids = IdMap.from_local_log(self.empty_state_dir)
+    for sample, expected in (
+        ("x +09:00", "x +09:00"),                                      # 양수 시간대
+        ("x -05:00", "x -05:00"),                                      # 음수 시간대
+        ("2026-01-01T09:30:00+09:00", "2026-01-01T09:30:00+09:00"),
+        ("2026-01-01T09:30:00-05:00", "2026-01-01T09:30:00-05:00"),
+        ("at 09:05 done", "at 09:05 done"),                            # 고정 HH:MM
+        ("at 09:30 done", "at <HM> done"),                             # 일반 HH:MM
+    ):
+        with self.subTest(sample=sample):
+            self.assertEqual(normalize(sample, ids), expected)
+```
+
 - [ ] **Step 3: 기준값을 만들고 두 번 확인한다**
 
 Run: `FORGE_BASELINE_UPDATE=1 PYTHONDONTWRITEBYTECODE=1 python3.9 -m unittest tests.test_baseline -v`, 이어서 갱신 변수 없이 두 번.
-Expected: 10개 `OK`(시나리오 9개와 Step 4의 변형 검사 1개)가 두 번 모두. 한 번이라도 다르면 정규화나 patch를 고치고 다시 만든다.
+Expected: 갱신 실행은 11개 `OK (skipped=1)`(Step 2의 ①만 건너뛴다). 갱신 변수 없는 실행은 11개(시나리오 9개와 비교 도구 검사 2개)가 두 번 모두 건너뜀 없이 `OK`. 한 번이라도 다르면 정규화나 patch를 고치고 다시 만든다.
 
 - [ ] **Step 3-1: 분·월 경계를 넘겨 다시 돌린다** — 갱신 변수 없이, 한 번에 하나씩:
 
@@ -160,8 +181,7 @@ Expected: 세 번 모두 `OK`이고 `FAIL` 줄이 없다. 분, 날짜, 월, 연�
 
 - [ ] **Step 4: 기준값이 바뀜을 잡는지 확인한다**
 
-① 상시 시험 `test_id_mapping_detects_swapped_links`를 `test_baseline.py`에 둔다: `test_worklog` 시나리오의 **정규화 전** 요청에서 두 일지 id를 서로 바꾼 사본을 만들어 `assert_requests`에 넘기면 `AssertionError`가 나야 한다(같은 대응표를 쓴다).
-② `plugins/forge-ledger/ledger/work.py`의 `_post`에서 `quote=False`를 잠시 `quote=True`로 바꿔 돌린다. Expected: `test_work_cycle` 실패. 되돌린다(`git diff --quiet -- plugins/forge-ledger/ledger`의 종료 코드 0).
+`plugins/forge-ledger/ledger/work.py`의 `_post`에서 `quote=False`를 잠시 `quote=True`로 바꿔 돌린다. Expected: `test_work_cycle` 실패. 되돌린다(`git diff --quiet -- plugins/forge-ledger/ledger`의 종료 코드 0).
 
 - [ ] **Step 5: 전체 시험, 노출 검사, 커밋**
 
@@ -279,9 +299,20 @@ git commit -m "test: 1단계 실서버 고정 자료 채집 도구"
 - Consumes: Task 2의 도구.
 - Produces: Task 6·9·15·19가 읽는 고정 자료. 저장소 **밖**의 "바꾸기 전" 결과(Task 22이 비교한다).
 
-**Task 4를 시작하기 전에** 실행한다. 플러그인 코드는 아직 바뀌지 않았다. 자격 값은 환경 변수로만 주고 어디에도 적지 않는다. 이 작업과 Task 22의 `ledger`는 **설치된 플러그인이 아니라 이 작업 트리의** `python3 plugins/forge-ledger/scripts/ledger.py`이며, 대상 저장소는 `--repo`로 준다(`log`는 대상 저장소 폴더에서 실행한다).
+**Task 4를 시작하기 전에** 실행한다. 플러그인 코드는 아직 바뀌지 않았다. 자격 값은 환경 변수로만 주고 어디에도 적지 않는다. 이 작업과 Task 22의 `ledger`는 **설치된 플러그인이 아니라 이 작업 트리의** `python3 "$PLUGIN/scripts/ledger.py"`이며, 대상 저장소는 `--repo`로 준다(`log`는 대상 저장소 폴더에서 실행한다). `PLUGIN`은 이 작업 트리 플러그인의 **절대 경로**다. 대상 저장소는 작업 트리와 다른 폴더일 수 있으므로 상대 경로를 쓰지 않는다.
 
 - [ ] **Step 1: 바꾸기 전 결과를 저장소 밖 폴더(예: 상태 폴더 옆 `stage1-before/`, 권한 0700)에 저장한다**
+
+먼저 **`PLUGIN`을 정하고 확인한다.** 새 셸을 열면 다시 정한다. 첫 줄은 이 작업 트리의 `forge-ledger/`에서 실행한다. 확인은 **빈 임시 폴더**(작업 트리와 다른 곳에서 되는가)와 **대상 저장소 폴더**(그 안의 `ledger/`가 가리지 않는가) 두 곳에서 한다. `-c`와 `-`로 실행한 파이썬은 현재 폴더를 `PYTHONPATH`보다 먼저 찾는다.
+
+```bash
+PLUGIN="$(cd plugins/forge-ledger && pwd -P)"
+for dir in "$(mktemp -d)" "<대상 저장소 폴더>"; do
+  (cd "$dir" && PYTHONPATH="$PLUGIN" python3 -c 'import sys, ledger.logcli, ledger.hubview; sys.exit(0 if ledger.__file__.startswith(sys.argv[1] + "/") else 1)' "$PLUGIN"; echo "rc=$?")
+done
+```
+
+Expected: `rc=0`이 두 번. 아니면 중단한다.
 
 먼저 **조회 기간을 정해 파일로 남긴다.** `range.env`에 `FROM=2000-01-01`과 `TO=<이 작업을 하는 날짜>` 두 줄을 쓴다. Task 22는 이 파일의 값을 그대로 쓴다(`log show`는 날짜를 안 주면 오늘만 조회한다, `L/logcli.py:94-104`).
 
@@ -289,12 +320,34 @@ git commit -m "test: 1단계 실서버 고정 자료 채집 도구"
 |---|---|
 | `next.txt` | `ledger next` |
 | `log-all.txt` | `ledger log show --all --from "$FROM" --to "$TO"` |
-| `log-counts.txt` | 위 출력에서 두 칸 들여쓰기가 아닌 줄을 둘로 센다: `remote`(끝에 `(미전송)`이 **없는** 줄)와 `pending`(있는 줄). 출력에 `Plane 연결 실패`나 `작업 일지 프로젝트 없음`이 있으면 중단한다. `log sync`는 실행하지 않는다(대기 기록이 전송된다) |
+| `log-counts.txt` | 표 아래 **건수 명령**의 출력 세 줄(`remote=`, `pending=`, `both=`). 명령이 0이 아닌 코드로 끝나면(연결 실패, 일지 프로젝트 없음 등) 중단한다. `log sync`는 실행하지 않는다(대기 기록이 전송된다) |
 | `status.json` | `ledger sync` 뒤 `ledger status --json` |
-| `hub-count.txt` | 같은 기간의 허브 일지 건수: `PYTHONPATH=plugins/forge-ledger python3 -c 'import os,sys; from datetime import date; from ledger.hubstore import HubStore; from ledger.hubview import worklog_view; from ledger.ratelimit import default_state_dir; print(len(worklog_view(HubStore(default_state_dir(os.environ)), date.fromisoformat(sys.argv[1]), date.fromisoformat(sys.argv[2]), None)["entries"]))' "$FROM" "$TO"` |
+| `hub-count.txt` | 같은 기간의 허브 일지 건수: `PYTHONPATH="$PLUGIN" python3 -c 'import os,sys; from datetime import date; from ledger.hubstore import HubStore; from ledger.hubview import worklog_view; from ledger.ratelimit import default_state_dir; print(len(worklog_view(HubStore(default_state_dir(os.environ)), date.fromisoformat(sys.argv[1]), date.fromisoformat(sys.argv[2]), None)["entries"]))' "$FROM" "$TO"` |
 | `migrate-preview.txt` | 전에 쓴 매니페스트와 적용 기록이 있을 때만 `ledger migrate preview <매니페스트>` (쓰지 않는 명령) |
 
-`remote`와 `hub-count`는 같은 원격 집합이므로 같아야 한다(다르면 이유를 적는다). `pending`은 이 컴퓨터에만 있는 기록이라 따로 센다. 그리고 지금 상태 폴더를 통째로 복사해 둔다(옛 허브 DB 확인용).
+**건수 명령**(대상 저장소에서). `log show` 출력의 `(미전송)` 접미사로는 세지 않는다. 원격에 저장됐지만 응답을 잃어 로컬에 미전송으로 남은 기록에도 접미사가 붙는다(`L/logcli.py:131-144`). 원격 id 집합과 같은 기간의 로컬 pending id 집합을 따로 구하고 교집합 크기를 센다. id와 본문은 출력하지 않는다.
+
+```bash
+PYTHONPATH="$PLUGIN" python3 - "$FROM" "$TO" <<'PY'
+import os, sys
+from datetime import date
+from ledger.logcli import make_worklog_store
+from ledger.ratelimit import default_state_dir
+from ledger.worklog import LocalLog
+
+start, end = (date.fromisoformat(value) for value in sys.argv[1:3])
+store = make_worklog_store(os.environ)
+if store is None:
+    sys.exit("Plane 설정 없음")
+workspace = os.environ.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip()
+remote = {item.entry.id for item in store.list_entries(start, end, None)}
+local = LocalLog(default_state_dir(os.environ)).pending(workspace)
+pending = {entry.id for entry in local if start <= entry.local_date() <= end}
+print(f"remote={len(remote)}\npending={len(pending)}\nboth={len(remote & pending)}")
+PY
+```
+
+`remote`와 `hub-count`는 같은 원격 집합이므로 같아야 한다(다르면 이유를 적는다). `pending`은 이 컴퓨터에서 아직 전송 표시가 없는 기록이고 `both`는 그중 원격에도 있는 수라 0이 아니어도 된다. 보고에는 건수만 남기고 기록의 본문과 id는 남기지 않는다. 그리고 지금 상태 폴더를 통째로 복사해 둔다(옛 허브 DB 확인용).
 
 - [ ] **Step 2: 저장소 밖에 채집한다** — 작업 기록 댓글(`[착수]`·`[종료]`)이 있는 항목 코드를 2개 이상 준다. `--out`은 주지 않는다(기본 `~/.local/state/forge-ledger/fixtures-raw/`). Expected: 폴더 0700, 세 파일 0600, `counts`와 `missing` 출력. `git status --short`에는 아무것도 나타나지 않는다.
 - [ ] **Step 3: 정리본을 저장소 밖에서 검토한다** — `snapshot.json`과 `expected.json`을 **처음부터 끝까지** 읽는다(`raw.json`과 대조). 사람·호스트·저장소·프로젝트·회사 이름, 주소, 실제 본문, 실제 시각이 하나라도 있으면 옮기지 않고 도구를 고쳐 다시 채집한다. 이어서 파일마다 `python3 ci/scan_exposure.py --stdin --label <파일 이름> < <파일>` → `노출 없음`. 노출 검사는 이름을 잡지 못하므로 읽기를 대신하지 않는다.
@@ -644,12 +697,13 @@ def test_real_fixture_work_comments(self):
 
 - [ ] **Step 1: 표대로 시험을 바꾸고 새 시험을 더한다**
 
+`test_next_matches_old_output_on_real_fixtures`는 `next_text`에 목록 항목이 없어도 통과해야 한다. `work_comments`는 댓글 종류만 세므로, 작업 댓글이 완료된 항목에만 있으면 `next`의 진행 중·착수 가능 목록은 빈 것이 맞다. 작업 댓글 읽기의 최소 건수는 Task 6의 `test_real_fixture_work_comments`가 확인하고, 목록이 있는 `next` 출력은 기준값 `test_next`가 확인한다. 설계 9절 1단계 완료 조건 3은 실자료의 `next` 목록을 요구하지 않으므로 채집 종류를 늘리지 않는다.
+
 ```python
 def test_next_matches_old_output_on_real_fixtures(self):
     snapshot, expected = require_fixture(self, "work_comments")
     tracker = PlaneTracker(ReplayPlane(snapshot))
     project = tracker.find_project(snapshot["projects"][0]["identifier"])
-    self.assertGreaterEqual(sum(line.startswith("- ") for line in expected["next_text"].splitlines()), 1)
     self.assertEqual(work.render_next(tracker, project, Repo.at(self.empty_dir), NOW, limit=100000),
                      expected["next_text"])
 
@@ -892,7 +946,16 @@ class MigrationTarget(DecisionCodec, Protocol):
 - `desired`·`desired_fingerprint`·`stored_fingerprint`: 지금 `_desired`·`_manifest_digest`·`_item_digest`(`:538-573`)의 식 그대로. JSON 배열의 순서, `ensure_ascii=False`, 라벨 정렬, `item.get("parent") or None`을 바꾸지 않는다.
 - `matches`: 지금 `_matches`(`:699-709`). `desired.parent_key`가 있는데 `parent_id`가 `None`이면 `False`, 모르는 라벨 이름이 있으면 `False`.
 
-**이 작업의 연결(호환 경로):** `migrate_apply`는 `_Desired`·`_desired`·`_manifest_digest`·`_item_digest`를 지우고 `DesiredItem`과 `PlaneMigration(tracker)`의 순수 메서드(`desired`, `desired_fingerprint`, `stored_fingerprint(plane_target_item(dict))`)를 쓴다. `_PlaneRun`의 원시 dict 흐름과 `_matches`·`snapshot` 호출은 그대로 둔다(`state`는 `StateRef(pick_state(run.states, kind), kind)`로 만든다). `apply_plane`의 서명은 바뀌지 않는다. `migrate_apply`가 `plane_migration`·`plane_tracker`를 import하는 것은 Task 16까지의 임시다.
+**이 작업의 연결(호환 경로):** `migrate_apply`는 `_Desired`·`_desired`·`_manifest_digest`·`_item_digest`를 지우고 `DesiredItem`과 `PlaneMigration(tracker)`의 순수 메서드(`desired`, `desired_fingerprint`, `stored_fingerprint(plane_target_item(dict))`)를 쓴다. `_PlaneRun`의 원시 dict 흐름과 `_PlaneRun._matches`는 남기고, `PlaneMigration`의 `matches`·`snapshot`은 아직 부르지 않는다(`state`는 `StateRef(pick_state(run.states, kind), kind)`로 만든다). `apply_plane`의 서명은 바뀌지 않는다. `migrate_apply`가 `plane_migration`·`plane_tracker`를 import하는 것은 Task 16까지의 임시다.
+
+**필드 이름은 소비자를 함께 바꾼다.** `DesiredItem`에는 `description_html`·`state_id`가 없고 임시 호환 속성도 두지 않는다(그래서 Task 14에서 지울 속성이 없다). 남는 소비자는 이 작업에서 아래처럼 바꾼다. 값, 인자 순서, 키 이름은 바꾸지 않는다. Plane에 보내는 `"state"`·`"description_html"` 키와 `found.get("description_html")`은 그대로다.
+
+| 위치(`L/migrate_apply.py`) | 변환 |
+|---|---|
+| `_matches`(`:699-709`) | `desired.description_html` → `desired.body`, `desired.state_id` → `desired.state.id` |
+| `_create`(`:719-735`) | 같음 |
+| `_update`(`:751-769`) | 같음 |
+| `_PlaneRun`의 타입 표기 `_Desired` | `DesiredItem` |
 
 - [ ] **Step 1: 실패하는 시험을 쓴다**
 
@@ -918,7 +981,7 @@ def test_desired_adds_blocked_line_and_status_labels_in_order(self):
 
 - [ ] **Step 2: 실패 확인** — Expected: `ImportError`(`PlaneMigration`) FAIL.
 - [ ] **Step 3: 구현한다**
-- [ ] **Step 4: 경계 확인** — 전체 시험과 기준값이 모두 `OK`. 기존 이전 시험은 한 줄도 바꾸지 않는다. `test_migrate`의 `applied.json` digest가 다르면 해시 입력이 바뀐 것이다.
+- [ ] **Step 4: 경계 확인** — 전체 시험과 기준값이 모두 `OK`. 기존 이전 시험은 한 줄도 바꾸지 않는다. `test_migrate`의 `applied.json` digest가 다르면 해시 입력이 바뀐 것이다. 이어서 옛 자료형과 옛 필드 접근이 남지 않았는지 본다. Run: `grep -nE "desired\.(description_html|state_id)|_Desired\b|def _desired\b|_manifest_digest|_item_digest" plugins/forge-ledger/ledger/migrate_apply.py; echo "grep rc=$?"`. Expected: 출력 없이 `grep rc=1`.
 - [ ] **Step 5: 공통 확인, 커밋** — `git commit -m "refactor(migrate): 이전 데이터와 해시를 PlaneMigration으로 옮긴다"`
 
 ---
@@ -1269,7 +1332,60 @@ class TrackerEnv(Protocol):
 - [ ] **Step 2: 기준값 불변과 노출 검사** — Run: 공통 확인의 "기준값 불변"(종료 0), `python3 ci/scan_exposure.py --range master..HEAD`(`노출 없음`).
 - [ ] **Step 3: 시험 수정 감사** — 기준은 **원본 코드 `a7bb453`부터 최종 `HEAD`까지**다.
   - 기존 파일의 변경: `git diff --diff-filter=MR a7bb453..HEAD -- tests`. Task 1의 `tests/fakes.py` 변경(`stable_ids`)과 Task 3 이전의 변경도 여기에 들어간다.
-  - 삭제: `git diff --diff-filter=D --name-only a7bb453..HEAD -- tests`(Expected: 출력 없음. 채집 도구와 그 시험은 추가했다 지워 이 비교에 안 보인다). 기존 시험 메서드의 삭제는 다음으로 찾는다: `for f in $(git ls-tree -r --name-only a7bb453 -- tests | grep '/test_.*\.py$'); do p=${f#forge-ledger/}; comm -23 <(git show a7bb453:./$p | grep -oE 'def test_[A-Za-z0-9_]+' | sort) <(grep -oE 'def test_[A-Za-z0-9_]+' $p | sort) | sed "s|^|$p: |"; done`
+  - 삭제: `git diff --diff-filter=D --name-only a7bb453..HEAD -- tests`(Expected: 출력 없음. 채집 도구와 그 시험은 추가했다 지워 이 비교에 안 보인다). 기존 시험 메서드의 삭제는 아래 명령으로 `파일·클래스 경로·메서드 이름`을 비교해 찾는다. 이름이 같아도 클래스가 다르면 다른 시험이다.
+
+    ```bash
+    python3 - <<'PY'
+    import ast, subprocess, sys
+    from pathlib import Path
+
+    BASE = "a7bb453"
+
+    def git(*args):
+        return subprocess.run(["git", *args], check=True, capture_output=True, encoding="utf-8").stdout
+
+    def methods(source, path):
+        found = set()
+
+        def walk(node, classes):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.ClassDef):
+                    walk(child, (*classes, child.name))
+                elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if child.name.startswith("test_"):
+                        found.add((path, ".".join(classes), child.name))
+                else:
+                    walk(child, classes)
+
+        walk(ast.parse(source, filename=path), ())
+        return found
+
+    names = git("ls-tree", "-r", "--name-only", BASE, "--", "tests").splitlines()
+    paths = [p for p in names if Path(p).name.startswith("test_") and p.endswith(".py")]
+    errors = [] if paths else ["읽기 실패: 기준 커밋에서 시험 파일을 찾지 못함"]
+    removed = []
+    for path in paths:
+        if not Path(path).is_file():
+            errors.append(f"삭제된 파일: {path}")
+            continue
+        try:
+            before = methods(git("show", f"{BASE}:./{path}"), path)
+            after = methods(Path(path).read_text(encoding="utf-8"), path)
+        except (OSError, UnicodeError, SyntaxError, subprocess.CalledProcessError) as exc:
+            errors.append(f"읽기 실패: {path}: {type(exc).__name__}")
+            continue
+        removed += sorted(before - after)
+    for item in removed:
+        print("삭제된 시험: " + " · ".join(item))
+    for line in errors:
+        print(line)
+    print(f"파일 {len(paths)}개, 삭제된 시험 {len(removed)}개, 오류 {len(errors)}개")
+    sys.exit(2 if errors else 1 if removed else 0)
+    PY
+    echo "audit rc=$?"
+    ```
+
+    Expected: 마지막 줄이 `audit rc=0`. `rc=1`이면 출력한 시험을 하나씩 아래 분류 표에 근거와 함께 넣는다(옮기거나 이름을 바꾼 것은 새 위치를 적는다). `rc=2`(삭제된 파일, 읽기 실패)는 감사가 끝나지 않은 것이므로 실패다.
   - 새 파일은 **따로 분류**한다(감사 대상의 기대값 변경이 아니다): 기준값(`test_baseline.py`, `baseline_clock.py`, `baseline/`), 고정 자료(`fixtures/plane_real/`, `fixtures_replay.py`), 계약 시험(`contract/`), 그 밖의 새 시험 파일. 목록은 `git diff --diff-filter=A --name-only a7bb453..HEAD -- tests`.
   - 기존 파일에서 **삭제하거나 바꾼 기대값을 하나씩** "허용하는 시험 수정"의 네 종류 중 하나와 근거로 분류해 표로 보고한다. 새로 더한 단언은 개수만 적는다. 사용자에게 보이는 문구, JSON 키, 종료 코드, Plane 쓰기 본문·순서, 이전 해시의 기대값이 바뀐 것이 있으면 실패다.
 - [ ] **Step 4: 공통 코드의 의존 확인** — Run: `grep -nE "from ledger\.(plane|gitea)" plugins/forge-ledger/ledger/{work,check,flows,migrate_apply,hubsync,hubview,hubcli,logcli,adapters,documents,migration_target,errors}.py; echo "grep rc=$?"`. Expected: 출력 없이 `grep rc=1`. 이 식은 `plane_tracker`·`plane_documents`·`plane_migration`도 잡는다(`logcli.py`의 `ledger.worklog_plane`은 일지 저장소를 만드는 곳이라 대상이 아니다). 남으면 중립 모듈에서 가져오도록 바꾼다.
@@ -1288,7 +1404,7 @@ class TrackerEnv(Protocol):
 - Produces: 설계 9절 1단계 완료 조건 5의 판정.
 
 - [ ] **Step 1: 옛 상태 폴더 사본으로 새 코드를 실행한다** — Task 3에서 저장한 상태 폴더를 한 번 더 복사해 `FORGE_LEDGER_STATE_DIR`로 지정한다(이 작업의 모든 명령에 같은 값을 쓴다. 실제 상태 폴더는 새 코드로 건드리지 않는다). `ledger sync`. Expected: 등록 목록이 남고 DB가 다시 만들어지며, 일지가 전체 수집된다.
-- [ ] **Step 2: 전후 비교** — `ledger next`가 `next.txt`와 같다(그 사이에 Plane에서 바뀐 항목은 이유를 적는다). 일지는 Task 3의 `range.env`를 읽어 **같은** `--from "$FROM" --to "$TO"`로 비교한다(Step 4에서 새 기록을 만들기 **전에** 한다): `log show --all`의 `remote` 건수와 `pending` 건수를 각각 `log-counts.txt`와 비교하고, 같은 명령으로 센 허브 일지 건수를 `hub-count.txt`·`remote`와 비교한다. 로컬 미전송과 허브(원격 수집)는 섞어 세지 않는다. 차이가 있으면 그 사이에 새로 올라간 기록인지 확인해 이유를 적는다. `status --json`의 키 구조가 `status.json`과 같다. 매니페스트가 있으면 `migrate preview`의 종류별 개수가 같다.
+- [ ] **Step 2: 전후 비교** — `ledger next`가 `next.txt`와 같다(그 사이에 Plane에서 바뀐 항목은 이유를 적는다). 일지는 Task 3의 `range.env`를 읽어 **같은** `FROM`·`TO`로 비교한다(Step 4에서 새 기록을 만들기 **전에** 한다). Task 3 Step 1의 방법으로 `PLUGIN`을 정해 확인한 뒤, Task 3의 **건수 명령**을 실행해 `remote`·`pending`·`both`를 각각 `log-counts.txt`와 비교하고, Task 3의 `hub-count.txt` 명령으로 센 허브 일지 건수를 `hub-count.txt`·`remote`와 비교한다. 로컬 미전송과 허브(원격 수집)는 섞어 세지 않는다. 차이가 있으면 그 사이에 새로 올라간 기록인지 확인해 이유를 적는다. 보고에는 건수만 남긴다. `status --json`의 키 구조가 `status.json`과 같다. 매니페스트가 있으면 `migrate preview`의 종류별 개수가 같다.
 - [ ] **Step 3: 작업 주기** — 시험용 항목에서 `work start → note → verify → end`. Plane 화면의 댓글·상태·담당자가 이전 버전과 같은 모양인지 본다.
 - [ ] **Step 4: 작업 일지** — `log add → log sync → log show`. 새 기록이 한 번만 올라간다.
 - [ ] **Step 5: 허브** — `ledger sync`와 `ledger status`. `gitea`·`plane` 줄과 수치가 Step 2 전과 같은 모양이다.
