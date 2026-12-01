@@ -2,14 +2,23 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
+
+from ledger.adapters import ProjectInfo
 
 from ledger.check import SourceUnavailable
 from ledger.documents import PlanDoc, Section, Table
 from ledger.errors import AuthError, UnavailableError
 from ledger.plane import PlaneLike
-from ledger.sections import _H2_RE, _heading_key, _strip_tags, html_table_rows
-from ledger.spec import UNIT_ITEMS
+from ledger.sections import (
+    _H2_RE,
+    _heading_key,
+    _strip_tags,
+    append_html_section,
+    html_table_rows,
+    replace_html_section,
+)
+from ledger.spec import TEMPLATE_FOR, UNIT_ITEMS
 
 _TABLE_RE = re.compile(r"<table(?:\s[^>]*)?>(.*?)</table>", re.IGNORECASE | re.DOTALL)
 _TR_RE = re.compile(r"<tr(?:\s[^>]*)?>(.*?)</tr>", re.IGNORECASE | re.DOTALL)
@@ -64,8 +73,12 @@ def plane_doc(project_id: str, item: Mapping[str, Any]) -> PlanDoc:
 class PlaneDocuments:
     """Plane 작업 항목에서 단위 계획서 컨테이너 HTML을 읽는 UnitDocSource 구현."""
 
+    display_name = "Plane"
+
     def __init__(self, client: PlaneLike, templates: Optional[Path] = None) -> None:
         self._client = client
+        self._templates = templates
+        self._scaffold: dict[str, str] = {}
         self._project_ids: Optional[dict[str, str]] = None
         self._item_ids: dict[str, dict[str, str]] = {}
 
@@ -85,6 +98,84 @@ class PlaneDocuments:
             }
         return self._item_ids[project_id].get(item_name)
 
+    def list_project_infos(self) -> list[ProjectInfo]:
+        return [
+            ProjectInfo(str(p.get("id", "")), str(p["identifier"]), str(p.get("name", "")))
+            for p in self._client.list_projects()
+            if p.get("identifier")
+        ]
+
+    def normalize_title(self, text: str) -> str:
+        return plane_project_name(text)
+
+    def valid_key(self, key: str) -> bool:
+        return re.fullmatch(r"[A-Z0-9]{1,12}", key) is not None
+
+    def check_scaffold(self, containers: Sequence[str]) -> None:
+        if self._templates is None:
+            raise OSError("템플릿 경로 없음")
+        self._scaffold = {
+            c: (self._templates / "plane" / TEMPLATE_FOR[c]).read_text(encoding="utf-8") for c in containers
+        }
+
+    def create_project(self, title: str, key: str) -> ProjectInfo:
+        project = self._client.create_project(title, key)
+        return ProjectInfo(str(project["id"]), key, title)
+
+    def delete_project(self, project_id: str) -> None:
+        self._client.delete_project(project_id)
+
+    def create_plan_scaffold(
+        self, project_id: str, containers: Sequence[str], *, start_cycle: bool
+    ) -> dict[str, PlanDoc]:
+        label = self._client.create_label(project_id, "계획서", "#6b7280")
+        module = self._client.create_module(project_id, "계획서")
+        docs = {
+            c: plane_doc(
+                project_id, self._client.create_item(project_id, UNIT_ITEMS[c], self._scaffold[c], [str(label["id"])])
+            )
+            for c in containers
+        }
+        self._client.add_to_module(project_id, str(module["id"]), [doc.item_id for doc in docs.values()])
+        if start_cycle:
+            self._client.create_cycle(project_id, "프로토타입")
+        return docs
+
+    def require_container(self, project_key: str, container: str) -> PlanDoc:
+        from ledger.flows import FlowError
+
+        project = next((p for p in self._client.list_projects() if p.get("identifier") == project_key), None)
+        if project is None:
+            raise FlowError(f"Plane 프로젝트 없음: {project_key}")
+        project_id = str(project["id"])
+        name = UNIT_ITEMS[container]
+        item = next((it for it in self._client.list_items(project_id) if it.get("name") == name), None)
+        if item is None:
+            raise FlowError(f"계획서 항목 없음: {name}")
+        item = self._client.get_item(project_id, str(item["id"]))
+        return plane_doc(project_id, {**item, "description_html": str(item.get("description_html", ""))})
+
+    def _update(self, doc: PlanDoc, html: str) -> PlanDoc:
+        item = self._client.update_item_description(doc.project_id, doc.item_id, html, expected_updated_at=doc.revision)
+        return plane_doc(
+            doc.project_id,
+            {
+                **item,
+                "id": item.get("id", doc.item_id),
+                "sequence_id": item.get("sequence_id", doc.number),
+                "description_html": item.get("description_html") or html,
+            },
+        )
+
+    def replace_section(self, doc: PlanDoc, key: str, source: str) -> PlanDoc:
+        return self._update(doc, replace_html_section(doc.raw, key, source))
+
+    def append_section(self, doc: PlanDoc, heading: str, source: str) -> PlanDoc:
+        return self._update(doc, append_html_section(doc.raw, heading, source))
+
+    def history_ref(self, project_key: str, doc: PlanDoc) -> str:
+        return f"plane:{project_key}-{doc.number}@{doc.revision}"
+
     def get_container(self, project_key: str, container: str) -> Optional[PlanDoc]:
         item_name = UNIT_ITEMS.get(container)
         if item_name is None:
@@ -102,3 +193,8 @@ class PlaneDocuments:
         except UnavailableError as exc:
             raise SourceUnavailable(str(exc), kind="unavailable") from exc
         return plane_doc(project_id, item)
+
+
+def plane_project_name(text: str) -> str:
+    replaced = re.sub(r"[&+,:;$^}{*=?@#|'<>.()%!-]", " ", text)
+    return re.sub(r"\s+", " ", replaced).strip()

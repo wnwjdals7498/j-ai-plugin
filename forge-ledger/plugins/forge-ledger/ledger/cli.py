@@ -304,7 +304,9 @@ def main(
             return _run_work(args, PlaneTracker(client))
 
         if args.command == "init":
-            cfg = flows.init_repo(repo, client, settings.workspace, _TEMPLATES_DIR, today)
+            cfg = flows.init_repo(
+                repo, PlaneDocuments(client, _TEMPLATES_DIR), settings.workspace, _TEMPLATES_DIR, today
+            )
             print(f"초기화 완료: {cfg.default_project().key} ({cfg.workspace})")
             return 0
 
@@ -314,18 +316,20 @@ def main(
 
         if args.command == "plan":
             if args.plan_command == "new":
-                res = flows.plan_new(repo, client, args.title, args.key, _TEMPLATES_DIR, today)
+                res = flows.plan_new(
+                    repo, PlaneDocuments(client, _TEMPLATES_DIR), args.title, args.key, _TEMPLATES_DIR, today
+                )
                 print(f"생성 완료: {args.key} ({res.decision_id})")
                 return 0
             if args.plan_command == "check":
                 return _run_plan_check(repo, client, args.project, args.as_json, token)
             if args.plan_command == "get":
-                body = flows.plan_get(repo, client, args.key, args.doc)
+                body = flows.plan_get(repo, PlaneDocuments(client), args.key, args.doc)
                 sys.stdout.write(body)
                 return 0
             if args.plan_command == "put":
                 body_html = Path(args.from_file).read_text(encoding="utf-8")
-                updated_at = flows.plan_put(repo, client, args.key, args.doc, body_html)
+                updated_at = flows.plan_put(repo, PlaneDocuments(client), args.key, args.doc, body_html)
                 print(f"갱신 완료: {args.key} {args.doc} ({updated_at})")
                 return 0
 

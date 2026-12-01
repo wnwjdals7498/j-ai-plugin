@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from ledger.facts import parse_facts
 from ledger.flows import FlowError, Repo, SecretFound, init_repo
+from ledger.plane_documents import PlaneDocuments
 from ledger.history import HistoryEntry, parse_history
 from ledger.migrate import load_manifest
 from ledger.migrate_apply import AppliedEntry, AppliedState, Outcome, apply_git
@@ -95,7 +96,7 @@ class _ApplyCase(unittest.TestCase):
         self.git("init", "-q")
         self.git("checkout", "-q", "-b", "migrate/demo")
         self.plane = FakePlane()
-        init_repo(self.repo, self.plane, "forge", TEMPLATES, date(2026, 11, 23))
+        init_repo(self.repo, PlaneDocuments(self.plane, TEMPLATES), "forge", TEMPLATES, date(2026, 11, 23))
         self.plane.calls.clear()
         self.data = _manifest()
         self.state_path = self.tmp / "state" / "demo.applied.json"
