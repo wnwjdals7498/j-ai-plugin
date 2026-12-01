@@ -1,4 +1,5 @@
 import io
+import tempfile
 from contextlib import redirect_stderr
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -88,20 +89,25 @@ class TrackerContract:
     def test_blocked_items_are_released_when_blockers_finish(self):
         blocker = self.env.seed_item("선행", "unstarted")
         code = self.env.seed_item("후행", "unstarted", blocked_by=(blocker,))
-        repo = Repo(Path(self.tmp.name), "test")
-        self.assertNotIn(code, work.render_next(self.env.tracker, self.env.project, repo, NOW))
-        ref = self.env.tracker.find_item(blocker)
-        self.env.tracker.apply_change(ref, ItemChange(self.env.tracker.resolve_state(ref.project_id, "completed")))
-        self.assertIn(code, work.render_next(self.env.tracker, self.env.project, repo, NOW))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(Path(tmp), "test")
+            self.assertNotIn(code, work.render_next(self.env.tracker, self.env.project, repo, NOW))
+            ref = self.env.tracker.find_item(blocker)
+            self.env.tracker.apply_change(ref, ItemChange(self.env.tracker.resolve_state(ref.project_id, "completed")))
+            self.assertIn(code, work.render_next(self.env.tracker, self.env.project, repo, NOW))
 
     def test_parent_is_not_ready(self):
         parent = self.env.seed_item("상위", "unstarted")
         child = self.env.seed_item("하위", "unstarted", parent=parent)
-        output = work.render_next(self.env.tracker, self.env.project, Repo(Path(self.tmp.name), "test"), NOW)
+        with tempfile.TemporaryDirectory() as tmp:
+            output = work.render_next(self.env.tracker, self.env.project, Repo(Path(tmp), "test"), NOW)
         self.assertNotIn(parent, output)
         self.assertIn(child, output)
 
     def test_error_kinds_map_to_exit_codes(self):
+        code = self.env.seed_item("오류", "unstarted")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         for status, error in ((401, AuthError), (500, UnavailableError)):
             with self.subTest(status=status):
                 self.env.fail_requests(status)
@@ -110,5 +116,5 @@ class TrackerContract:
                 self.env.fail_requests(status)
                 with patch("ledger.cli.make_tracker", return_value=SimpleNamespace(tracker=self.env.tracker)):
                     with redirect_stderr(io.StringIO()):
-                        result = main(["work", "start", "FL-1", "--repo", self.tmp.name], env={})
+                        result = main(["work", "start", code, "--repo", tmp.name], env={})
                 self.assertEqual(result, 2)

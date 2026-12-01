@@ -111,7 +111,6 @@ class TrackerTests(TrackerContract, unittest.TestCase):
     def setUp(self):
         self.env = PlaneEnv()
         self.addCleanup(self.env.close)
-        self.tmp = self.env.tmp
 
 
 class PmTests(PmContract, unittest.TestCase):
