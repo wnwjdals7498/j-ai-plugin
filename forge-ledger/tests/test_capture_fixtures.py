@@ -104,6 +104,12 @@ class CaptureTest(unittest.TestCase):
         expected = expectations(sanitize(RAW))
         self.assertEqual(expected["missing"], [])
         self.assertTrue(all(count >= 1 for count in expected["counts"].values()), expected["counts"])
+        misleading = {
+            **RAW,
+            "comments": {"i": [{"id": "m", "comment_html": "<p data-fl-key>fl:pmt:ws/a</p><p>다음</p>"}]},
+        }
+        shapes = expectations(misleading)["counts"]
+        self.assertEqual((shapes["attribute_markers"], shapes["visible_markers"]), (0, 0))
         empty = expectations(sanitize({**RAW, "worklog_comments": []}))
         self.assertEqual((empty["counts"]["worklog_comments"], empty["missing"]), (0, ["worklog_comments"]))
 

@@ -20,7 +20,7 @@ if __package__ in (None, ""):
     import tests  # noqa: F401
 
 from ledger.flows import Repo
-from ledger.migrate_apply import _marker_keys
+from ledger.migrate_apply import _MARKER_ATTRIBUTE_RE, _TAG_RE, _marker_keys
 from ledger.plane import PlaneClient, PlaneSettings
 from ledger.work import _first_line, render_next
 from ledger.worklog_plane import parse_comment
@@ -32,6 +32,11 @@ MONTH = re.compile(r"\d{4}-\d\d")
 TAGS = set(
     "p br span div ul ol li strong em b i code pre a h1 h2 h3 h4 h5 h6 table thead tbody tr th td blockquote".split()
 )
+
+
+def marker_shapes(body):
+    lines = [text.strip() for text in _TAG_RE.split(body) if text.strip()]
+    return bool(_MARKER_ATTRIBUTE_RE.findall(body)), bool(lines and html.unescape(lines[-1]).startswith("fl:"))
 
 
 def capture(client, *, project_key, codes, worklog_key, month):
@@ -61,12 +66,14 @@ def capture(client, *, project_key, codes, worklog_key, month):
         and _first_line(str(i.get("description_html") or "")).startswith("차단: ")
     ]
     blocked.sort(
-        key=lambda i: not (
-            state_groups.get(str(i.get("state"))) == "unstarted"
-            and "paused" not in {label_names.get(str(x)) for x in i.get("labels") or []}
+        key=lambda i: (
+            not (
+                state_groups.get(str(i.get("state"))) == "unstarted"
+                and "paused" not in {label_names.get(str(x)) for x in i.get("labels") or []}
+            )
         )
     )
-    selected = {str(i["id"]) for i in all_items if f'{project_key}-{i.get("sequence_id")}' in codes}
+    selected = {str(i["id"]) for i in all_items if f"{project_key}-{i.get('sequence_id')}" in codes}
     for item in blocked[:3]:
         selected.add(str(item["id"]))
         keys = _first_line(str(item.get("description_html")))[4:].split(",")
@@ -77,14 +84,10 @@ def capture(client, *, project_key, codes, worklog_key, month):
         comments = client.list_comments(pid, iid)
         for comment in comments:
             body = str(comment.get("comment_html") or "")
-            if _marker_keys(body):
-                for kind, present in (
-                    ("attribute", "data-fl-key" in body),
-                    ("visible", any(line.strip().startswith("fl:") for line in re.split(r"<[^>]+>", body))),
-                ):
-                    if present and kind not in found:
-                        found.add(kind)
-                        selected.add(iid)
+            for kind, present in zip(("attribute", "visible"), marker_shapes(body)):
+                if present and kind not in found:
+                    found.add(kind)
+                    selected.add(iid)
         result["comments"][iid] = comments
     result["items"][pid] = [i for i in all_items if str(i["id"]) in selected]
     result["comments"] = {k: v for k, v in result["comments"].items() if k in selected}
@@ -152,7 +155,7 @@ class Sanitizer:
             match = re.fullmatch(r"\[일지\] (\S+) (.+?) (auto|manual)(?: repo=(.+?))?(?: item=(.+))?", text)
             if match:
                 at, host, source, repo, item = match.groups()
-                result = f'[일지] {at} {self.mapped("host", host, "host-")} {source}'
+                result = f"[일지] {at} {self.mapped('host', host, 'host-')} {source}"
                 if repo:
                     result += " repo=" + self.mapped("repo", repo, "repo-")
                 if item:
@@ -291,15 +294,8 @@ def expectations(snapshot):
             and _first_line(str(i.get("description_html") or "")).startswith("차단: ")
             for i in replay.list_items(pid)
         ),
-        "attribute_markers": sum(
-            bool(_marker_keys(str(c.get("comment_html") or ""))) and "data-fl-key" in str(c.get("comment_html") or "")
-            for c in comments
-        ),
-        "visible_markers": sum(
-            bool(_marker_keys(str(c.get("comment_html") or "")))
-            and any(line.strip().startswith("fl:") for line in re.split(r"<[^>]+>", str(c.get("comment_html") or "")))
-            for c in comments
-        ),
+        "attribute_markers": sum(marker_shapes(str(c.get("comment_html") or ""))[0] for c in comments),
+        "visible_markers": sum(marker_shapes(str(c.get("comment_html") or ""))[1] for c in comments),
     }
     with tempfile.TemporaryDirectory() as directory:
         next_text = render_next(replay, pid, Repo.at(Path(directory)), datetime.now(timezone.utc), limit=1000000)
