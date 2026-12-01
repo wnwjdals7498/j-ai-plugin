@@ -313,7 +313,9 @@ def main(
 
         if args.command == "migrate":
             run_migrate = run_preview if args.migrate_command == "preview" else run_apply
-            return run_migrate(Path(args.file), repo, PlaneDocuments(client), PlaneDecisionCodec(), client, effective_env)
+            return run_migrate(
+                Path(args.file), repo, PlaneDocuments(client), PlaneDecisionCodec(), client, effective_env
+            )
 
         if args.command == "plan":
             if args.plan_command == "new":

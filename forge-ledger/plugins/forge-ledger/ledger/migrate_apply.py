@@ -347,7 +347,11 @@ def _read_history(repo: Repo) -> dict[str, HistoryEntry]:
 
 
 def _plan_decisions(
-    m: Manifest, records: list[dict[str, Any]], repo: Repo, docs: DocumentStore, codec: DecisionCodec,
+    m: Manifest,
+    records: list[dict[str, Any]],
+    repo: Repo,
+    docs: DocumentStore,
+    codec: DecisionCodec,
     state: AppliedState,
 ) -> tuple[list[_Decision], dict[str, str]]:
     """두 단계의 첫째: 모든 결정의 새 ID를 정한 뒤 대체 관계를 새 ID로 잇는다. 아무것도 쓰지 않는다.
