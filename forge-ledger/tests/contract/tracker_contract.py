@@ -1,0 +1,114 @@
+import io
+from contextlib import redirect_stderr
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import patch
+from pathlib import Path
+from typing import Optional, Protocol, Sequence
+
+from ledger import work
+from ledger.cli import main
+from ledger.adapters import ItemChange, ProjectInfo, StateKind, WorkTracker
+from ledger.errors import AuthError, UnavailableError
+from ledger.flows import Repo
+
+NOW = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
+
+
+class TrackerEnv(Protocol):
+    tracker: WorkTracker
+    project: ProjectInfo
+    me: str
+
+    def seed_item(
+        self,
+        title: str,
+        kind: StateKind,
+        *,
+        labels: Sequence[str] = (),
+        assignees: Sequence[str] = (),
+        parent: Optional[str] = None,
+        blocked_by: Optional[Sequence[str]] = None,
+    ) -> str: ...
+    def seed_comment(self, code: str, author: str, lines: Sequence[str], at: datetime) -> None: ...
+    def inject_rival_start(self, item: str, actor: str, at: datetime) -> None: ...
+    def remove_state(self, kind: StateKind) -> None: ...
+    def item_state(self, code: str) -> Optional[StateKind]: ...
+    def item_labels(self, code: str) -> set[str]: ...
+    def item_assignees(self, code: str) -> tuple[str, ...]: ...
+    def comment_count(self, code: str) -> int: ...
+    def fail_requests(self, status: int) -> None: ...
+
+
+class TrackerContract:
+    def test_comment_lines_round_trip(self):
+        code = self.env.seed_item("댓글", "unstarted")
+        ref = self.env.tracker.find_item(code)
+        lines = ("[착수] host 2026-11-26T12:00:00+00:00", "ref=abc", "<>&\"' `한글`")
+        self.env.tracker.add_comment(ref, lines)
+        self.assertEqual(self.env.tracker.list_comments(ref)[-1].lines[: len(lines)], lines)
+
+    def test_recent_rival_start_is_rejected(self):
+        code = self.env.seed_item("경쟁", "unstarted", assignees=("rival",))
+        self.env.inject_rival_start(code, "rival", NOW - timedelta(minutes=1))
+        with self.assertRaises(work.WorkError):
+            work.start(self.env.tracker, code, "host", NOW)
+        self.assertEqual(self.env.comment_count(code), 1)
+        self.assertEqual(self.env.item_assignees(code), ("rival",))
+
+    def test_claim_rejects_and_take_over(self):
+        code = self.env.seed_item("점유", "unstarted", assignees=("rival",))
+        self.env.inject_rival_start(code, "rival", NOW - timedelta(minutes=40))
+        with self.assertRaises(work.WorkError):
+            work.start(self.env.tracker, code, "host", NOW)
+        work.start(self.env.tracker, code, "host", NOW, take=True)
+        self.assertEqual(self.env.item_assignees(code), (self.env.me,))
+
+    def test_status_translation(self):
+        code = self.env.seed_item("종료", "unstarted")
+        work.start(self.env.tracker, code, "host", NOW)
+        work.end(self.env.tracker, code, "fail", NOW, "", cause="원인", fix="수정", host="host")
+        self.assertEqual(self.env.item_state(code), "canceled")
+
+    def test_missing_state_fails_before_any_comment(self):
+        code = self.env.seed_item("상태", "unstarted")
+        self.env.remove_state("started")
+        with self.assertRaises(ValueError):
+            work.start(self.env.tracker, code, "host", NOW)
+        self.assertEqual(self.env.comment_count(code), 0)
+
+    def test_status_labels_keep_other_labels(self):
+        code = self.env.seed_item("라벨", "unstarted", labels=("keep", "paused"))
+        work.start(self.env.tracker, code, "host", NOW)
+        work.end(self.env.tracker, code, "fail", NOW, "", cause="원인", fix="수정", host="host")
+        self.assertIn("keep", self.env.item_labels(code))
+        self.assertIn("failed", self.env.item_labels(code))
+        self.assertNotIn("paused", self.env.item_labels(code))
+
+    def test_blocked_items_are_released_when_blockers_finish(self):
+        blocker = self.env.seed_item("선행", "unstarted")
+        code = self.env.seed_item("후행", "unstarted", blocked_by=(blocker,))
+        repo = Repo(Path(self.tmp.name), "test")
+        self.assertNotIn(code, work.render_next(self.env.tracker, self.env.project, repo, NOW))
+        ref = self.env.tracker.find_item(blocker)
+        self.env.tracker.apply_change(ref, ItemChange(self.env.tracker.resolve_state(ref.project_id, "completed")))
+        self.assertIn(code, work.render_next(self.env.tracker, self.env.project, repo, NOW))
+
+    def test_parent_is_not_ready(self):
+        parent = self.env.seed_item("상위", "unstarted")
+        child = self.env.seed_item("하위", "unstarted", parent=parent)
+        output = work.render_next(self.env.tracker, self.env.project, Repo(Path(self.tmp.name), "test"), NOW)
+        self.assertNotIn(parent, output)
+        self.assertIn(child, output)
+
+    def test_error_kinds_map_to_exit_codes(self):
+        for status, error in ((401, AuthError), (500, UnavailableError)):
+            with self.subTest(status=status):
+                self.env.fail_requests(status)
+                with self.assertRaises(error):
+                    self.env.tracker.find_project(self.env.project.identifier)
+                self.env.fail_requests(status)
+                with patch("ledger.cli.make_tracker", return_value=SimpleNamespace(tracker=self.env.tracker)):
+                    with redirect_stderr(io.StringIO()):
+                        result = main(["work", "start", "FL-1", "--repo", self.tmp.name], env={})
+                self.assertEqual(result, 2)
