@@ -32,7 +32,10 @@ class TrackerEnv(Protocol):
         blocked_by: Optional[Sequence[str]] = None,
     ) -> str: ...
     def seed_comment(self, code: str, author: str, lines: Sequence[str], at: datetime) -> None: ...
-    def inject_rival_start(self, item: str, actor: str, at: datetime) -> None: ...
+    def inject_rival_start(self, item: str, actor: str) -> None:
+        """다음 착수 댓글 직후 서버 시계 기준으로 더 이른 경쟁 댓글을 주입한다."""
+        ...
+
     def remove_state(self, kind: StateKind) -> None: ...
     def item_state(self, code: str) -> Optional[StateKind]: ...
     def item_labels(self, code: str) -> set[str]: ...
@@ -49,17 +52,23 @@ class TrackerContract:
         self.env.tracker.add_comment(ref, lines)
         self.assertEqual(self.env.tracker.list_comments(ref)[-1].lines[: len(lines)], lines)
 
-    def test_recent_rival_start_is_rejected(self):
-        code = self.env.seed_item("경쟁", "unstarted", assignees=("rival",))
-        self.env.inject_rival_start(code, "rival", NOW - timedelta(minutes=1))
+    def test_rival_start_is_cancelled(self):
+        code = self.env.seed_item("경쟁", "unstarted")
+        state = self.env.item_state(code)
+        assignees = self.env.item_assignees(code)
+        self.env.inject_rival_start(code, "rival")
         with self.assertRaises(work.WorkError):
             work.start(self.env.tracker, code, "host", NOW)
-        self.assertEqual(self.env.comment_count(code), 1)
-        self.assertEqual(self.env.item_assignees(code), ("rival",))
+        self.assertEqual(self.env.comment_count(code), 3)
+        comments = self.env.tracker.list_comments(self.env.tracker.find_item(code))
+        self.assertTrue(comments[-1].lines[0].startswith("[착수 취소] "))
+        self.assertIn("ref=" + comments[0].id, comments[-1].lines[0])
+        self.assertEqual(self.env.item_state(code), state)
+        self.assertEqual(self.env.item_assignees(code), assignees)
 
     def test_claim_rejects_and_take_over(self):
         code = self.env.seed_item("점유", "unstarted", assignees=("rival",))
-        self.env.inject_rival_start(code, "rival", NOW - timedelta(minutes=40))
+        self.env.seed_comment(code, "rival", ["[착수] rival 2026-11-26T11:20:00+00:00"], NOW - timedelta(minutes=40))
         with self.assertRaises(work.WorkError):
             work.start(self.env.tracker, code, "host", NOW)
         work.start(self.env.tracker, code, "host", NOW, take=True)

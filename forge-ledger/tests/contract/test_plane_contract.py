@@ -1,18 +1,19 @@
 import html
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from ledger.adapters import MIGRATION_SOURCE, ProjectInfo
 from ledger.hubstore import HubStore
 from ledger.hubsync import RepoRef, sync_repo
-from ledger.plane import PlaneClient, PlaneSettings, PlaneUnavailable
+from ledger.plane import PlaneClient, PlaneSettings
 from ledger.plane_tracker import PlaneTracker, state_kind
 from ledger.worklog_plane import EXTERNAL_SOURCE, PlaneWorklog, format_comment
 from tests.contract.pm_contract import PmContract
 from tests.contract.tracker_contract import TrackerContract, NOW
 from tests.contract.worklog_contract import WorklogContract
-from tests.fakes import FakePlane, FakePlaneServer
+from tests.fakes import FakePlaneServer
 
 
 class PlaneEnv:
@@ -70,8 +71,19 @@ class PlaneEnv:
             }
         )
 
-    def inject_rival_start(self, item, actor, at):
-        self.seed_comment(item, actor, [f"[착수] rival {at.isoformat()}"], at)
+    def inject_rival_start(self, item, actor):
+        original = self.client.create_comment
+        item_id = self.tracker.find_item(item).id
+
+        def inject(project_id, current_id, body, **kwargs):
+            comment = original(project_id, current_id, body, **kwargs)
+            if current_id == item_id and body.startswith("<p>[착수] "):
+                self.client.create_comment = original
+                at = datetime.fromisoformat(comment["created_at"].replace("Z", "+00:00")) - timedelta(minutes=1)
+                self.seed_comment(item, actor, [f"[착수] rival {at.isoformat()}"], at)
+            return comment
+
+        self.client.create_comment = inject
 
     def remove_state(self, kind):
         self.server.states["p"] = [s for s in self.server.states["p"] if state_kind(s["group"]) != kind]
@@ -119,41 +131,76 @@ class PmTests(PmContract, unittest.TestCase):
         self.addCleanup(self.env.close)
 
 
-class LostPlane(FakePlane):
-    lose = False
-
-    def create_comment(self, *args, **kwargs):
-        result = super().create_comment(*args, **kwargs)
-        if self.lose:
-            self.lose = False
-            raise PlaneUnavailable("응답 유실")
-        return result
-
-
 class WorklogEnv:
     def __init__(self):
-        self.client = LostPlane()
+        self.server = FakePlaneServer()
+        self.client = PlaneClient(
+            PlaneSettings(self.server.base_url, "workspace", "test"),
+            per_minute=100000,
+            sleep=lambda _: None,
+            notify=lambda _: None,
+        )
         self.store = PlaneWorklog(self.client, "WLOG", "workspace")
 
+    def close(self):
+        self.server.close()
+
     def lose_response(self):
-        self.client.lose = True
+        original = self.client.create_comment
+
+        def lose(*args, **kwargs):
+            self.client.create_comment = original
+            self.server.drop_next_response = True
+            return original(*args, **kwargs)
+
+        self.client.create_comment = lose
 
     def foreign_comment(self, entry):
         project = self.store.ensure_project()
         item = self.store.ensure_month_item(entry.month())
-        self.client.as_user("other", "다른 사람").create_comment(
-            project, item, format_comment(entry), external_source=EXTERNAL_SOURCE, external_id=entry.id
-        )
+        previous = self.server.me["id"]
+        try:
+            self.server.me["id"] = "other"
+            self.client.create_comment(
+                project, item, format_comment(entry), external_source=EXTERNAL_SOURCE, external_id=entry.id
+            )
+        finally:
+            self.server.me["id"] = previous
 
     def offline(self):
-        self.client.fail_on["list_projects"] = PlaneUnavailable("연결 실패")
+        self.server.force_status = 503
 
     def comment_count(self):
         project = self.store.ensure_project()
         item = self.store.ensure_month_item("2026-11")
         return len(self.client.list_comments(project, item))
 
+    def inject_month_item_race(self, month):
+        project = self.store.ensure_project()
+        profile = self.client.whoami_profile()
+        item = self.client.create_item(
+            project,
+            f"{profile['display_name']} {month}",
+            "",
+            [],
+            external_source=EXTERNAL_SOURCE,
+            external_id=f"{profile['id']}/{month}",
+        )
+        item_id = item["id"]
+        pending = self.server.items[project].pop(item_id)
+        original = self.client.find_item_by_external
+
+        def inject(*args, **kwargs):
+            found = original(*args, **kwargs)
+            self.server.items[project][item_id] = pending
+            self.client.find_item_by_external = original
+            return found
+
+        self.client.find_item_by_external = inject
+        return item_id
+
 
 class WorklogTests(WorklogContract, unittest.TestCase):
     def setUp(self):
         self.env = WorklogEnv()
+        self.addCleanup(self.env.close)

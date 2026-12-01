@@ -13,6 +13,9 @@ class WorklogEnv(Protocol):
     def foreign_comment(self, entry: Entry) -> None: ...
     def offline(self) -> None: ...
     def comment_count(self) -> int: ...
+    def inject_month_item_race(self, month: str) -> str:
+        """조회 뒤 생성 전에 같은 월 항목을 만들고 그 id를 반환한다."""
+        ...
 
 
 class WorklogContract:
@@ -49,7 +52,8 @@ class WorklogContract:
         self.assertEqual([x.entry for x in self.entries()], [self.entry()])
 
     def test_duplicate_month_item_is_reused(self):
-        self.assertEqual(self.env.store.ensure_month_item("2026-11"), self.env.store.ensure_month_item("2026-11"))
+        existing = self.env.inject_month_item_race("2026-11")
+        self.assertEqual(self.env.store.ensure_month_item("2026-11"), existing)
 
     def test_other_authors_comments_are_ignored(self):
         self.env.foreign_comment(self.entry())
