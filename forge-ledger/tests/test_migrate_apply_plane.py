@@ -15,7 +15,7 @@ from ledger.flows import FlowError
 from ledger.migrate import ApplyPlan, load_manifest
 from ledger.migrate_apply import AppliedState, Outcome, apply_git, apply_plane, plan_apply, run_apply
 from ledger.plane import PlaneClient, PlaneSettings, PlaneUnavailable
-from ledger.plane_tracker import pick_state
+from ledger.plane_tracker import PlaneTracker, pick_state
 from ledger.statusmap import STATUS_MAP
 from tests.fakes import FakePlane, FakePlaneServer
 from tests.test_plane import TEST_TOKEN
@@ -191,9 +191,9 @@ class FinalReviewIntegrationTest(_PlaneCase):
         self.assertNotIn("후속", render_next(self.plane, self.pid, self.repo, now))
         self.plane.update_item(self.pid, self.by_key(_I1)["id"], {"labels": []})
         self.assertNotIn("후속", render_next(self.plane, self.pid, self.repo, now))
-        start(self.plane, code, "alpha", now)
+        start(PlaneTracker(self.plane), code, "alpha", now)
         self.assertNotIn("후속", render_next(self.plane, self.pid, self.repo, now))
-        end(self.plane, code, "done", now, "a" * 40, result="완료", unverified="사유", host="alpha")
+        end(PlaneTracker(self.plane), code, "done", now, "a" * 40, result="완료", unverified="사유", host="alpha")
         self.assertIn("후속", render_next(self.plane, self.pid, self.repo, now))
         self.plane.update_item(self.pid, self.by_key(_W1)["id"], {"state": self.pid + "-state-cancelled"})
         self.assertIn("후속", render_next(self.plane, self.pid, self.repo, now))

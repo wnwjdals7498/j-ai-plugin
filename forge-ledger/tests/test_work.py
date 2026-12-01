@@ -18,6 +18,7 @@ from ledger import work
 from ledger.cli import main
 from ledger.flows import SecretFound
 from ledger.plane import PlaneUnavailable
+from ledger.plane_tracker import PlaneTracker
 from tests.fakes import FakePlane, FakePlaneServer
 
 NOW = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
@@ -109,6 +110,7 @@ class _Tracker(FakePlane):
 class WorkTest(unittest.TestCase):
     def setUp(self) -> None:
         self.t = _Tracker()
+        self.w = PlaneTracker(self.t)
 
     def _later(self, minutes: int) -> datetime:
         self.t.now = NOW + timedelta(minutes=minutes)
@@ -125,27 +127,27 @@ class WorkTest(unittest.TestCase):
                 before = (t.item(), t.lines())
                 t.calls.clear()
                 with self.assertRaises(work.WorkError):
-                    work.end(t, "FL-1", "pause", NOW, "", host="alpha")
+                    work.end(PlaneTracker(t), "FL-1", "pause", NOW, "", host="alpha")
                 self.assertEqual((t.item(), t.lines()), before)
                 self.assertEqual(t.writes(), [])
 
     def test_end_refuses_when_current_claim_was_transferred(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.t.add("[착수] beta 2026-11-26T12:01:00+00:00", NOW + timedelta(minutes=1), OTHER)
         before = (self.t.item(), self.t.lines())
         self.t.calls.clear()
         with self.assertRaises(work.WorkError):
-            work.end(self.t, "FL-1", "pause", NOW + timedelta(minutes=2), "", host="alpha")
+            work.end(self.w, "FL-1", "pause", NOW + timedelta(minutes=2), "", host="alpha")
         self.assertEqual((self.t.item(), self.t.lines()), before)
         self.assertEqual(self.t.writes(), [])
 
     def test_full_cycle(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.assertEqual(self.t.group(), "started")
         self.assertEqual(self.t.item()["assignees"], [ME])
-        work.note(self.t, "FL-1", "모듈 작성", "시험 추가", self._later(1))
-        work.verify(self.t, "FL-1", "pytest -q", 0, HEAD, self._later(2))
-        work.end(self.t, "FL-1", "done", self._later(3), HEAD, host="alpha", result="완료")
+        work.note(self.w, "FL-1", "모듈 작성", "시험 추가", self._later(1))
+        work.verify(self.w, "FL-1", "pytest -q", 0, HEAD, self._later(2))
+        work.end(self.w, "FL-1", "done", self._later(3), HEAD, host="alpha", result="완료")
 
         self.assertEqual(self.t.group(), "completed")
         self.assertEqual(
@@ -159,12 +161,12 @@ class WorkTest(unittest.TestCase):
         )
 
     def test_verify_limits_go_below_the_first_line(self) -> None:
-        work.verify(self.t, "FL-1", "pytest", 1, HEAD, NOW, limits="통합 시험 제외")
+        work.verify(self.w, "FL-1", "pytest", 1, HEAD, NOW, limits="통합 시험 제외")
         comment = self.t.list_comments(self.t.project_id, self.t.item_id)[0]["comment_html"]
         self.assertEqual(comment, "<p>[검증] head=aaaaaaa exit=1 cmd=pytest</p><p>한계: 통합 시험 제외</p>")
 
     def test_multiline_values_stay_on_the_first_line(self) -> None:
-        work.note(self.t, "FL-1", "첫 줄\n둘째 줄", "a < b", NOW)
+        work.note(self.w, "FL-1", "첫 줄\n둘째 줄", "a < b", NOW)
         self.assertEqual(self.t.lines(), ["[인계] did: 첫 줄 둘째 줄 / next: a < b"])
 
     # 점유
@@ -177,21 +179,21 @@ class WorkTest(unittest.TestCase):
         self._claimed_by_other(10)
         for take in (False, True):
             with self.assertRaisesRegex(work.WorkError, f"^점유 중: {OTHER} 10분 전$"):
-                work.start(self.t, "FL-1", "alpha", NOW, take=take)
+                work.start(self.w, "FL-1", "alpha", NOW, take=take)
         self.assertEqual(self.t.writes(), [])
 
     def test_claim_is_fresh_at_exactly_the_limit(self) -> None:
         self._claimed_by_other(work.CLAIM_STALE_MINUTES)
         with self.assertRaisesRegex(work.WorkError, "30분 전$"):
-            work.start(self.t, "FL-1", "alpha", NOW, take=True)
+            work.start(self.w, "FL-1", "alpha", NOW, take=True)
 
     def test_stale_claim_needs_take(self) -> None:
         self._claimed_by_other(40)
         with self.assertRaisesRegex(work.WorkError, f"점유 중: {OTHER} 40분 전.*--take"):
-            work.start(self.t, "FL-1", "alpha", NOW)
+            work.start(self.w, "FL-1", "alpha", NOW)
         self.assertEqual(self.t.writes(), [])
 
-        work.start(self.t, "FL-1", "alpha", NOW, take=True)
+        work.start(self.w, "FL-1", "alpha", NOW, take=True)
         self.assertEqual(self.t.item()["assignees"], [ME])
         self.assertEqual(self.t.group(), "started")
 
@@ -204,39 +206,39 @@ class WorkTest(unittest.TestCase):
                 t.add(text, NOW - timedelta(minutes=5))
                 t.add("관계없는 댓글", NOW - timedelta(minutes=1))
                 with self.assertRaisesRegex(work.WorkError, "5분 전$"):
-                    work.start(t, "FL-1", "alpha", NOW, take=True)
+                    work.start(PlaneTracker(t), "FL-1", "alpha", NOW, take=True)
 
     def test_assigned_by_hand_without_records_needs_take(self) -> None:
         self.t.assign(OTHER)
         with self.assertRaisesRegex(work.WorkError, f"점유 중: {OTHER}.*--take"):
-            work.start(self.t, "FL-1", "alpha", NOW)
-        work.start(self.t, "FL-1", "alpha", NOW, take=True)
+            work.start(self.w, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW, take=True)
         self.assertEqual(self.t.item()["assignees"], [ME])
 
     def test_ended_claim_is_free(self) -> None:
         self._claimed_by_other(10)
         self.t.add("[종료] pause", NOW - timedelta(minutes=2))
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.assertEqual(self.t.item()["assignees"], [ME])
 
     def test_same_user_other_host_within_window_is_refused(self) -> None:
         self.t.assign(ME)
         self.t.add("[착수] beta 2026-11-26T11:50:00+00:00", NOW - timedelta(minutes=10), ME)
         with self.assertRaisesRegex(work.WorkError, "beta"):
-            work.start(self.t, "FL-1", "alpha", NOW)
+            work.start(self.w, "FL-1", "alpha", NOW)
         self.assertEqual(self.t.item()["assignees"], [ME])
         self.assertEqual(self.t.lines()[-1], f"[착수 취소] alpha 2026-11-26T12:00:00+00:00 ref={self.t.ids()[-2]}")
         self.assertNotIn("update_item", self.t.writes())
 
     def test_same_host_can_start_again(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
-        work.start(self.t, "FL-1", "alpha", self._later(5))
+        work.start(self.w, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", self._later(5))
         self.assertEqual([line.split()[0] for line in self.t.lines()], ["[착수]", "[착수]"])
 
     def test_pause_then_another_host_starts_at_once(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
-        work.end(self.t, "FL-1", "pause", self._later(1), HEAD, host="alpha")
-        work.start(self.t, "FL-1", "beta", self._later(2))
+        work.start(self.w, "FL-1", "alpha", NOW)
+        work.end(self.w, "FL-1", "pause", self._later(1), HEAD, host="alpha")
+        work.start(self.w, "FL-1", "beta", self._later(2))
         self.assertEqual(self.t.group(), "started")
         self.assertEqual(self.t.label_names(), [])
 
@@ -246,7 +248,7 @@ class WorkTest(unittest.TestCase):
         before = self.t.item()
         self.t.after_create = [("[착수] beta 2026-11-26T11:59:59+00:00", NOW - timedelta(seconds=1), OTHER)]
         with self.assertRaisesRegex(work.WorkError, "beta"):
-            work.start(self.t, "FL-1", "alpha", NOW)
+            work.start(self.w, "FL-1", "alpha", NOW)
 
         after = self.t.item()
         self.assertEqual((after["assignees"], after["state"]), (before["assignees"], before["state"]))
@@ -271,16 +273,16 @@ class WorkTest(unittest.TestCase):
 
         self.t.after_create = [("[착수] beta 2026-11-26T11:59:59+00:00", NOW - timedelta(seconds=1), OTHER)]
         with patch.object(self.t, "create_comment", create_comment), self.assertRaises(work.WorkError):
-            work.start(self.t, "FL-1", "alpha", NOW)
+            work.start(self.w, "FL-1", "alpha", NOW)
         self.assertEqual(self.t.item()["assignees"], [OTHER])
 
     def test_same_timestamp_race_with_reversed_ids_makes_the_later_starter_lose(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         comments = self.t._project_by_id(self.t.project_id).comments[self.t.item_id]
         comments[0]["id"] = "z-first"  # 먼저 쓴 댓글의 id가 뒤에 정렬된다
         self.t._written = 0  # 다음 댓글도 같은 작성 시각을 받는다
         with self.assertRaisesRegex(work.WorkError, "alpha"):
-            work.start(self.t, "FL-1", "beta", NOW)
+            work.start(self.w, "FL-1", "beta", NOW)
 
         self.assertEqual(comments[0]["created_at"], comments[1]["created_at"])
         self.assertLess(comments[1]["id"], comments[0]["id"])
@@ -291,7 +293,7 @@ class WorkTest(unittest.TestCase):
 
     def test_race_winner_ignores_later_start(self) -> None:
         self.t.after_create = [("[착수] beta 2026-11-26T12:00:01+00:00", NOW + timedelta(seconds=1), OTHER)]
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.assertEqual(self.t.item()["assignees"], [ME])
         self.assertFalse(any(line.startswith("[착수 취소]") for line in self.t.lines()))
 
@@ -299,14 +301,14 @@ class WorkTest(unittest.TestCase):
         self.t.add("[착수] gamma 2026-11-26T11:00:00+00:00", NOW - timedelta(minutes=31))
         beta = self.t.add("[착수] beta 2026-11-26T11:50:00+00:00", NOW - timedelta(minutes=10))
         self.t.add(f"[착수 취소] beta 2026-11-26T11:50:01+00:00 ref={beta}", NOW - timedelta(minutes=9))
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.assertEqual(self.t.item()["assignees"], [ME])
 
     def test_cancelled_start_is_not_a_heartbeat(self) -> None:
         self._claimed_by_other(40)
         gamma = self.t.add("[착수] gamma 2026-11-26T11:55:00+00:00", NOW - timedelta(minutes=5))
         self.t.add(f"[착수 취소] gamma 2026-11-26T11:55:01+00:00 ref={gamma}", NOW - timedelta(minutes=4))
-        work.start(self.t, "FL-1", "alpha", NOW, take=True)
+        work.start(self.w, "FL-1", "alpha", NOW, take=True)
         self.assertEqual(self.t.item()["assignees"], [ME])
 
     def test_same_timestamp_cancel_with_reversed_ids_allows_retry(self) -> None:
@@ -314,13 +316,13 @@ class WorkTest(unittest.TestCase):
         gamma_at = NOW - timedelta(seconds=1)
         self.t.after_create = [("[착수] gamma 2026-11-26T11:59:59+00:00", gamma_at, OTHER)]
         with self.assertRaisesRegex(work.WorkError, "gamma"):
-            work.start(self.t, "FL-1", "beta", NOW)
+            work.start(self.w, "FL-1", "beta", NOW)
         self.assertEqual(self.t.lines()[-1], "[착수 취소] beta 2026-11-26T12:00:00+00:00 ref=z-start")
         gamma = next(i for i in self.t.ids() if i.startswith("seed-"))
         self.t.add(f"[착수 취소] gamma 2026-11-26T12:00:00+00:00 ref={gamma}", NOW)
 
         self.t.same_time = False
-        work.start(self.t, "FL-1", "delta", self._later(1))
+        work.start(self.w, "FL-1", "delta", self._later(1))
         self.assertEqual(self.t.item()["assignees"], [ME])
 
     def test_cancel_removes_exactly_the_referenced_start(self) -> None:
@@ -329,36 +331,36 @@ class WorkTest(unittest.TestCase):
         self.t.add("[착수] beta 2026-11-26T11:55:00+00:00", at, comment_id="z-start")
         self.t.add("[착수 취소] beta 2026-11-26T11:55:00+00:00 ref=z-start", at, comment_id="a-cancel")
         with self.assertRaisesRegex(work.WorkError, "beta의 착수.10분 전"):
-            work.start(self.t, "FL-1", "alpha", NOW)
+            work.start(self.w, "FL-1", "alpha", NOW)
 
     # 입력 검사
 
     def test_note_length_limit(self) -> None:
         for did, next_ in (("가" * 401, "b"), ("a", "가" * 401)):
             with self.assertRaisesRegex(work.WorkError, "400자"):
-                work.note(self.t, "FL-1", did, next_, NOW)
+                work.note(self.w, "FL-1", did, next_, NOW)
         self.assertEqual(self.t.writes(), [])
-        work.note(self.t, "FL-1", "가" * 400, "나" * 400, NOW)
+        work.note(self.w, "FL-1", "가" * 400, "나" * 400, NOW)
         self.assertEqual(self.t.writes(), ["create_comment"])
 
     def test_empty_values_are_rejected(self) -> None:
         with self.assertRaises(work.WorkError):
-            work.note(self.t, "FL-1", " ", "b", NOW)
+            work.note(self.w, "FL-1", " ", "b", NOW)
         with self.assertRaises(work.WorkError):
-            work.verify(self.t, "FL-1", "", 0, HEAD, NOW)
+            work.verify(self.w, "FL-1", "", 0, HEAD, NOW)
         with self.assertRaises(work.WorkError):
-            work.verify(self.t, "FL-1", "pytest", 0, "", NOW)
+            work.verify(self.w, "FL-1", "pytest", 0, "", NOW)
         self.assertEqual(self.t.writes(), [])
 
     def test_exposures_are_never_written(self) -> None:
         leak = "/home/someone/project"
         calls = (
-            lambda: work.start(self.t, "FL-1", leak, NOW),
-            lambda: work.note(self.t, "FL-1", f"{leak} 수정", "b", NOW),
-            lambda: work.verify(self.t, "FL-1", f"pytest {leak}", 0, HEAD, NOW),
-            lambda: work.verify(self.t, "FL-1", "pytest", 0, HEAD, NOW, limits=leak),
-            lambda: work.end(self.t, "FL-1", "fail", NOW, HEAD, host="alpha", cause=leak, fix="b"),
-            lambda: work.end(self.t, "FL-1", "done", NOW, HEAD, host="alpha", result="r", unverified=leak),
+            lambda: work.start(self.w, "FL-1", leak, NOW),
+            lambda: work.note(self.w, "FL-1", f"{leak} 수정", "b", NOW),
+            lambda: work.verify(self.w, "FL-1", f"pytest {leak}", 0, HEAD, NOW),
+            lambda: work.verify(self.w, "FL-1", "pytest", 0, HEAD, NOW, limits=leak),
+            lambda: work.end(self.w, "FL-1", "fail", NOW, HEAD, host="alpha", cause=leak, fix="b"),
+            lambda: work.end(self.w, "FL-1", "done", NOW, HEAD, host="alpha", result="r", unverified=leak),
         )
         for call in calls:
             with self.assertRaisesRegex(SecretFound, "home_path") as caught:
@@ -369,14 +371,14 @@ class WorkTest(unittest.TestCase):
     # 종료
 
     def test_done_requires_verify_of_current_head(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
-        work.verify(self.t, "FL-1", "pytest", 0, OTHER_HEAD, NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
+        work.verify(self.w, "FL-1", "pytest", 0, OTHER_HEAD, NOW)
         self.t.calls.clear()
         with self.assertRaisesRegex(work.WorkError, "unverified"):
-            work.end(self.t, "FL-1", "done", NOW, HEAD, host="alpha", result="완료")
+            work.end(self.w, "FL-1", "done", NOW, HEAD, host="alpha", result="완료")
         self.assertEqual(self.t.writes(), [])
 
-        work.end(self.t, "FL-1", "done", self._later(1), HEAD, host="alpha", result="완료", unverified="문서만 수정")
+        work.end(self.w, "FL-1", "done", self._later(1), HEAD, host="alpha", result="완료", unverified="문서만 수정")
         self.assertEqual(
             self.t.lines()[-1], f"[종료] done result: 완료 / unverified: 문서만 수정 ref={self.t.ids()[0]}"
         )
@@ -391,8 +393,8 @@ class WorkTest(unittest.TestCase):
         for mode, fields, group, labels, line in cases:
             with self.subTest(mode=mode):
                 t = _Tracker()
-                work.start(t, "FL-1", "alpha", NOW)
-                work.end(t, "FL-1", mode, NOW, "", host="alpha", **fields)  # type: ignore[arg-type]
+                work.start(PlaneTracker(t), "FL-1", "alpha", NOW)
+                work.end(PlaneTracker(t), "FL-1", mode, NOW, "", host="alpha", **fields)  # type: ignore[arg-type]
                 self.assertEqual(
                     (t.group(), t.label_names(), t.lines()[-1]), (group, labels, f"{line} ref={t.ids()[0]}")
                 )
@@ -401,9 +403,9 @@ class WorkTest(unittest.TestCase):
         keep = self.t.create_label(self.t.project_id, "blocked", "#000000")
         old = self.t.create_label(self.t.project_id, "paused", "#000000")
         self.t.update_item(self.t.project_id, self.t.item_id, {"labels": [keep["id"], old["id"]]})
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.assertEqual(self.t.label_names(), ["blocked"])
-        work.end(self.t, "FL-1", "skip", self._later(1), "", host="alpha", reason="불필요")
+        work.end(self.w, "FL-1", "skip", self._later(1), "", host="alpha", reason="불필요")
         self.assertEqual(self.t.label_names(), ["blocked", "skipped"])
 
     def test_end_requires_mode_fields(self) -> None:
@@ -416,51 +418,51 @@ class WorkTest(unittest.TestCase):
         )
         for mode, fields in cases:
             with self.subTest(mode=mode, fields=fields), self.assertRaises(work.WorkError):
-                work.end(self.t, "FL-1", mode, NOW, HEAD, host="alpha", **fields)  # type: ignore[arg-type]
+                work.end(self.w, "FL-1", mode, NOW, HEAD, host="alpha", **fields)  # type: ignore[arg-type]
         self.assertEqual(self.t.writes(), [])
 
     # 쓰기 실패
 
     def test_end_state_update_failure_leaves_no_end_comment_and_rerun_works(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.t.fail_on["update_item"] = PlaneUnavailable("Plane 요청 실패: HTTP 500")
         with self.assertRaises(PlaneUnavailable):
-            work.end(self.t, "FL-1", "pause", self._later(1), HEAD, host="alpha")
+            work.end(self.w, "FL-1", "pause", self._later(1), HEAD, host="alpha")
         self.assertEqual([line.split()[0] for line in self.t.lines()], ["[착수]"])
         self.assertEqual(self.t.group(), "started")
 
         del self.t.fail_on["update_item"]
-        work.end(self.t, "FL-1", "pause", self._later(2), HEAD, host="alpha")
+        work.end(self.w, "FL-1", "pause", self._later(2), HEAD, host="alpha")
         self.assertEqual((self.t.group(), self.t.label_names()), ("unstarted", ["paused"]))
         self.assertEqual(self.t.lines()[1:], [f"[종료] pause ref={self.t.ids()[0]}"])
 
     def test_end_comment_failure_asks_for_rerun_which_writes_only_the_comment(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.t.calls.clear()
         self.t.fail_on["create_comment"] = PlaneUnavailable("Plane 요청 실패: HTTP 500")
         with self.assertRaisesRegex(work.WorkError, "end를 다시 실행.*HTTP 500"):
-            work.end(self.t, "FL-1", "pause", NOW, HEAD, host="alpha")
+            work.end(self.w, "FL-1", "pause", NOW, HEAD, host="alpha")
         self.assertEqual(self.t.writes(), ["create_label", "update_item", "create_comment"])  # 댓글은 한 번만 시도
 
         del self.t.fail_on["create_comment"]
         self.t.calls.clear()
-        work.end(self.t, "FL-1", "pause", self._later(1), HEAD, host="alpha")
+        work.end(self.w, "FL-1", "pause", self._later(1), HEAD, host="alpha")
         self.assertEqual(self.t.writes(), ["create_comment"])
         self.assertEqual(self.t.lines()[-1], f"[종료] pause ref={self.t.ids()[0]}")
 
     def _end_with_lost_response(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.t.lose_response = True
         with self.assertRaisesRegex(work.WorkError, "end를 다시 실행"):
-            work.end(self.t, "FL-1", "pause", self._later(1), HEAD, host="alpha")
+            work.end(self.w, "FL-1", "pause", self._later(1), HEAD, host="alpha")
 
     def test_end_rerun_after_lost_response_is_refused_once_another_host_started(self) -> None:
         self._end_with_lost_response()
-        work.start(self.t, "FL-1", "beta", self._later(2))  # 같은 계정의 다른 컴퓨터
+        work.start(self.w, "FL-1", "beta", self._later(2))  # 같은 계정의 다른 컴퓨터
         before = (self.t.item(), self.t.lines())
         self.t.calls.clear()
         with self.assertRaisesRegex(work.WorkError, "beta"):
-            work.end(self.t, "FL-1", "pause", self._later(3), HEAD, host="alpha")
+            work.end(self.w, "FL-1", "pause", self._later(3), HEAD, host="alpha")
         self.assertEqual(self.t.writes(), [])
         self.assertEqual((self.t.item(), self.t.lines()), before)
 
@@ -468,7 +470,7 @@ class WorkTest(unittest.TestCase):
         self._end_with_lost_response()
         before = self.t.item()
         self.t.calls.clear()
-        message = work.end(self.t, "FL-1", "pause", self._later(2), HEAD, host="alpha")
+        message = work.end(self.w, "FL-1", "pause", self._later(2), HEAD, host="alpha")
         self.assertIn("[종료] pause", message)
         self.assertEqual(self.t.writes(), [])
         self.assertEqual(self.t.item(), before)
@@ -476,33 +478,33 @@ class WorkTest(unittest.TestCase):
 
     def test_end_without_a_start_is_refused(self) -> None:
         with self.assertRaisesRegex(work.WorkError, "유효한 착수"):
-            work.end(self.t, "FL-1", "skip", NOW, "", reason="불필요", host="alpha")
+            work.end(self.w, "FL-1", "skip", NOW, "", reason="불필요", host="alpha")
         self.assertEqual(self.t.writes(), [])
 
     def test_cancelled_attempt_by_another_host_does_not_block_end(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         with self.assertRaises(work.WorkError):
-            work.start(self.t, "FL-1", "beta", self._later(5))
-        work.end(self.t, "FL-1", "pause", self._later(6), HEAD, host="alpha")
+            work.start(self.w, "FL-1", "beta", self._later(5))
+        work.end(self.w, "FL-1", "pause", self._later(6), HEAD, host="alpha")
         self.assertEqual(self.t.group(), "unstarted")
         self.assertEqual(self.t.lines()[-1], f"[종료] pause ref={self.t.ids()[0]}")
 
     def test_same_host_name_of_another_user_counts_as_another_computer(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.t.add("[착수] alpha 2026-11-26T12:40:00+00:00", NOW + timedelta(minutes=40), OTHER)
         with self.assertRaisesRegex(work.WorkError, "거부"):
-            work.end(self.t, "FL-1", "pause", self._later(41), HEAD, host="alpha")
+            work.end(self.w, "FL-1", "pause", self._later(41), HEAD, host="alpha")
 
     def test_previous_cycle_end_at_the_same_time_does_not_end_the_new_cycle(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
-        work.end(self.t, "FL-1", "pause", self._later(1), HEAD, host="alpha")
+        work.start(self.w, "FL-1", "alpha", NOW)
+        work.end(self.w, "FL-1", "pause", self._later(1), HEAD, host="alpha")
         self.t.same_time = True  # 다음 착수가 이전 `[종료]`와 같은 작성 시각을 받는다
-        work.start(self.t, "FL-1", "alpha", self._later(1))
+        work.start(self.w, "FL-1", "alpha", self._later(1))
         comments = self.t._project_by_id(self.t.project_id).comments[self.t.item_id]
         self.assertEqual(comments[1]["created_at"], comments[2]["created_at"])
 
         self.t.same_time = False
-        work.end(self.t, "FL-1", "pause", self._later(2), HEAD, host="alpha")
+        work.end(self.w, "FL-1", "pause", self._later(2), HEAD, host="alpha")
         self.assertEqual(self.t.group(), "unstarted")
         self.assertEqual(self.t.lines()[-1], f"[종료] pause ref={comments[2]['id']}")
         self.assertEqual(len(comments), 4)
@@ -510,12 +512,12 @@ class WorkTest(unittest.TestCase):
     def test_same_timestamp_previous_start_end_and_new_start_is_ambiguous(self) -> None:
         self.t.same_time = True
         self.t.next_ids = ["z-old", "m-end", "a-new", "n-end"]
-        work.start(self.t, "FL-1", "alpha", NOW)
-        work.end(self.t, "FL-1", "pause", NOW, HEAD, host="alpha")
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
+        work.end(self.w, "FL-1", "pause", NOW, HEAD, host="alpha")
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.t.calls.clear()
         with self.assertRaisesRegex(work.WorkError, "착수.*구분"):
-            work.end(self.t, "FL-1", "pause", NOW, HEAD, host="alpha")
+            work.end(self.w, "FL-1", "pause", NOW, HEAD, host="alpha")
         comments = self.t._project_by_id(self.t.project_id).comments[self.t.item_id]
         self.assertEqual(len({c["created_at"] for c in comments}), 1)
         self.assertEqual(self.t.group(), "started")
@@ -527,33 +529,33 @@ class WorkTest(unittest.TestCase):
         self.t.add("[착수] alpha 2026-11-26T12:00:00+00:00", NOW, ME, "a-start")
         self.t.calls.clear()
         with self.assertRaisesRegex(work.WorkError, "착수.*구분"):
-            work.end(self.t, "FL-1", "pause", NOW, HEAD, host="alpha")
+            work.end(self.w, "FL-1", "pause", NOW, HEAD, host="alpha")
         self.assertEqual(self.t.writes(), [])
 
     def test_previous_cycle_end_at_the_same_time_keeps_the_new_claim_whatever_the_ids(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
-        work.end(self.t, "FL-1", "pause", self._later(1), HEAD, host="alpha")
+        work.start(self.w, "FL-1", "alpha", NOW)
+        work.end(self.w, "FL-1", "pause", self._later(1), HEAD, host="alpha")
         self.t.same_time, self.t.next_ids = True, ["a-new"]  # 새 착수의 id가 이전 `[종료]`보다 앞에 정렬된다
-        work.start(self.t, "FL-1", "alpha", self._later(1))
+        work.start(self.w, "FL-1", "alpha", self._later(1))
 
         self.t.same_time = False
         with self.assertRaisesRegex(work.WorkError, "alpha"):
-            work.start(self.t, "FL-1", "beta", self._later(2))
+            work.start(self.w, "FL-1", "beta", self._later(2))
 
     def test_start_ended_at_the_same_time_is_not_a_claim_whatever_the_ids(self) -> None:
         at = NOW - timedelta(minutes=5)
         self.t.add("[착수] beta 2026-11-26T11:55:00+00:00", at, comment_id="z-start")
         self.t.add("[종료] pause ref=z-start", at, comment_id="a-end")
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.assertEqual(self.t.item()["assignees"], [ME])
 
     def test_end_with_another_mode_after_ending_is_refused(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
-        work.end(self.t, "FL-1", "pause", self._later(1), HEAD, host="alpha")
+        work.start(self.w, "FL-1", "alpha", NOW)
+        work.end(self.w, "FL-1", "pause", self._later(1), HEAD, host="alpha")
         before = (self.t.item(), self.t.lines())
         self.t.calls.clear()
         with self.assertRaisesRegex(work.WorkError, "pause.*start"):
-            work.end(self.t, "FL-1", "done", self._later(2), HEAD, host="alpha", result="완료", unverified="x")
+            work.end(self.w, "FL-1", "done", self._later(2), HEAD, host="alpha", result="완료", unverified="x")
         self.assertEqual(self.t.writes(), [])
         self.assertEqual((self.t.item(), self.t.lines()), before)
 
@@ -565,46 +567,46 @@ class WorkTest(unittest.TestCase):
         )
         self.assertTrue(all(p.default is not p.empty for p in parameters if p.kind == p.KEYWORD_ONLY))
         with patch("socket.gethostname", return_value="alpha.local"):
-            work.start(self.t, "FL-1", "alpha", NOW)
+            work.start(self.w, "FL-1", "alpha", NOW)
             self.t.lose_response = True
             with self.assertRaises(work.WorkError):
-                work.end(self.t, "FL-1", "pause", self._later(1), HEAD)
+                work.end(self.w, "FL-1", "pause", self._later(1), HEAD)
             self.t.calls.clear()
-            work.end(self.t, "FL-1", "pause", self._later(2), HEAD)  # 이 컴퓨터의 착수를 알아본다
+            work.end(self.w, "FL-1", "pause", self._later(2), HEAD)  # 이 컴퓨터의 착수를 알아본다
         self.assertEqual(self.t.writes(), [])
 
     def test_only_starting_computer_can_end(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", NOW)
         self.t.calls.clear()
         with self.assertRaises(work.WorkError):
-            work.end(self.t, "FL-1", "pause", self._later(1), HEAD, host="beta")
+            work.end(self.w, "FL-1", "pause", self._later(1), HEAD, host="beta")
         self.assertEqual(self.t.writes(), [])
-        work.end(self.t, "FL-1", "pause", self._later(2), HEAD, host="alpha")
+        work.end(self.w, "FL-1", "pause", self._later(2), HEAD, host="alpha")
         self.assertEqual(self.t.lines()[-1], f"[종료] pause ref={self.t.ids()[0]}")
 
     def test_next_cycle_on_the_same_host_can_end_again(self) -> None:
         for minute in (0, 2):
-            work.start(self.t, "FL-1", "alpha", self._later(minute))
-            work.end(self.t, "FL-1", "pause", self._later(minute + 1), HEAD, host="alpha")
+            work.start(self.w, "FL-1", "alpha", self._later(minute))
+            work.end(self.w, "FL-1", "pause", self._later(minute + 1), HEAD, host="alpha")
         self.assertEqual([line.split()[0] for line in self.t.lines()], ["[착수]", "[종료]"] * 2)
 
     def test_repeated_start_then_end_rerun_uses_latest_start(self) -> None:
-        work.start(self.t, "FL-1", "alpha", NOW)
-        work.start(self.t, "FL-1", "alpha", self._later(1))
-        work.end(self.t, "FL-1", "done", self._later(2), HEAD, host="alpha", result="완료", unverified="사유")
+        work.start(self.w, "FL-1", "alpha", NOW)
+        work.start(self.w, "FL-1", "alpha", self._later(1))
+        work.end(self.w, "FL-1", "done", self._later(2), HEAD, host="alpha", result="완료", unverified="사유")
         before = (self.t.item(), self.t.lines())
         self.assertEqual(before[1][-1], f"[종료] done result: 완료 / unverified: 사유 ref={self.t.ids()[1]}")
         self.t.calls.clear()
-        work.end(self.t, "FL-1", "done", self._later(3), HEAD, host="alpha", result="완료", unverified="사유")
+        work.end(self.w, "FL-1", "done", self._later(3), HEAD, host="alpha", result="완료", unverified="사유")
         with self.assertRaisesRegex(work.WorkError, "done.*start"):
-            work.end(self.t, "FL-1", "pause", self._later(4), HEAD, host="alpha")
+            work.end(self.w, "FL-1", "pause", self._later(4), HEAD, host="alpha")
         self.assertEqual(self.t.writes(), [])
         self.assertEqual((self.t.item(), self.t.lines()), before)
 
     def test_start_comment_failure_surfaces_and_changes_nothing(self) -> None:
         self.t.fail_on["create_comment"] = PlaneUnavailable("Plane 요청 실패: HTTP 500")
         with self.assertRaises(PlaneUnavailable):
-            work.start(self.t, "FL-1", "alpha", NOW)
+            work.start(self.w, "FL-1", "alpha", NOW)
         self.assertEqual(self.t.writes(), ["create_comment"])  # 한 번만 시도한다
 
 
@@ -779,7 +781,7 @@ class NextTest(unittest.TestCase):
             text = work.render_next(t, t.project_id, Repo.at(Path(tmp)), NOW)
         code = next(line.split()[1] for line in text.splitlines() if line.startswith("- "))
         self.assertEqual(code, "FL-1")
-        self.assertIn("FL-1", work.start(t, code, "alpha", NOW))
+        self.assertIn("FL-1", work.start(PlaneTracker(t), code, "alpha", NOW))
 
     def test_next_sections_and_limit(self) -> None:
         from ledger.flows import Repo
@@ -833,8 +835,8 @@ class NextTest(unittest.TestCase):
         from ledger.history import HistoryEntry, append_entry
 
         t = _Tracker()
-        work.start(t, "FL-1", "alpha", NOW)
-        work.note(t, "FL-1", "가" * 100, "나" * 100, NOW)
+        work.start(PlaneTracker(t), "FL-1", "alpha", NOW)
+        work.note(PlaneTracker(t), "FL-1", "가" * 100, "나" * 100, NOW)
         t.create_item(t.project_id, "작업" * 40, "", [], state=t.project_id + "-state-unstarted")
         with tempfile.TemporaryDirectory() as tmp:
             repo = Repo.at(Path(tmp))
@@ -856,8 +858,8 @@ class NextTest(unittest.TestCase):
         from ledger.flows import Repo
 
         t = _Tracker()
-        work.start(t, "FL-1", "alpha", NOW)
-        work.note(t, "FL-1", "완료", "다음", NOW)
+        work.start(PlaneTracker(t), "FL-1", "alpha", NOW)
+        work.note(PlaneTracker(t), "FL-1", "완료", "다음", NOW)
         old = t.create_item(t.project_id, "부모", "", [], state=t.project_id + "-state-unstarted")
         t.create_item(t.project_id, "자식", "", [], parent=old["id"], state=t.project_id + "-state-unstarted")
         blocked = t.create_label(t.project_id, "blocked", "#000000")

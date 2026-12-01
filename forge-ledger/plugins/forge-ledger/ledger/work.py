@@ -1,6 +1,6 @@
 """작업 이어받기: 착수·인계·검증·종료를 작업 항목의 상태와 댓글로 남긴다.
 
-PM 도구는 `adapters.RawWorkTracker` 규격으로만 다룬다. 댓글 첫 줄이 기록의 형식이고, 점유 여부는 댓글에서 읽는다.
+PM 도구는 `adapters.WorkTracker` 규격으로만 다룬다. 댓글 첫 줄이 기록의 형식이고, 점유 여부는 댓글에서 읽는다.
 """
 
 from __future__ import annotations
@@ -11,16 +11,16 @@ import socket
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
-from ledger.adapters import RawWorkTracker
+from ledger.adapters import ItemChange, ItemRef, RawWorkTracker, StateKind, WorkTracker
 from ledger.facts import Fact, next_fact_id, parse_facts, upsert_fact
 from ledger.flows import Repo, SecretFound
 from ledger.history import parse_history
 from ledger.migrate import parse_comment_time
 from ledger.errors import ServiceError
 from ledger.secrets import find_exposures
-from ledger.plane_tracker import LABEL_COLOR, pick_state
+from ledger.plane_tracker import PlaneTracker, PlaneWorkClient, plane_item_ref
 from ledger.statusmap import STATUS_MAP
 
 CLAIM_STALE_MINUTES = 30
@@ -81,19 +81,19 @@ def _first_line(comment_html: str) -> str:
     return next((line.strip() for line in text.split("\n") if line.strip()), "")
 
 
-def _records(t: RawWorkTracker, project_id: str, item_id: str) -> list[_Record]:
+def _records(t: WorkTracker, item: ItemRef) -> list[_Record]:
     """작업 댓글을 작성 시각순으로. 서버가 돌려주는 순서는 믿지 않는다."""
     records = []
-    for comment in t.list_comments(project_id, item_id):
-        parsed = _RECORD_RE.fullmatch(_first_line(str(comment.get("comment_html", ""))))
+    for comment in t.list_comments(item):
+        parsed = _RECORD_RE.fullmatch(next((line.strip() for line in comment.lines if line.strip()), ""))
         if parsed:
             records.append(
                 _Record(
                     kind=parsed.group(1),
                     detail=parsed.group(2),
-                    at=parse_comment_time(str(comment.get("created_at", ""))),
-                    comment_id=str(comment.get("id", "")),
-                    actor=str(comment.get("actor", "")),
+                    at=parse_comment_time(comment.created_at),
+                    comment_id=comment.id,
+                    actor=comment.author_id,
                 )
             )
     return sorted(records, key=lambda r: (r.at, r.comment_id))
@@ -133,11 +133,10 @@ def require_clean(*texts: str) -> None:
         raise SecretFound(f"비밀값 감지: {', '.join(found)}")
 
 
-def _post(t: RawWorkTracker, project_id: str, item_id: str, *lines: str) -> str:
-    """줄마다 문단 하나인 댓글을 남기고 id를 돌려준다. 쓰기 실패는 그대로 올린다(다시 보내면 중복될 수 있다)."""
+def _post(t: WorkTracker, item: ItemRef, *lines: str) -> str:
+    """줄마다 문단 하나인 댓글을 남기고 id를 돌려준다."""
     require_clean("\n".join(lines))
-    body = "".join(f"<p>{html.escape(line, quote=False)}</p>" for line in lines)
-    return str(t.create_comment(project_id, item_id, body)["id"])
+    return t.add_comment(item, lines)
 
 
 def short_host() -> str:
@@ -153,36 +152,6 @@ def _line(name: str, value: Optional[str]) -> str:
     return text
 
 
-# --- 상태 ---
-
-
-def _state_id(t: RawWorkTracker, project_id: str, status: str) -> str:
-    """`status`의 Plane 상태 id. 없으면 기록을 남기기 전에 실패하도록 댓글보다 먼저 부른다."""
-    return pick_state(t.list_states(project_id), STATUS_MAP[status][0])
-
-
-def _status_fields(
-    t: RawWorkTracker, project_id: str, item: Mapping[str, Any], status: str, state_id: str
-) -> dict[str, Any]:
-    """상태와 상태 라벨을 `status`에 맞추는 수정 내용. 상태 라벨이 아닌 라벨은 그대로 둔다.
-
-    없는 라벨은 만들므로 거부될 수 있는 확인을 모두 마친 뒤에 부른다.
-    """
-    wanted = STATUS_MAP[status][1]
-    fields: dict[str, Any] = {"state": state_id}
-    known = {str(label["name"]): str(label["id"]) for label in t.list_labels(project_id)}
-    stale = {known[name] for name in _STATUS_LABELS if name in known}
-    current = [str(label) for label in item.get("labels") or []]
-    labels = [label for label in current if label not in stale]
-    if wanted:
-        if wanted not in known:
-            known[wanted] = str(t.create_label(project_id, wanted, LABEL_COLOR)["id"])
-        labels.append(known[wanted])
-    if set(labels) != set(current):
-        fields["labels"] = labels
-    return fields
-
-
 # --- 착수 ---
 
 
@@ -190,9 +159,9 @@ def _minutes(since: datetime, now: datetime) -> int:
     return max(0, int((now - since).total_seconds() // 60))
 
 
-def _require_free(item: Mapping[str, Any], records: list[_Record], me: str, now: datetime, take: bool) -> None:
+def _require_free(item: ItemRef, records: list[_Record], me: str, now: datetime, take: bool) -> None:
     """다른 사람이 점유 중이면 거부한다. 마지막 기록이 오래됐으면 `take`일 때만 넘겨받는다."""
-    assignees = [str(user) for user in item.get("assignees") or []]
+    assignees = item.assignee_ids
     if not assignees or me in assignees:
         return
     owner = ", ".join(assignees)
@@ -224,7 +193,7 @@ def _earlier_start(records: list[_Record], mine_id: str, host: str) -> Optional[
     return None
 
 
-def start(t: RawWorkTracker, code: str, host: str, now: datetime, take: bool = False) -> str:
+def start(t: WorkTracker, code: str, host: str, now: datetime, take: bool = False) -> str:
     """착수를 기록하고 담당자를 나로, 상태를 started로 바꾼다.
 
     착수 댓글을 먼저 남기고 다시 읽는다. 먼저 착수한 곳이 있으면 `[착수 취소]`를 남기고 실패한다.
@@ -232,38 +201,37 @@ def start(t: RawWorkTracker, code: str, host: str, now: datetime, take: bool = F
     """
     host = _line("host", host)
     stamp = now.isoformat(timespec="seconds")
-    project_id, item = t.resolve_code(code)
-    item_id = str(item["id"])
-    me = t.whoami_id()
-    _require_free(item, _records(t, project_id, item_id), me, now, take)
-    state_id = _state_id(t, project_id, "In Progress")
+    item = t.find_item(code)
+    me = t.current_user_id()
+    _require_free(item, _records(t, item), me, now, take)
+    state = t.resolve_state(item.project_id, cast(StateKind, STATUS_MAP["In Progress"][0]))
 
-    mine_id = _post(t, project_id, item_id, f"[착수] {host} {stamp}")
-    rival = _earlier_start(_records(t, project_id, item_id), mine_id, host)
+    mine_id = _post(t, item, f"[착수] {host} {stamp}")
+    rival = _earlier_start(_records(t, item), mine_id, host)
     if rival is not None:
-        _post(t, project_id, item_id, f"[착수 취소] {host} {stamp} ref={mine_id}")
+        _post(t, item, f"[착수 취소] {host} {stamp} ref={mine_id}")
         raise WorkError(f"착수 취소: {rival.host}의 착수({_minutes(rival.at, now)}분 전)가 먼저이거나 같은 시각임")
-    fields = _status_fields(t, project_id, item, "In Progress", state_id)
-    t.update_item(project_id, item_id, {**fields, "assignees": [me]})
+    wanted = STATUS_MAP["In Progress"][1]
+    t.apply_change(item, ItemChange(state, (wanted,) if wanted else (), tuple(sorted(_STATUS_LABELS)), (me,)))
     return f"착수: {code} ({host})"
 
 
 # --- 인계·검증·종료 ---
 
 
-def note(t: RawWorkTracker, code: str, did: str, next_: str, now: datetime) -> str:
+def note(t: WorkTracker, code: str, did: str, next_: str, now: datetime) -> str:
     """인계 메모를 남긴다. 기록 시각은 댓글의 작성 시각이라 `now`는 본문에 넣지 않는다."""
     values = {"did": _line("did", did), "next": _line("next", next_)}
     for name, value in values.items():
         if len(value) > NOTE_MAX_CHARS:
             raise WorkError(f"{name}은(는) {NOTE_MAX_CHARS}자 이하여야 함: {len(value)}자")
-    project_id, item = t.resolve_code(code)
-    _post(t, project_id, str(item["id"]), f"[인계] did: {values['did']} / next: {values['next']}")
+    item = t.find_item(code)
+    _post(t, item, f"[인계] did: {values['did']} / next: {values['next']}")
     return f"인계 기록: {code}"
 
 
 def verify(
-    t: RawWorkTracker,
+    t: WorkTracker,
     code: str,
     cmd: str,
     exit_code: int,
@@ -276,8 +244,8 @@ def verify(
     lines = [f"[검증] head={short} exit={exit_code} cmd={_line('cmd', cmd)}"]
     if limits:
         lines.append(f"한계: {_line('limits', limits)}")
-    project_id, item = t.resolve_code(code)
-    _post(t, project_id, str(item["id"]), *lines)
+    item = t.find_item(code)
+    _post(t, item, *lines)
     return f"검증 기록: {code} head={short} exit={exit_code}"
 
 
@@ -337,7 +305,7 @@ def _recorded_end(records: list[_Record], start_record: _Record, mode: str) -> O
 
 
 def end(
-    t: RawWorkTracker,
+    t: WorkTracker,
     code: str,
     mode: str,
     now: datetime,
@@ -374,10 +342,9 @@ def end(
     detail = " ".join(part for part in (mode, " / ".join(details)) if part)
     require_clean(f"[종료] {detail}")  # 기록하지 못할 내용이면 상태도 바꾸지 않는다.
 
-    project_id, item = t.resolve_code(code)
-    item_id = str(item["id"])
-    records = _records(t, project_id, item_id)
-    me = t.whoami_id()
+    item = t.find_item(code)
+    records = _records(t, item)
+    me = t.current_user_id()
     mine = _current_start(records, me, host)
     _require_not_superseded(records, me, host, mine, detail)
     current = _latest_start([r for r in _active(records) if r.kind == "착수"])
@@ -395,11 +362,11 @@ def end(
         raise WorkError(
             f"현재 HEAD({head[:7]})의 검증 기록이 없음. work verify를 실행하거나 unverified 사유를 적으세요"
         )
-    fields = _status_fields(t, project_id, item, status, _state_id(t, project_id, status))
-    if "labels" in fields or str(item.get("state")) != fields["state"]:
-        t.update_item(project_id, item_id, fields)
+    kind, wanted = STATUS_MAP[status]
+    state = t.resolve_state(item.project_id, cast(StateKind, kind))
+    t.apply_change(item, ItemChange(state, (wanted,) if wanted else (), tuple(sorted(_STATUS_LABELS))))
     try:
-        _post(t, project_id, item_id, line)
+        _post(t, item, line)
     except ServiceError as exc:
         raise WorkError(f"상태는 바꿨지만 [종료] 댓글을 남기지 못함. end를 다시 실행하세요: {exc}") from exc
     return f"종료: {code} ({mode})"
@@ -443,13 +410,14 @@ def render_next(t: RawWorkTracker, project_id: str, repo: Repo, now: datetime, *
             for key in keys
         )
 
+    tracker = PlaneTracker(cast(PlaneWorkClient, t))
     sections: list[list[str]] = [[], [], [], []]
     for item in items:
         group = states.get(str(item.get("state")), "")
         names = {labels.get(str(label), "") for label in item.get("labels") or []}
         title = f"{identifier}-{item.get('sequence_id', '')} {item.get('name', '')}"
         if group == "started":
-            records = _records(t, project_id, str(item["id"]))
+            records = _records(tracker, plane_item_ref(project_id, item))
             active = _active(records)
             latest_by_host = [
                 _latest_start([r for r in _starts(records) if (r.host, r.actor) == pair])

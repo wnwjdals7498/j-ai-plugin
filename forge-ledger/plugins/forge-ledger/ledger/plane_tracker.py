@@ -44,7 +44,7 @@ def _lines(value: str) -> tuple[str, ...]:
     return tuple(html.unescape(_TAG_RE.sub("", _BREAK_RE.sub("\n", value))).split("\n"))
 
 
-def _ref(project_id: str, code: str, item: dict[str, Any]) -> ItemRef:
+def plane_item_ref(project_id: str, item: Mapping[str, Any], code: str = "") -> ItemRef:
     return ItemRef(
         str(item["id"]),
         project_id,
@@ -83,10 +83,10 @@ class PlaneTracker:
 
     def find_item(self, code: str) -> ItemRef:
         project_id, item = self.client.resolve_code(code)
-        return _ref(project_id, code, item)
+        return plane_item_ref(project_id, item, code)
 
     def reload(self, item: ItemRef) -> ItemRef:
-        return _ref(item.project_id, item.code, self.client.get_item(item.project_id, item.id))
+        return plane_item_ref(item.project_id, self.client.get_item(item.project_id, item.id), item.code)
 
     def find_project(self, key: str) -> Optional[ProjectInfo]:
         for project in self.client.list_projects():
@@ -120,7 +120,7 @@ class PlaneTracker:
             code = f"{project.identifier}-{item.get('sequence_id', '')}"
             result.append(
                 ActiveItem(
-                    _ref(project.id, code, item),
+                    plane_item_ref(project.id, item, code),
                     cast(Literal["started", "unstarted"], kind),
                     tuple(labels[str(label)] for label in item.get("labels") or [] if str(label) in labels),
                     str(item["id"]) in parents,

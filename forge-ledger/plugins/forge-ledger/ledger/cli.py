@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Mapping, NoReturn, Optional
 
 from ledger import flows, work
+from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
 from ledger.config import load_config
 from ledger.errors import ConflictError, ServiceError, UnsupportedError
@@ -17,6 +18,7 @@ from ledger.logcli import add_log_parser, run_log
 from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
 from ledger.plane import PlaneClient, PlaneSettings
+from ledger.plane_tracker import PlaneTracker
 from ledger.ratelimit import make_shared_limiter
 from ledger.secrets import find_secrets
 
@@ -155,7 +157,7 @@ def _run_shell(command: str, cwd: Path) -> int:
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
 
-def _run_work(args: argparse.Namespace, client: PlaneClient) -> int:
+def _run_work(args: argparse.Namespace, client: WorkTracker) -> int:
     now = datetime.now(timezone.utc).astimezone()
     here = Path(args.repo) if args.repo else Path.cwd()
     if args.work_command == "start":
@@ -297,7 +299,7 @@ def main(
             return 0
 
         if args.command == "work":
-            return _run_work(args, client)
+            return _run_work(args, PlaneTracker(client))
 
         if args.command == "init":
             cfg = flows.init_repo(repo, client, settings.workspace, _TEMPLATES_DIR, today)
