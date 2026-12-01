@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
+import os
 import json
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ledger.migrate_apply import _marker_keys
 from ledger.plane import PlaneClient, PlaneSettings
+from ledger.worklog_plane import parse_comment
 from tests.e2e.capture_stage1_fixtures import capture, expectations, main, sanitize, write_outputs
 from tests.fakes import FakePlaneServer
 
@@ -204,6 +209,7 @@ class CaptureTest(unittest.TestCase):
         item["description_html"] = "<p>차단: pmt:SECRETWORD/a</p>"
         raw["comments"]["SECRETWORD-id"] = raw["comments"].pop("i")
         raw["comments"]["SECRETWORD-id"][0]["id"] = "SECRETWORD-comment"
+        raw["comments"]["SECRETWORD-id"][1]["comment_html"] = "<p>[종료] ref=SECRETWORD-ref</p>"
         raw["comments"]["SECRETWORD-id"][2]["comment_html"] = '<p data-fl-key="pmt:SECRETWORD/a">[검증]</p>'
         raw["comments"]["SECRETWORD-id"][3]["comment_html"] = "<p>fl:pmt:SECRETWORD/a</p>"
         cleaned = sanitize(raw)
@@ -212,6 +218,76 @@ class CaptureTest(unittest.TestCase):
         write_outputs(out, raw, cleaned, expected)
         for name in ("snapshot.json", "expected.json"):
             self.assertNotIn("secretword", (out / name).read_text().lower())
+
+    def test_character_references_keep_blocked_candidates(self):
+        for description in ("<p>차단: pmt:ws/a,&nbsp;pmt:ws/b</p>", "<p>차단: &nbsp;pmt:ws/a</p>"):
+            with self.subTest(description=description):
+                raw = copy.deepcopy(RAW)
+                raw["items"]["p"][0]["description_html"] = description
+                raw["states"]["p"].append({"id": "done", "group": "completed"})
+                for n, key in enumerate(("pmt:ws/a", "pmt:ws/b"), 2):
+                    raw["items"]["p"].append(
+                        {
+                            "id": key,
+                            "sequence_id": n,
+                            "name": "done",
+                            "state": "done",
+                            "external_source": "forge-ledger-pmt",
+                            "external_id": key,
+                        }
+                    )
+
+                def candidates(snapshot):
+                    text = expectations(snapshot)["next_text"]
+                    return text.split("착수 가능\n", 1)[1].split("최근 결정", 1)[0].count("- ")
+
+                before, after = candidates(raw), candidates(sanitize(raw))
+                self.assertEqual(before, 1)
+                self.assertEqual(after, before)
+                self.assertIn("&nbsp;", sanitize(raw)["items"]["uid-1"][0]["description_html"])
+
+    def test_journal_references_keep_parse_result(self):
+        headers = ("o&#x27;neil manual", "host manual repo=a&amp;b item=FL-1")
+        for header in headers:
+            with self.subTest(header=header):
+                raw = copy.deepcopy(RAW)
+                comment = raw["worklog_comments"][0]
+                comment["comment_html"] = "<p>[일지] 2027-03-17T13:37:41+00:00 " + header + "</p><p>text</p>"
+                before = parse_comment(comment, raw["workspace"])
+                after_snapshot = sanitize(raw)
+                after = parse_comment(after_snapshot["worklog_comments"][0], after_snapshot["workspace"])
+                self.assertIsNotNone(before)
+                self.assertIsNotNone(after)
+                self.assertEqual((bool(before.repo), bool(before.item)), (bool(after.repo), bool(after.item)))
+
+    def test_marker_entity_is_one_key(self):
+        from tests.e2e.capture_stage1_fixtures import Sanitizer
+
+        value = "<p>fl:pmt:ws/a&amp;b</p>"
+        cleaned = Sanitizer(RAW).html(value)
+        self.assertEqual(cleaned, "<p>fl:pmt:key-1/key-2</p>")
+        self.assertEqual(_marker_keys(cleaned), {"pmt:key-1/key-2"})
+
+    def test_existing_default_output_explains_refusal(self):
+        out = self.tmp / ".local/state/forge-ledger/fixtures-raw"
+        out.mkdir(parents=True)
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {"HOME": str(self.tmp)}), contextlib.redirect_stderr(stderr):
+            result = main(
+                ["--project", "FL", "--item", "FL-1", "--worklog-project", "WLOG", "--worklog-month", "2026-11"]
+            )
+        self.assertEqual(result, 2)
+        self.assertTrue(stderr.getvalue().strip())
+        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
+
+    def test_new_output_permissions_ignore_umask(self):
+        out = self.tmp / "restricted"
+        old = os.umask(0o777)
+        try:
+            write_outputs(out, RAW, {}, {})
+        finally:
+            os.umask(old)
+        self.assertEqual(out.stat().st_mode & 0o777, 0o700)
 
     def test_capture_only_reads(self):
         client = PlaneClient(PlaneSettings(self.server.base_url, "forge", "test"), sleep=lambda _: None)

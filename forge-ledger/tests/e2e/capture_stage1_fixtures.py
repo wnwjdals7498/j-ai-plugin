@@ -153,20 +153,55 @@ class Sanitizer:
 
         return ISO.sub(replace, value)
 
-    def text(self, text):
+    def text(self, text, references=()):
+        original = text
         text = self.timestamp(text)
+        old_spaces = [i for i, char in enumerate(original) if char.isspace()]
+        new_spaces = [i for i, char in enumerate(text) if char.isspace()]
+        positions = dict(zip(old_spaces, new_spaces))
+        refs = {positions[start]: (length, reference) for start, length, reference in references}
+
+        def render(start, end):
+            result = []
+            while start < end:
+                if start in refs:
+                    length, reference = refs[start]
+                    result.append(reference)
+                    start += length
+                else:
+                    result.append(html.escape(text[start], quote=False))
+                    start += 1
+            return "".join(result)
+
         if text.startswith("차단: "):
-            return "차단: " + ", ".join(self.key(part.strip()) for part in text[4:].split(","))
+            result = ["차단:"]
+            for part in re.finditer(r"[^,]+|,", text[3:]):
+                start, end = part.start() + 3, part.end() + 3
+                if part.group() == ",":
+                    result.append(",")
+                    continue
+                value = part.group()
+                leading = len(value) - len(value.lstrip())
+                trailing = len(value.rstrip())
+                result.append(render(start, start + leading))
+                if leading < trailing:
+                    result.append(self.key(value[leading:trailing]))
+                    result.append(render(start + trailing, end))
+            return "".join(result)
         if text.startswith("[일지] "):
             match = re.fullmatch(r"\[일지\] (\S+) (.+?) (auto|manual)(?: repo=(.+?))?(?: item=(.+))?", text)
             if match and ISO.fullmatch(match.group(1)):
-                at, host, source, repo, item = match.groups()
-                result = f"[일지] {at} {self.mapped('host', host, 'host-')} {source}"
-                if repo:
-                    result += " repo=" + self.mapped("repo", repo, "repo-")
-                if item:
-                    result += " item=" + self.mapped("item", item, "ITEM-")
-                return html.escape(result, quote=False)
+                replacements = [(2, "host", "host-"), (4, "repo", "repo-"), (5, "item", "ITEM-")]
+                result = []
+                position = 0
+                for group, category, prefix in replacements:
+                    if match.group(group) is not None:
+                        start, end = match.span(group)
+                        result.append(render(position, start))
+                        result.append(html.escape(self.mapped(category, match.group(group), prefix), quote=False))
+                        position = end
+                result.append(render(position, len(text)))
+                return "".join(result)
         pattern = re.compile(
             r"\[착수 취소\]|\[착수\]|\[인계\]|\[검증\]|\[종료\]|\[일지\]|차단:\s*|fl:[^\s<]+|ref=[^\s<]+|head=[^\s<]+|did:|next:|pmt:[^\s,<]+|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|\+00:00)|\s+|,|[^\s,]+"
         )
@@ -174,11 +209,11 @@ class Sanitizer:
         for match in pattern.finditer(text):
             part = match.group()
             if part.startswith("fl:"):
-                result.append("fl:" + self.key(part[3:]))
+                result.append(html.escape("fl:" + self.key(part[3:]), quote=False))
             elif part.startswith("pmt:"):
-                result.append(self.key(part))
+                result.append(html.escape(self.key(part), quote=False))
             elif part.startswith("ref="):
-                result.append("ref=" + self.mapped("id", part[4:], "uid-"))
+                result.append(html.escape("ref=" + self.mapped("id", part[4:], "uid-"), quote=False))
             elif part.startswith("head="):
                 result.append("head=abcdef0")
             elif (
@@ -187,10 +222,10 @@ class Sanitizer:
                 or part.startswith("차단:")
                 or ISO.fullmatch(part)
             ):
-                result.append(part)
+                result.append(render(match.start(), match.end()))
             else:
                 result.append("글")
-        return html.escape("".join(result), quote=False)
+        return "".join(result)
 
     def html(self, value):
         sanitizer = self
@@ -199,8 +234,19 @@ class Sanitizer:
             def __init__(self):
                 super().__init__(convert_charrefs=False)
                 self.out = []
+                self.data = []
+                self.references = []
+                self.length = 0
+
+            def flush(self):
+                if self.data:
+                    self.out.append(sanitizer.text("".join(self.data), self.references))
+                    self.data = []
+                    self.references = []
+                    self.length = 0
 
             def handle_starttag(self, tag, attrs):
+                self.flush()
                 tag = tag if tag in TAGS else "span"
                 clean = []
                 for key, val in attrs:
@@ -216,25 +262,42 @@ class Sanitizer:
                 self.handle_starttag(tag, attrs)
                 self.out[-1] = self.out[-1][:-1] + "/>"
 
-            def handle_entityref(self, name):
-                reference = "&" + name + ";"
+            def reference(self, reference):
                 decoded = html.unescape(reference)
-                self.out.append(reference if decoded.isspace() else sanitizer.text(decoded))
+                if decoded.isspace():
+                    self.references.append((self.length, len(decoded), reference))
+                self.handle_data(decoded)
+
+            def handle_entityref(self, name):
+                self.reference("&" + name + ";")
 
             def handle_charref(self, name):
-                reference = "&#" + name + ";"
-                decoded = html.unescape(reference)
-                self.out.append(reference if decoded.isspace() else sanitizer.text(decoded))
+                self.reference("&#" + name + ";")
 
             def handle_endtag(self, tag):
+                self.flush()
                 self.out.append("</" + (tag if tag in TAGS else "span") + ">")
 
             def handle_data(self, data):
-                self.out.append(sanitizer.text(data))
+                self.data.append(data)
+                self.length += len(data)
+
+            def handle_comment(self, data):
+                self.flush()
+
+            def handle_decl(self, decl):
+                self.flush()
+
+            def handle_pi(self, data):
+                self.flush()
+
+            def unknown_decl(self, data):
+                self.flush()
 
         parser = Parser()
         parser.feed(value)
         parser.close()
+        parser.flush()
         return "".join(parser.out)
 
     def obj(self, obj):
@@ -350,6 +413,7 @@ def write_outputs(out, raw, snapshot, expected):
     if inside_repository(out) or os.path.lexists(out):
         raise ValueError("사용할 수 없는 출력 폴더입니다")
     out.mkdir(parents=True, mode=0o700)
+    out.chmod(0o700)
     for name, data in (("raw.json", raw), ("snapshot.json", snapshot), ("expected.json", expected)):
         path = out / name
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -366,7 +430,11 @@ def main(argv=None):
     parser.add_argument("--worklog-month", required=True)
     parser.add_argument("--out", type=Path, default=Path("~/.local/state/forge-ledger/fixtures-raw/"))
     args = parser.parse_args(argv)
-    if inside_repository(args.out) or os.path.lexists(args.out.expanduser()):
+    if inside_repository(args.out):
+        print("저장소 안에는 출력할 수 없습니다", file=sys.stderr)
+        return 2
+    if os.path.lexists(args.out.expanduser()):
+        print("출력 경로가 이미 존재합니다", file=sys.stderr)
         return 2
     client = PlaneClient(PlaneSettings.from_env(os.environ))
     raw = capture(
