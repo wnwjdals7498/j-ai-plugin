@@ -135,8 +135,14 @@ class PlaneMigration(PlaneDecisionCodec):
         labels = self._labels(desired.labels)
         return plane_target_item(
             self.client.create_item(
-                project_id, desired.name, desired.body, labels, parent=parent_id, state=desired.state.id,
-                external_source=marker.source, external_id=marker.key,
+                project_id,
+                desired.name,
+                desired.body,
+                labels,
+                parent=parent_id,
+                state=desired.state.id,
+                external_source=marker.source,
+                external_id=marker.key,
             )
         )
 

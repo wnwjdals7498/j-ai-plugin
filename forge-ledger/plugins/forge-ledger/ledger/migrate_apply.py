@@ -557,8 +557,13 @@ class _PlaneRun:
     """
 
     def __init__(
-        self, tracker: PlaneLike, target: PlaneMigration, project_id: str, state: AppliedState,
-        comment_keys: list[str], dry_run: bool,
+        self,
+        tracker: PlaneLike,
+        target: PlaneMigration,
+        project_id: str,
+        state: AppliedState,
+        comment_keys: list[str],
+        dry_run: bool,
     ) -> None:
         self._tracker = tracker
         self._migration = target
@@ -866,9 +871,7 @@ def _run_plane(
     backlog = of_kind("backlog")
     # 쓰려는 내용을 모두 만든 뒤에 쓰기를 시작한다(상태 그룹이 없으면 여기서 멈춘다).
     desired = {
-        r["key"]: migration.desired(
-            r, migration.resolve_state(project_id, cast(StateKind, STATUS_MAP[r["status"]][0]))
-        )
+        r["key"]: migration.desired(r, migration.resolve_state(project_id, cast(StateKind, STATUS_MAP[r["status"]][0])))
         for r in (*tree, *backlog)
     }
     backlog_keys = {r["key"] for r in backlog}
