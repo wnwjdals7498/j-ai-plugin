@@ -22,7 +22,7 @@ from ledger.adapters import ForgeAdapter, PmAdapter, WorklogStore
 from ledger.config import LedgerConfig, load_config
 from ledger.flows import Repo
 from ledger.errors import AuthError, UnavailableError
-from ledger.hubstore import LOCK_NAME, WORKSPACE_REPO_ID, EntityRow, HubStore, url_digest
+from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, url_digest
 
 HUB_FULL_EVERY_HOURS = 24
 HUB_RECENT_MONTHS = 2
@@ -45,8 +45,10 @@ class RepoRef:
     path: str
     owner: str
     name: str
-    plane_workspace: str
-    plane_keys: tuple[str, ...]
+    tracker_workspace: str
+    tracker_keys: tuple[str, ...]
+    forge: str = "gitea"
+    tracker: str = "plane"
 
 
 @dataclass(frozen=True)
@@ -138,7 +140,15 @@ def resolve_repo(path: Path, git_remote: Callable[[Path], str] = _git_remote_url
     config = _ledger_config(path)
     if config is None:
         return RepoRef(str(path), owner, name, "", ())
-    return RepoRef(str(path), owner, name, config.workspace, tuple(project.key for project in config.projects))
+    return RepoRef(
+        str(path),
+        owner,
+        name,
+        config.workspace,
+        tuple(project.key for project in config.projects),
+        config.forge,
+        config.tracker,
+    )
 
 
 def _stamp(now: _Now) -> str:
@@ -168,7 +178,7 @@ def _apply(
     store.close_other_sources(source_id, repo_id, kind, stamp)
 
 
-def _sync_gitea(store: HubStore, repo_id: int, ref: RepoRef, forge: ForgeAdapter, apply: _Apply) -> tuple[str, str]:
+def _sync_forge(store: HubStore, repo_id: int, ref: RepoRef, forge: ForgeAdapter, apply: _Apply) -> tuple[str, str]:
     """종류마다 따로 조회·반영한다. (result, error_kind)를 돌려준다."""
 
     def repo_rows() -> list[EntityRow]:
@@ -205,15 +215,15 @@ def _sync_gitea(store: HubStore, repo_id: int, ref: RepoRef, forge: ForgeAdapter
     return ("failed" if len(errors) == len(steps) else "partial"), errors[0]
 
 
-def _sync_plane(ref: RepoRef, pm: PmAdapter, apply: _Apply) -> tuple[str, str]:
+def _sync_tracker(ref: RepoRef, pm: PmAdapter, apply: _Apply) -> tuple[str, str]:
     try:
         ids: dict[str, str] = {}
         rows: list[EntityRow] = []
-        if ref.plane_keys:  # 키가 없으면 호출 없이 남은 행만 닫는다
+        if ref.tracker_keys:  # 키가 없으면 호출 없이 남은 행만 닫는다
             ids = {info.identifier: info.id for info in pm.list_project_infos()}
             config = _ledger_config(Path(ref.path))
             configured = {} if config is None else {project.key: project for project in config.projects}
-            for key in ref.plane_keys:
+            for key in ref.tracker_keys:
                 project = configured.get(key)
                 attrs = {
                     "key": key,
@@ -222,24 +232,24 @@ def _sync_plane(ref: RepoRef, pm: PmAdapter, apply: _Apply) -> tuple[str, str]:
                     "id": ids.get(key, ""),
                     "found": key in ids,
                 }
-                rows.append(EntityRow("plane_project", key, "open", attrs))
-        apply("plane_project", rows)
+                rows.append(EntityRow("tracker_project", key, "open", attrs))
+        apply("tracker_project", rows)
     except Exception as exc:
         return "failed", _error_kind(exc)
 
     cycle_error = ""
     try:
         cycles: list[EntityRow] = []
-        for key in ref.plane_keys:
+        for key in ref.tracker_keys:
             cycle = pm.current_cycle(ids[key]) if key in ids else None
             if cycle is not None:
-                cycles.append(EntityRow("cycle", cycle.id, "open", asdict(cycle), parent=("plane_project", key)))
+                cycles.append(EntityRow("cycle", cycle.id, "open", asdict(cycle), parent=("tracker_project", key)))
         # 하나라도 조회에 실패하면 반영하지 않는다(실패한 프로젝트의 cycle이 닫히지 않게).
         apply("cycle", cycles)
     except Exception as exc:
         cycle_error = _error_kind(exc)
 
-    if any(key not in ids for key in ref.plane_keys):
+    if any(key not in ids for key in ref.tracker_keys):
         return "partial", "not_found"
     if cycle_error:
         return "partial", cycle_error
@@ -274,6 +284,7 @@ def _run_source(
     store: HubStore,
     repo_id: int,
     ref: RepoRef,
+    role: str,
     source: str,
     base_url: str,
     adapter: Optional[_AdapterT],
@@ -282,7 +293,7 @@ def _run_source(
     log: _Log,
 ) -> SyncOutcome:
     """소스 하나를 대조하고 `sync_run` 한 줄과 로그 한 줄을 남긴다."""
-    source_id = store.source_id(source, base_url)
+    source_id = store.source_id(role, base_url)
     run_id = store.start_run(source_id, repo_id, _stamp(now))
     started = time.monotonic()
     api_calls = 0
@@ -297,14 +308,16 @@ def _run_source(
     return SyncOutcome(f"{ref.owner}/{ref.name}", source, result, api_calls, error_kind)
 
 
-def _repo_plane_workspace(store: HubStore, ref: RepoRef) -> str:
+def _repo_tracker_workspace(store: HubStore, ref: RepoRef) -> str:
     """저장소의 Plane 워크스페이스. 존재하는 어느 경로에도 `ledger.yml`이 없을 때만 빈 문자열이다.
 
     지금 대조하는 경로의 값을 먼저 쓴다. 같은 저장소의 다른 경로(모노레포의 상위 폴더 등)에는 `ledger.yml`이 없을 수 있다.
     """
-    if ref.plane_workspace:
-        return ref.plane_workspace
-    repo = next((row for row in store.repos() if (row.owner, row.name) == (ref.owner, ref.name)), None)
+    if ref.tracker_workspace:
+        return ref.tracker_workspace
+    repo = next(
+        (row for row in store.repos() if (row.forge, row.owner, row.name) == (ref.forge, ref.owner, ref.name)), None
+    )
     if repo is None:
         return ""
     unreadable = False
@@ -319,13 +332,13 @@ def _repo_plane_workspace(store: HubStore, ref: RepoRef) -> str:
         if config is not None and config.workspace:
             return config.workspace
     # 읽지 못한 `ledger.yml`은 없는 것이 아니므로 이전 값을 둔다.
-    return repo.plane_workspace if unreadable else ""
+    return repo.tracker_workspace if unreadable else ""
 
 
 def register_repo(store: HubStore, ref: RepoRef) -> tuple[int, str]:
     """경로를 저장소에 등록한다. (repo_id, 저장소의 Plane 워크스페이스)를 돌려준다."""
-    workspace = _repo_plane_workspace(store, ref)
-    return store.upsert_repo(ref.owner, ref.name, ref.path, workspace), workspace
+    workspace = _repo_tracker_workspace(store, ref)
+    return store.upsert_repo(ref.owner, ref.name, ref.path, workspace, forge=ref.forge, tracker=ref.tracker), workspace
 
 
 def sync_repo(
@@ -340,28 +353,41 @@ def sync_repo(
 ) -> list[SyncOutcome]:
     repo_id, workspace = register_repo(store, ref)
     outcomes = [
-        _run_source(store, repo_id, ref, "gitea", forge_url, forge, partial(_sync_gitea, store, repo_id, ref), now, log)
+        _run_source(
+            store,
+            repo_id,
+            ref,
+            "forge",
+            ref.forge,
+            forge_url,
+            forge,
+            partial(_sync_forge, store, repo_id, ref),
+            now,
+            log,
+        )
     ]
-    if ref.plane_workspace:
-        outcomes.append(_run_source(store, repo_id, ref, "plane", pm_url, pm, partial(_sync_plane, ref), now, log))
+    if ref.tracker_workspace:
+        outcomes.append(
+            _run_source(store, repo_id, ref, "tracker", ref.tracker, pm_url, pm, partial(_sync_tracker, ref), now, log)
+        )
     elif not workspace:
-        _close_plane_rows(store, repo_id, ref, pm_url, now, log)
+        _close_tracker_rows(store, repo_id, ref, pm_url, now, log)
     return outcomes
 
 
-def _close_plane_rows(store: HubStore, repo_id: int, ref: RepoRef, pm_url: str, now: _Now, log: _Log) -> None:
+def _close_tracker_rows(store: HubStore, repo_id: int, ref: RepoRef, pm_url: str, now: _Now, log: _Log) -> None:
     """`ledger.yml`이 모두 없어진 저장소에 남은 Plane 행을 닫는다.
 
     Plane을 부르지 않고 `sync_run`도 남기지 않는다. 닫을 때만 로그 한 줄을 남긴다.
     """
-    kinds = ("cycle", "plane_project")
+    kinds = ("cycle", "tracker_project")
     if not any(store.entities(repo_id, kind) for kind in kinds):
         return
-    source_id = store.source_id("plane", pm_url)
+    source_id = store.source_id("tracker", pm_url)
     for kind in kinds:
         _apply(store, source_id, repo_id, now, kind, [])
     extra = {"repo": f"{ref.owner}/{ref.name}", "error_kind": "no_ledger"}
-    _emit(log, now, "plane", "skipped", 0, "", 0, extra)
+    _emit(log, now, ref.tracker, "skipped", 0, "", 0, extra)
 
 
 def _record_missing_path(
@@ -377,7 +403,7 @@ def _record_missing_path(
     저장소의 경로가 모두 사라졌을 때만 소스마다 건너뛴 `sync_run`을 남긴다. 남은 복제본의 결과를 덮지 않기 위해서다.
     """
     extra = {"error_kind": "path_missing"}
-    sources: list[tuple[str, str]] = []
+    sources: list[tuple[str, str, str]] = []
     repo = store.find_repo_by_path(str(Path(path)))
     if repo is not None:
         extra["repo"] = f"{repo.owner}/{repo.name}"
@@ -385,15 +411,15 @@ def _record_missing_path(
         if not any(os.path.isdir(local_path) for local_path in repo.local_paths):
             forge_url = forge_for()[1]
             if forge_url:
-                sources.append(("gitea", forge_url))
-            if repo.plane_workspace:
-                sources.append(("plane", pm_for(repo.plane_workspace)[1]))
+                sources.append(("forge", repo.forge, forge_url))
+            if repo.tracker_workspace:
+                sources.append(("tracker", repo.tracker, pm_for(repo.tracker_workspace)[1]))
     if repo is None or not sources:
         _emit(log, now, "", "skipped", 0, "", 0, extra)
         return [SyncOutcome(extra.get("repo", path), "", "skipped", 0, "path_missing")]
     outcomes: list[SyncOutcome] = []
-    for source, base_url in sources:
-        run_id = store.start_run(store.source_id(source, base_url), repo.id, _stamp(now))
+    for role, source, base_url in sources:
+        run_id = store.start_run(store.source_id(role, base_url), repo.id, _stamp(now))
         store.finish_run(run_id, "skipped", 0, "path_missing", _stamp(now))
         _emit(log, now, source, "skipped", 0, f"run-{run_id}", 0, extra)
         outcomes.append(SyncOutcome(extra["repo"], source, "skipped", 0, "path_missing"))
@@ -423,7 +449,7 @@ def sync_paths(
         if ref is None:
             outcomes.extend(_record_missing_path(store, path, forge_for, pm_for, now, log))
         else:
-            outcomes.extend(sync_repo(store, ref, *forge_for(), *pm_for(ref.plane_workspace), now, log))
+            outcomes.extend(sync_repo(store, ref, *forge_for(), *pm_for(ref.tracker_workspace), now, log))
     return outcomes
 
 
@@ -460,8 +486,10 @@ def worklog_full_due(state_dir: Path, now: datetime, pm_url: str) -> bool:
     try:
         data = json.loads((state_dir / "hub-worklog.json").read_text(encoding="utf-8"))
         previous = datetime.fromisoformat(data["at"])
-        return data.get("source_digest") != url_digest(pm_url) or now - previous >= timedelta(
-            hours=HUB_FULL_EVERY_HOURS
+        return (
+            data.get("schema_version") != SCHEMA_VERSION
+            or data.get("source_digest") != url_digest(pm_url)
+            or now - previous >= timedelta(hours=HUB_FULL_EVERY_HOURS)
         )
     except (OSError, ValueError, TypeError, KeyError):
         return True
@@ -472,7 +500,9 @@ def mark_worklog_full(state_dir: Path, now: datetime, pm_url: str) -> None:
     path = state_dir / "hub-worklog.json"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        json.dump({"at": now.isoformat(), "source_digest": url_digest(pm_url)}, stream)
+        json.dump(
+            {"at": now.isoformat(), "source_digest": url_digest(pm_url), "schema_version": SCHEMA_VERSION}, stream
+        )
 
 
 def sync_worklog(

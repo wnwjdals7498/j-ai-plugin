@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
 WORKSPACE_REPO_ID = 0
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DB_NAME = "hub.sqlite3"
 REGISTRY_NAME = "hub-repos.json"
 LOCK_NAME = "hub-sync.lock"
@@ -31,14 +31,16 @@ _SCHEMA = (
     )""",
     """CREATE TABLE repo (
         id INTEGER PRIMARY KEY,
+        forge TEXT NOT NULL,
+        tracker TEXT NOT NULL,
         owner TEXT NOT NULL,
         name TEXT NOT NULL,
         default_branch TEXT NOT NULL DEFAULT '',
         html_url TEXT NOT NULL DEFAULT '',
         local_paths TEXT NOT NULL,
-        plane_workspace TEXT NOT NULL,
+        tracker_workspace TEXT NOT NULL,
         registered_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-        UNIQUE (owner, name)
+        UNIQUE (forge, owner, name)
     )""",
     # 이슈 번호와 Plane 프로젝트 키는 저장소끼리 겹치므로 repo_id까지 묶어 구분한다.
     """CREATE TABLE entity (
@@ -87,12 +89,14 @@ class EntityView:
 @dataclass(frozen=True)
 class RepoRow:
     id: int
+    forge: str
+    tracker: str
     owner: str
     name: str
     default_branch: str
     html_url: str
     local_paths: tuple[str, ...]
-    plane_workspace: str
+    tracker_workspace: str
 
 
 @dataclass(frozen=True)
@@ -205,25 +209,34 @@ class HubStore:
             ).fetchone()
             return int(row["id"])
 
-    def upsert_repo(self, owner: str, name: str, local_path: str, plane_workspace: str) -> int:
+    def upsert_repo(
+        self,
+        owner: str,
+        name: str,
+        local_path: str,
+        tracker_workspace: str,
+        *,
+        forge: str = "gitea",
+        tracker: str = "plane",
+    ) -> int:
         with self._write() as conn:
             row = conn.execute(
-                "SELECT id, local_paths FROM repo WHERE owner = ? AND name = ?", (owner, name)
+                "SELECT id, local_paths FROM repo WHERE forge = ? AND owner = ? AND name = ?", (forge, owner, name)
             ).fetchone()
             paths = set(json.loads(row["local_paths"])) if row is not None else set()
             paths.add(local_path)
             encoded = json.dumps(sorted(paths), ensure_ascii=False)
             if row is None:
                 cursor = conn.execute(
-                    "INSERT INTO repo (owner, name, local_paths, plane_workspace) VALUES (?, ?, ?, ?)",
-                    (owner, name, encoded, plane_workspace),
+                    "INSERT INTO repo (forge, tracker, owner, name, local_paths, tracker_workspace) VALUES (?, ?, ?, ?, ?, ?)",
+                    (forge, tracker, owner, name, encoded, tracker_workspace),
                 )
                 if cursor.lastrowid is None:
                     raise RuntimeError("허브 저장소 쓰기 실패")
                 return cursor.lastrowid
             conn.execute(
-                "UPDATE repo SET local_paths = ?, plane_workspace = ? WHERE id = ?",
-                (encoded, plane_workspace, row["id"]),
+                "UPDATE repo SET local_paths = ?, tracker_workspace = ?, tracker = ? WHERE id = ?",
+                (encoded, tracker_workspace, tracker, row["id"]),
             )
             return int(row["id"])
 
@@ -239,12 +252,14 @@ class HubStore:
         return [
             RepoRow(
                 id=row["id"],
+                forge=row["forge"],
+                tracker=row["tracker"],
                 owner=row["owner"],
                 name=row["name"],
                 default_branch=row["default_branch"],
                 html_url=row["html_url"],
                 local_paths=tuple(json.loads(row["local_paths"])),
-                plane_workspace=row["plane_workspace"],
+                tracker_workspace=row["tracker_workspace"],
             )
             for row in rows
         ]

@@ -209,7 +209,7 @@ class ResolveRepoTest(unittest.TestCase):
     def test_reads_workspace_and_keys(self) -> None:
         _write_ledger(self.root, ("HUB", "OPS"))
         ref = resolve_repo(self.root, lambda _: "git@host:o/n.git")
-        self.assertEqual((ref.plane_workspace, ref.plane_keys), ("ws", ("HUB", "OPS")))
+        self.assertEqual((ref.tracker_workspace, ref.tracker_keys), ("ws", ("HUB", "OPS")))
 
     def test_broken_ledger_yml(self) -> None:
         (self.root / ".ledger").mkdir()
@@ -258,7 +258,7 @@ class SyncRepoTest(_SyncCase):
         self.assertEqual(self._keys("issue"), ["1", "2"])
         self.assertEqual(self._keys("pull"), ["3"])
         self.assertEqual(self._keys("ci_run"), ["11", "12", "13"])
-        self.assertEqual(self._keys("plane_project"), ["HUB", "OPS"])
+        self.assertEqual(self._keys("tracker_project"), ["HUB", "OPS"])
         self.assertEqual(self._run_count(), 2)
         repo_id = self._repo_id()
         [repo] = self.store.repos()
@@ -269,7 +269,7 @@ class SyncRepoTest(_SyncCase):
             issue.attrs, {"number": 1, "title": "이슈 1", "labels": ["bug"], "created_at": "2026-11-20T00:00:00Z"}
         )
         self.assertEqual(
-            [e.attrs for e in self.store.entities(repo_id, "plane_project")],
+            [e.attrs for e in self.store.entities(repo_id, "tracker_project")],
             [
                 {"key": "HUB", "title": "HUB 제목", "default": True, "id": "p1", "found": True},
                 {"key": "OPS", "title": "OPS 제목", "default": False, "id": "p2", "found": True},
@@ -277,7 +277,7 @@ class SyncRepoTest(_SyncCase):
         )
         [cycle] = self.store.entities(repo_id, "cycle")
         self.assertEqual((cycle.ext_key, cycle.parent_ext_key, cycle.attrs["completed_issues"]), ("c1", "HUB", 2))
-        run = self.store.last_run(repo_id, "gitea")
+        run = self.store.last_run(repo_id, "forge")
         assert run is not None
         self.assertEqual((run.started_at, run.finished_at), ("2026-11-25T01:02:03Z", "2026-11-25T01:02:03Z"))
 
@@ -322,7 +322,7 @@ class SyncRepoTest(_SyncCase):
         outcomes = self._sync(self._ref())
         self.assertEqual((outcomes["gitea"].result, outcomes["gitea"].error_kind), ("failed", "auth"))
         self.assertEqual(outcomes["plane"].result, "ok")
-        self.assertIsNone(self.store.last_good_run(self._repo_id(), "gitea"))
+        self.assertIsNone(self.store.last_good_run(self._repo_id(), "forge"))
 
     def test_plane_project_list_failure_keeps_previous_rows(self) -> None:
         ref = self._ref()
@@ -335,7 +335,7 @@ class SyncRepoTest(_SyncCase):
             self.pm.errors["list_project_infos"] = error
             outcome = self._sync(ref)["plane"]
             self.assertEqual((outcome.result, outcome.error_kind), ("failed", error_kind))
-            self.assertEqual(self._keys("plane_project"), ["HUB", "OPS"])
+            self.assertEqual(self._keys("tracker_project"), ["HUB", "OPS"])
             self.assertEqual(self._keys("cycle"), ["c1"])
 
     def test_cycle_failure_is_partial_and_keeps_previous_cycle(self) -> None:
@@ -349,7 +349,7 @@ class SyncRepoTest(_SyncCase):
     def test_missing_plane_project_is_partial(self) -> None:
         outcome = self._sync(self._ref(("GONE", "HUB")))["plane"]
         self.assertEqual((outcome.result, outcome.error_kind), ("partial", "not_found"))
-        projects = {e.ext_key: e.attrs for e in self.store.entities(self._repo_id(), "plane_project")}
+        projects = {e.ext_key: e.attrs for e in self.store.entities(self._repo_id(), "tracker_project")}
         self.assertEqual(
             projects["GONE"], {"key": "GONE", "title": "GONE 제목", "default": True, "id": "", "found": False}
         )
@@ -362,7 +362,7 @@ class SyncRepoTest(_SyncCase):
         outcomes = self._sync(self._ref(()), pm_url="")
         self.assertEqual(list(outcomes), ["gitea"])
         self.assertEqual((self._run_count() - runs_before, self.pm.calls - calls_before), (1, 0))
-        self.assertEqual(self._keys("plane_project"), [])
+        self.assertEqual(self._keys("tracker_project"), [])
         self.assertEqual(self._keys("cycle"), [])
 
     def test_repo_without_ledger_hides_plane(self) -> None:
@@ -370,7 +370,7 @@ class SyncRepoTest(_SyncCase):
         self.assertEqual(list(outcomes), ["gitea"])
         self.assertEqual((self._run_count(), self.pm.calls, len(self.events)), (1, 0, 1))
         [repo] = self.store.repos()
-        self.assertIsNone(self.store.last_run(repo.id, "plane"))
+        self.assertIsNone(self.store.last_run(repo.id, "tracker"))
         repo_sum = repo_summary(self.store, repo, _now())
         self.assertEqual(list(repo_sum["sources"]), ["gitea"])
         self.assertNotIn("Plane", render_session(repo_sum, _now()))
@@ -390,7 +390,7 @@ class SyncRepoTest(_SyncCase):
             [SyncOutcome("o/n", "gitea", "skipped", 0, "no_token"), SyncOutcome("o/n", "plane", "ok", 3, "")],
         )
         self.assertEqual(self._keys("issue"), [])
-        self.assertEqual(self._keys("plane_project"), ["HUB", "OPS"])
+        self.assertEqual(self._keys("tracker_project"), ["HUB", "OPS"])
         self.assertEqual(self._run_count(), 2)
 
     def test_no_pm_is_skipped(self) -> None:
@@ -410,7 +410,7 @@ class SyncRepoTest(_SyncCase):
             ("issue", ["1"]),
             ("pull", ["3"]),
             ("ci_run", ["11", "12", "13"]),
-            ("plane_project", ["HUB", "OPS"]),
+            ("tracker_project", ["HUB", "OPS"]),
             ("cycle", ["c1"]),
         ):
             self.assertEqual(self._keys(kind), expected, kind)
@@ -472,13 +472,13 @@ class SyncPathsTest(_SyncCase):
         self.assertEqual([(o.repo, o.source, o.result) for o in outcomes[2:]], [("o/n", "gitea", "ok")])
         repo_id = self._ids()["gone"]
         for source, line in zip(("gitea", "plane"), self.events):
-            run = self.store.last_run(repo_id, source)
+            run = self.store.last_run(repo_id, {"gitea": "forge", "plane": "tracker"}[source])
             assert run is not None
             self.assertEqual(
                 (run.result, run.error_kind, run.api_calls, run.finished_at),
                 ("skipped", "path_missing", 0, "2026-11-25T01:02:03Z"),
             )
-            good_run = self.store.last_good_run(repo_id, source)
+            good_run = self.store.last_good_run(repo_id, {"gitea": "forge", "plane": "tracker"}[source])
             assert good_run is not None
             self.assertEqual(good_run.result, "ok")
             self.assertEqual(set(line), LOG_KEYS | {"repo", "error_kind"})
@@ -491,7 +491,7 @@ class SyncPathsTest(_SyncCase):
         self.assertNotIn(gone, json.dumps(self.events))
         # 건너뛴 저장소의 이전 행은 닫지 않는다.
         self.assertEqual(len(self.store.entities(repo_id, "issue")), 2)
-        self.assertEqual([e.ext_key for e in self.store.entities(repo_id, "plane_project")], ["HUB"])
+        self.assertEqual([e.ext_key for e in self.store.entities(repo_id, "tracker_project")], ["HUB"])
 
     def test_path_missing_uses_current_source_and_stored_form_of_path(self) -> None:
         gone = self._synced_then_removed("gone", ("HUB",))
@@ -510,7 +510,7 @@ class SyncPathsTest(_SyncCase):
         outcomes = self._sync_paths([gone])
         self.assertEqual(outcomes, [SyncOutcome("o/gone", "gitea", "skipped", 0, "path_missing")])
         self.assertEqual(self.workspaces, [])
-        self.assertIsNone(self.store.last_run(self._ids()["gone"], "plane"))
+        self.assertIsNone(self.store.last_run(self._ids()["gone"], "tracker"))
 
     def test_path_missing_without_any_source_still_names_repo_in_log(self) -> None:
         gone = self._synced_then_removed("gone", ())
@@ -541,8 +541,8 @@ class SyncPathsTest(_SyncCase):
             outcomes = self._sync_paths(paths)
             self.assertEqual(outcomes[-1], SyncOutcome("o/n", "", "skipped", 0, "path_missing"), paths)
             self.assertEqual(self._run_count() - runs_before, 2 * (len(paths) - 1), paths)
-            gitea = self.store.last_run(self._repo_id(), "gitea")
-            plane = self.store.last_run(self._repo_id(), "plane")
+            gitea = self.store.last_run(self._repo_id(), "forge")
+            plane = self.store.last_run(self._repo_id(), "tracker")
             assert gitea is not None and plane is not None
             self.assertEqual((gitea.result, gitea.error_kind, plane.result), ("failed", "error", "ok"), paths)
             line = self.events[-1]
@@ -554,7 +554,7 @@ class SyncPathsTest(_SyncCase):
         outcomes = self._sync_paths([gone])
         self.assertEqual(outcomes, [SyncOutcome("o/n", s, "skipped", 0, "path_missing") for s in ("gitea", "plane")])
         for source in ("gitea", "plane"):
-            run = self.store.last_run(self._repo_id(), source)
+            run = self.store.last_run(self._repo_id(), {"gitea": "forge", "plane": "tracker"}[source])
             assert run is not None
             self.assertEqual((run.result, run.error_kind), ("skipped", "path_missing"), source)
 
@@ -631,9 +631,9 @@ class MonorepoPathsTest(_SyncCase):
 
     def _assert_plane_kept(self, label: object, result: str = "ok") -> None:
         [repo] = self.store.repos()
-        self.assertEqual(repo.plane_workspace, "ws", label)
-        self.assertEqual((self._keys("plane_project"), self._keys("cycle")), (["HUB"], ["c1"]), label)
-        run = self.store.last_run(repo.id, "plane")
+        self.assertEqual(repo.tracker_workspace, "ws", label)
+        self.assertEqual((self._keys("tracker_project"), self._keys("cycle")), (["HUB"], ["c1"]), label)
+        run = self.store.last_run(repo.id, "tracker")
         assert run is not None
         self.assertEqual(run.result, result, label)
         self.assertNotIn("no_ledger", [line.get("error_kind") for line in self.events], label)
@@ -666,8 +666,8 @@ class MonorepoPathsTest(_SyncCase):
             runs_before, calls_before = self._run_count(), self.pm.calls
             self._sync_paths(self.upper)
             [repo] = self.store.repos()
-            self.assertEqual(repo.plane_workspace, "", name)
-            self.assertEqual((self._keys("plane_project"), self._keys("cycle")), ([], []), name)
+            self.assertEqual(repo.tracker_workspace, "", name)
+            self.assertEqual((self._keys("tracker_project"), self._keys("cycle")), ([], []), name)
             # gitea 실행 하나만 늘고 Plane은 부르지 않는다.
             self.assertEqual((self._run_count() - runs_before, self.pm.calls - calls_before), (1, 0), name)
             [line] = [event for event in self.events if event["source"] == "plane"]
@@ -777,7 +777,12 @@ class WorklogSyncTest(_SyncCase):
     def test_worklog_full_due(self) -> None:
         from datetime import timedelta
         from ledger.hubsync import mark_worklog_full, worklog_full_due
+        from ledger.hubstore import url_digest
 
+        self.assertTrue(worklog_full_due(self.state_dir, _now(), PM_URL))
+        (self.state_dir / "hub-worklog.json").write_text(
+            json.dumps({"at": _now().isoformat(), "source_digest": url_digest(PM_URL)})
+        )
         self.assertTrue(worklog_full_due(self.state_dir, _now(), PM_URL))
         mark_worklog_full(self.state_dir, _now(), PM_URL)
         self.assertFalse(worklog_full_due(self.state_dir, _now(), PM_URL))

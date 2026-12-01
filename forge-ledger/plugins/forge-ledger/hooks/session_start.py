@@ -103,7 +103,7 @@ def _last_sync_start(state_dir: Path, path: str) -> Optional[datetime]:
     repo = store.find_repo_by_path(path)
     if repo is None:
         return None
-    runs = (store.last_run(repo.id, source) for source in ("gitea", "plane"))
+    runs = (store.last_run(repo.id, source) for source in ("forge", "tracker"))
     stamps = [run.started_at for run in runs if run is not None]
     if not stamps:
         return None

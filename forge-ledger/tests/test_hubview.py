@@ -57,8 +57,8 @@ class _ViewCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.store = HubStore(Path(tmp.name) / "state")
-        self.gitea = self.store.source_id("gitea", "http://forge.invalid")
-        self.plane = self.store.source_id("plane", "http://pm.invalid")
+        self.gitea = self.store.source_id("forge", "http://forge.invalid")
+        self.plane = self.store.source_id("tracker", "http://pm.invalid")
 
     def _repo(self, name: str = "n") -> int:
         repo_id = self.store.upsert_repo("o", name, f"/work/{name}", "ws")
@@ -75,12 +75,12 @@ class _ViewCase(unittest.TestCase):
     def _project(self, repo_id: int, key: str, found: bool = True, default: bool = False, title: str = "") -> None:
         attrs = {"key": key, "title": title or f"{key} 제목", "default": default, "id": "", "found": found}
         self.store.apply_kind(
-            self.plane, repo_id, "plane_project", [EntityRow("plane_project", key, "open", attrs)], _iso(NOW), False
+            self.plane, repo_id, "tracker_project", [EntityRow("tracker_project", key, "open", attrs)], _iso(NOW), False
         )
 
     def _cycle(self, repo_id: int, key: str, end_date: str = "2026-11-29T00:00:00Z", name: str = "Cycle 1") -> None:
         info = CycleInfo(f"cycle-{key}", name, "2026-11-15T00:00:00Z", end_date, 8, 3)
-        row = EntityRow("cycle", info.id, "open", asdict(info), parent=("plane_project", key))
+        row = EntityRow("cycle", info.id, "open", asdict(info), parent=("tracker_project", key))
         self.store.apply_kind(self.plane, repo_id, "cycle", [row], _iso(NOW), False)
 
     def _summary_of(self, name: str = "n") -> dict[str, Any]:

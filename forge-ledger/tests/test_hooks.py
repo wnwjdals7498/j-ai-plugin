@@ -325,7 +325,7 @@ class HooksTest(unittest.TestCase):
         r = run_hook("session_start.py", {}, env={**self.state_env, "CLAUDE_PROJECT_DIR": "/nonexistent"})
         self.assertEqual(r.returncode, 0)
 
-    def _register(self, synced_at: datetime | None = None, source: str = "gitea") -> int:
+    def _register(self, synced_at: datetime | None = None, source: str = "forge") -> int:
         store = HubStore(self.state_dir)
         repo_id = store.upsert_repo("o", "n", str(self.repo), "forge")
         save_registry(self.state_dir, [str(self.repo)])
@@ -431,9 +431,9 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(child["FORGE_LEDGER_STATE_DIR"], str(self.state_dir))
 
     def test_maybe_refresh_skips_when_fresh(self) -> None:
-        repo_id = self._register(NOW - timedelta(hours=1), "gitea")
+        repo_id = self._register(NOW - timedelta(hours=1), "forge")
         # gitea·plane 중 가장 최근 시작이 기준이다. 600초까지는 새 것으로 본다.
-        self._record_run(HubStore(self.state_dir), repo_id, "plane", NOW - timedelta(seconds=600))
+        self._record_run(HubStore(self.state_dir), repo_id, "tracker", NOW - timedelta(seconds=600))
         self.assertEqual(self._refresh({"FORGE_LEDGER_GITEA_TOKEN": "tok"}), (False, []))
 
     def test_maybe_refresh_without_runs_needs_registration_and_token(self) -> None:
