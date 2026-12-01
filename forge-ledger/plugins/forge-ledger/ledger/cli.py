@@ -278,6 +278,10 @@ def main(
         if args.command == "fact":
             print(work.fact_add(repo, args.text, args.ref, date.today()))
             return 0
+        if args.command == "work":
+            cfg_path = repo.root / ".ledger" / "ledger.yml"
+            if cfg_path.is_file():
+                load_config(cfg_path)
         settings = PlaneSettings.from_env(effective_env)
         found_ws = find_secrets(settings.workspace)
         if found_ws:

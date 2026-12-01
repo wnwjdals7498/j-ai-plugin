@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import inspect
 import io
+import os
 import re
 import subprocess
 import tempfile
@@ -649,6 +650,49 @@ class WorkCliTest(unittest.TestCase):
 
     def _comments(self) -> list[str]:
         return [str(c["comment_html"]) for c in self.server.comments.get("i1", [])]
+
+    def test_work_rejects_invalid_config_before_requests(self) -> None:
+        path = self.repo / ".ledger" / "ledger.yml"
+        path.parent.mkdir()
+        for content in (
+            b"tracker: linear\nmethod_version: 1\nplane:\n  workspace: forge\n",
+            b"invalid yaml\n",
+            b"\xff\xfe\x00",
+        ):
+            with self.subTest(content=content):
+                path.write_bytes(content)
+                code, _, err = self._run("note", "FL-1", "--did", "a", "--next", "b")
+                self.assertEqual(code, 1, err)
+                self.assertEqual(self.server.requests, [])
+                self.assertNotIn("Traceback", err)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read files without permission")
+    def test_work_rejects_unreadable_config(self) -> None:
+        path = self.repo / ".ledger" / "ledger.yml"
+        path.parent.mkdir()
+        path.write_text("method_version: 1\n", encoding="utf-8")
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o600)
+        code, _, err = self._run("note", "FL-1", "--did", "a", "--next", "b")
+        self.assertEqual(code, 1, err)
+        self.assertEqual(self.server.requests, [])
+        self.assertNotIn("Traceback", err)
+
+    def test_work_without_config_sends_requests(self) -> None:
+        code, _, err = self._run("note", "FL-1", "--did", "a", "--next", "b")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.server.requests)
+
+    def test_next_prioritizes_missing_environment_over_invalid_config(self) -> None:
+        path = self.repo / ".ledger" / "ledger.yml"
+        path.parent.mkdir()
+        path.write_text("invalid yaml\n", encoding="utf-8")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = main(["next", "--repo", str(self.repo)], env={})
+        self.assertEqual(code, 2)
+        self.assertIn("설정 없음: FORGE_LEDGER_PLANE_URL", err.getvalue())
+        self.assertEqual(self.server.requests, [])
 
     def test_cycle_through_cli(self) -> None:
         for args in (
