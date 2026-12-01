@@ -68,6 +68,11 @@ class PlaneWorklog:
         self.project_key = project_key
         self.workspace = workspace
 
+    @property
+    def calls(self) -> int:
+        calls = getattr(self.client, "calls", 0)
+        return calls if isinstance(calls, int) else 0
+
     def current_user(self) -> str:
         return self.client.whoami_profile()["display_name"]
 

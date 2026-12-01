@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import asdict
 from datetime import date
 
 from ledger.worklog import Entry
 from tests.fakes import FakePlane
+from tests.fixtures_replay import require_fixture
 
 
 class WorklogPlaneTest(unittest.TestCase):
@@ -16,6 +18,23 @@ class WorklogPlaneTest(unittest.TestCase):
         self.entry = Entry(
             "a" * 32, "2026-11-26T11:25:00+09:00", "host", "manual", "첫 <줄>\n둘 & 셋", "workspace", "repo", "FL-12"
         )
+
+    def test_real_fixture_worklog_comments(self) -> None:
+        from ledger.worklog_plane import parse_comment
+
+        snapshot, expected = require_fixture(self, "worklog_comments")
+        read = 0
+        for comment in snapshot["worklog_comments"]:
+            entry = parse_comment(comment, snapshot["workspace"])
+            self.assertEqual(None if entry is None else asdict(entry), expected["worklog_entries"][comment["id"]])
+            read += entry is not None
+        self.assertEqual(read, expected["counts"]["worklog_comments"])
+        self.assertGreaterEqual(read, 1)
+
+    def test_calls_reflects_integer_client_count(self) -> None:
+        self.assertEqual(self.store.calls, 0)
+        self.fake.calls = 7
+        self.assertEqual(self.store.calls, 7)
 
     def test_format_parse_roundtrip(self) -> None:
         from ledger.worklog_plane import EXTERNAL_SOURCE, format_comment, parse_comment

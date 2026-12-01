@@ -236,6 +236,8 @@ class DashboardServerTest(unittest.TestCase):
         from ledger.worklog import Entry, RemoteEntry
 
         class Logs:
+            calls = 0
+
             def list_entries(self, from_, to, user=None):
                 return [
                     RemoteEntry(

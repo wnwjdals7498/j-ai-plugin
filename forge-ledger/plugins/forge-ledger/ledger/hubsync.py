@@ -487,7 +487,7 @@ def worklog_full_due(state_dir: Path, now: datetime, pm_url: str) -> bool:
         data = json.loads((state_dir / "hub-worklog.json").read_text(encoding="utf-8"))
         previous = datetime.fromisoformat(data["at"])
         return (
-            data.get("schema_version") != SCHEMA_VERSION
+            data.get("schema") != SCHEMA_VERSION
             or data.get("source_digest") != url_digest(pm_url)
             or now - previous >= timedelta(hours=HUB_FULL_EVERY_HOURS)
         )
@@ -501,7 +501,7 @@ def mark_worklog_full(state_dir: Path, now: datetime, pm_url: str) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         json.dump(
-            {"at": now.isoformat(), "source_digest": url_digest(pm_url), "schema_version": SCHEMA_VERSION}, stream
+            {"at": now.isoformat(), "source_digest": url_digest(pm_url), "schema": SCHEMA_VERSION}, stream
         )
 
 
@@ -514,8 +514,7 @@ def sync_worklog(
     calls = 0
     result, error_kind = "skipped", "no_token"
     if pm is not None:
-        client = getattr(pm, "client", pm)
-        before = getattr(client, "calls", 0)
+        before = pm.calls
         try:
             today = now().astimezone(timezone.utc).date()
             upper = today + timedelta(days=1)
@@ -550,7 +549,7 @@ def sync_worklog(
             result, error_kind = "ok", ""
         except Exception as exc:
             result, error_kind = "failed", _error_kind(exc)
-        calls = getattr(client, "calls", 0) - before
+        calls = pm.calls - before
     store.finish_run(run_id, result, calls, error_kind, _stamp(now))
     _emit(log, now, "worklog", result, int((time.monotonic() - started) * 1000), f"run-{run_id}", calls)
     return SyncOutcome("workspace", "worklog", result, calls, error_kind)

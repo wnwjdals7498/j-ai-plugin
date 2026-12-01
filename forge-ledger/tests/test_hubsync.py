@@ -745,6 +745,8 @@ class WorklogSyncTest(_SyncCase):
         from ledger.worklog import Entry, RemoteEntry
 
         class Logs:
+            calls = 0
+
             def __init__(self) -> None:
                 self.items = [
                     RemoteEntry(
@@ -788,6 +790,30 @@ class WorklogSyncTest(_SyncCase):
         self.assertFalse(worklog_full_due(self.state_dir, _now(), PM_URL))
         self.assertTrue(worklog_full_due(self.state_dir, _now() + timedelta(hours=25), PM_URL))
 
+    def test_worklog_mark_from_another_schema_forces_full(self) -> None:
+        from ledger.hubstore import SCHEMA_VERSION
+        from ledger.hubsync import mark_worklog_full, worklog_full_due
+
+        mark_worklog_full(self.state_dir, _now(), PM_URL)
+        path = self.state_dir / "hub-worklog.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(data["schema"], SCHEMA_VERSION)
+        del data["schema"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertTrue(worklog_full_due(self.state_dir, _now(), PM_URL))
+
+    def test_worklog_run_records_adapter_calls(self) -> None:
+        from ledger.hubsync import sync_worklog
+
+        class Counting:
+            calls = 0
+
+            def list_entries(self, from_, to, user=None):
+                self.calls += 3
+                return []
+
+        self.assertEqual(sync_worklog(self.store, Counting(), PM_URL, _now, self.events.append, True).api_calls, 3)
+
     def test_worklog_skipped_without_token(self) -> None:
         from ledger.hubsync import sync_worklog
         from ledger.hubstore import WORKSPACE_REPO_ID
@@ -803,6 +829,8 @@ class WorklogSyncTest(_SyncCase):
         from ledger.worklog import Entry, RemoteEntry
 
         class Logs:
+            calls = 0
+
             def list_entries(self, from_, to, user=None):
                 entries = [
                     RemoteEntry(
@@ -824,6 +852,8 @@ class WorklogSyncTest(_SyncCase):
         from ledger.worklog import Entry, RemoteEntry
 
         class Logs:
+            calls = 0
+
             def list_entries(self, from_, to, user=None):
                 self.bounds = (from_, to)
                 row = RemoteEntry(
@@ -841,6 +871,8 @@ class WorklogSyncTest(_SyncCase):
         )
 
         class InitialLogs:
+            calls = 0
+
             def list_entries(self, from_, to, user=None):
                 return [october]
 
@@ -858,6 +890,8 @@ class WorklogSyncTest(_SyncCase):
         from ledger.worklog import Entry, RemoteEntry
 
         class Logs:
+            calls = 0
+
             def list_entries(self, from_, to, user=None):
                 return [
                     RemoteEntry(
