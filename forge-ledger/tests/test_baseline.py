@@ -8,7 +8,6 @@ import itertools
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import tempfile
 import time
@@ -580,7 +579,14 @@ class BaselineTest(unittest.TestCase):
                 status = json.loads(result[1])
                 self.assertEqual(status["repos"][0]["projects"][0]["cycle"]["end_date"], "2026-11-29T00:00:00Z")
         store = HubStore(self.state_dir)
-        results.append(["health", health(store, datetime.now(timezone.utc))])
+        health_result = health(store, datetime.now(timezone.utc))
+        sync_log = [json.loads(line) for line in results[0][1][2].splitlines()]
+        sync_calls = {
+            entry["source"]: entry["api_calls"] for entry in sync_log if entry["source"] in ("gitea", "plane")
+        }
+        health_calls = {entry["source"]: entry["api_calls"] for entry in health_result["sources"]}
+        self.assertEqual(health_calls, sync_calls)
+        results.append(["health", health_result])
         results.append(["worklog", worklog_view(store, date(2026, 11, 1), date(2026, 11, 30), None)])
         (self.repo / ".ledger" / "ledger.yml").unlink()
         result = self.sync_hub()
@@ -632,9 +638,14 @@ class BaselineTest(unittest.TestCase):
         outputs.append(["hub", run_hook("log")])
         sent = self.run_cli("log", "sync")
         self.assertEqual(sent[0], 0, sent)
-        with sqlite3.connect(self.state_dir / "hub.sqlite3") as connection:
-            connection.execute("UPDATE sync_run SET started_at = ?", ("2026-11-20T00:00:00Z",))
-        outputs.append(["hub stale", run_hook("hub")])
+
+        class FutureDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(minutes=11)
+
+        with patch("hooks.session_start.datetime", FutureDateTime):
+            outputs.append(["hub stale", run_hook("hub")])
         empty = self.tmp / "empty-repo"
         empty.mkdir()
         self.env["CLAUDE_PROJECT_DIR"] = str(empty)
