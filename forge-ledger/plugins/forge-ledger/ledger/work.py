@@ -18,7 +18,7 @@ from ledger.facts import Fact, next_fact_id, parse_facts, upsert_fact
 from ledger.flows import Repo, SecretFound
 from ledger.history import parse_history
 from ledger.migrate import parse_comment_time
-from ledger.plane import PlaneError
+from ledger.errors import ServiceError
 from ledger.secrets import find_exposures
 from ledger.statusmap import LABEL_COLOR, STATUS_MAP, pick_state
 
@@ -399,7 +399,7 @@ def end(
         t.update_item(project_id, item_id, fields)
     try:
         _post(t, project_id, item_id, line)
-    except PlaneError as exc:
+    except ServiceError as exc:
         raise WorkError(f"상태는 바꿨지만 [종료] 댓글을 남기지 못함. end를 다시 실행하세요: {exc}") from exc
     return f"종료: {code} ({mode})"
 

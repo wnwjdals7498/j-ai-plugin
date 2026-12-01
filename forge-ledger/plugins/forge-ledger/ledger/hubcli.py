@@ -15,7 +15,8 @@ from typing import Any, Callable, Mapping, Optional, TextIO
 from ledger.adapters import ForgeAdapter, PmAdapter
 from ledger.dashboard import DashboardApp, serve
 from ledger.flows import git_toplevel
-from ledger.gitea import GiteaClient, GiteaError, GiteaSettings
+from ledger.errors import ServiceError
+from ledger.gitea import GiteaClient, GiteaSettings
 from ledger.hubstore import HubStore, load_registry, save_registry
 from ledger.hubsync import (
     RepoResolveError,
@@ -32,7 +33,7 @@ from ledger.hubsync import (
 )
 from ledger.hubview import render_text, summary
 from ledger.logcli import make_worklog_store
-from ledger.plane import PlaneClient, PlaneError, PlaneSettings
+from ledger.plane import PlaneClient, PlaneSettings
 from ledger.ratelimit import default_state_dir, make_shared_limiter
 
 HUB_COMMANDS = ("sync", "status", "dashboard")
@@ -176,7 +177,7 @@ def run_hub(
             return _run_dashboard(args, env, now, out, err)
         print("지원하지 않는 명령", file=err)
         return 1
-    except (RepoResolveError, GiteaError, PlaneError) as exc:  # 문구에 주소·토큰이 없는 예외
+    except (RepoResolveError, ServiceError) as exc:  # 문구에 주소·토큰이 없는 예외
         print(str(exc), file=err)
     except (OSError, ValueError, sqlite3.Error) as exc:  # 문구에 무엇이 섞일지 모르므로 종류만 남긴다
         print(f"허브 명령 실패: {type(exc).__name__}", file=err)

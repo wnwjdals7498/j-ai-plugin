@@ -21,9 +21,8 @@ from typing import Any, Callable, Iterator, Optional, Protocol, Sequence, TextIO
 from ledger.adapters import ForgeAdapter, PmAdapter, WorklogStore
 from ledger.config import LedgerConfig, load_config
 from ledger.flows import Repo
-from ledger.gitea import GiteaAuthError, GiteaUnavailable
+from ledger.errors import AuthError, UnavailableError
 from ledger.hubstore import LOCK_NAME, WORKSPACE_REPO_ID, EntityRow, HubStore, url_digest
-from ledger.plane import PlaneAuthError, PlaneUnavailable
 
 HUB_FULL_EVERY_HOURS = 24
 HUB_RECENT_MONTHS = 2
@@ -147,9 +146,9 @@ def _stamp(now: _Now) -> str:
 
 
 def _error_kind(exc: Exception) -> str:
-    if isinstance(exc, (GiteaAuthError, PlaneAuthError)):
+    if isinstance(exc, AuthError):
         return "auth"
-    if isinstance(exc, (GiteaUnavailable, PlaneUnavailable)):
+    if isinstance(exc, UnavailableError):
         return "unavailable"
     return "error"
 

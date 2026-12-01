@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ledger.errors import AuthError, ConflictError, DuplicateError, ServiceError, UnavailableError
+
 import http.client
 import json
 import re
@@ -35,25 +37,25 @@ _UPDATABLE_ITEM_FIELDS = frozenset(
 )
 
 
-class PlaneError(Exception):
+class PlaneError(ServiceError):
     """Plane API 요청 중 발생한 일반 오류."""
 
 
-class PlaneDuplicate(PlaneError):
+class PlaneDuplicate(PlaneError, DuplicateError):
     def __init__(self, existing_id: str) -> None:
         super().__init__("Plane 원천 표식 중복")
         self.existing_id = existing_id
 
 
-class PlaneUnavailable(PlaneError):
+class PlaneUnavailable(PlaneError, UnavailableError):
     """Plane 연결 실패 또는 재시도 후에도 복구되지 않은 서버/속도 오류."""
 
 
-class PlaneAuthError(PlaneError):
+class PlaneAuthError(PlaneError, AuthError):
     """Plane API 인증 또는 권한 오류."""
 
 
-class PlaneConflict(PlaneError):
+class PlaneConflict(PlaneError, ConflictError):
     """수정 시점 불일치로 덮어쓰기를 중단했을 때 발생한다."""
 
 

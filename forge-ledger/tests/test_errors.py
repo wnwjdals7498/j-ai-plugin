@@ -1,0 +1,63 @@
+from __future__ import annotations
+
+import io
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest.mock import patch
+
+from ledger.cli import _build_parser, main
+from ledger.errors import (
+    AuthError, ConflictError, DuplicateError, ServiceError, UnavailableError, UnsupportedError, WorklogProjectMissing,
+)
+from ledger.gitea import GiteaAuthError, GiteaError, GiteaUnavailable
+from ledger.logcli import run_log
+from ledger.plane import PlaneAuthError, PlaneConflict, PlaneDuplicate, PlaneError, PlaneUnavailable
+from ledger.worklog_plane import PlaneWorklogMissing
+from tests.test_logcli import FakePlane, NOW
+
+
+class ErrorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.tmp = Path(self.tmpdir.name)
+
+    def test_hierarchy(self):
+        for cls, bases in ((PlaneAuthError, (PlaneError, AuthError)), (PlaneUnavailable, (PlaneError, UnavailableError)),
+                           (PlaneConflict, (PlaneError, ConflictError)), (PlaneDuplicate, (PlaneError, DuplicateError)),
+                           (GiteaAuthError, (GiteaError, AuthError)), (GiteaUnavailable, (GiteaError, UnavailableError)),
+                           (PlaneWorklogMissing, (PlaneError, WorklogProjectMissing))):
+            for base in bases:
+                self.assertTrue(issubclass(cls, base), (cls, base))
+        self.assertTrue(issubclass(PlaneError, ServiceError))
+        self.assertTrue(issubclass(GiteaError, ServiceError))
+
+    def test_duplicate_keeps_message_and_id(self):
+        exc = PlaneDuplicate("c-1")
+        self.assertEqual((str(exc), exc.existing_id), ("Plane 원천 표식 중복", "c-1"))
+
+    def test_cli_exit_codes(self):
+        for exc, code in ((ConflictError("x"), 3), (UnsupportedError("x"), 5), (AuthError("x"), 2),
+                          (UnavailableError("x"), 2), (ServiceError("x"), 2), (ValueError("x"), 1)):
+            with patch("ledger.cli.work.fact_add", side_effect=exc), redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["--repo", str(self.tmp), "fact", "add", "a"], env={}), code, exc)
+
+    def test_show_missing_project_by_type(self):
+        env = {"FORGE_LEDGER_STATE_DIR": str(self.tmp), "FORGE_LEDGER_PLANE_WORKSPACE": "forge"}
+        store = FakePlane()
+        out, err = io.StringIO(), io.StringIO()
+        add = _build_parser().parse_args(["log", "add", "로컬 기록"])
+        self.assertEqual(run_log(add, env, now=lambda: NOW, out=out, err=err, make_store=lambda _: None), 0)
+        show = _build_parser().parse_args(["log", "show"])
+        message = "작업 일지 프로젝트 없음: WLOG"
+        for exc, code in ((WorklogProjectMissing(message), 0), (ServiceError(message), 1)):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(store, "list_entries", side_effect=exc):
+                self.assertEqual(run_log(show, env, now=lambda: NOW, out=out, err=err, make_store=lambda _: store), code)
+            if code == 0:
+                self.assertIn(message, out.getvalue())
+                self.assertIn("로컬 기록", out.getvalue())
+            else:
+                self.assertIn(message, err.getvalue())

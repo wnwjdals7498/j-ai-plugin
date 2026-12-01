@@ -11,18 +11,12 @@ from typing import Mapping, NoReturn, Optional
 from ledger import flows, work
 from ledger.check import CheckReport, run_check
 from ledger.config import load_config
+from ledger.errors import ConflictError, ServiceError, UnsupportedError
 from ledger.hubcli import HUB_COMMANDS, add_hub_parsers, run_hub
 from ledger.logcli import add_log_parser, run_log
 from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
-from ledger.plane import (
-    PlaneAuthError,
-    PlaneClient,
-    PlaneConflict,
-    PlaneError,
-    PlaneSettings,
-    PlaneUnavailable,
-)
+from ledger.plane import PlaneClient, PlaneSettings
 from ledger.ratelimit import make_shared_limiter
 from ledger.secrets import find_secrets
 
@@ -338,10 +332,13 @@ def main(
     except flows.SecretFound as exc:
         _emit_error(str(exc), token)
         return 4
-    except PlaneConflict as exc:
+    except ConflictError as exc:
         _emit_error(str(exc), token)
         return 3
-    except (PlaneAuthError, PlaneUnavailable, PlaneError) as exc:
+    except UnsupportedError as exc:
+        _emit_error(str(exc), token)
+        return 5
+    except ServiceError as exc:
         _emit_error(str(exc), token)
         return 2
     except (flows.FlowError, work.WorkError, MiniYamlError, OSError, ValueError) as exc:
