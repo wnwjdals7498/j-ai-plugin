@@ -10,6 +10,7 @@ import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from hooks import session_start
@@ -18,6 +19,7 @@ from hooks.session_start import build_exports, hub_summary, maybe_refresh, summa
 from ledger.adapters import ProjectInfo
 from ledger.config import LedgerConfig, PlaneProject, save_config
 from ledger.history import HistoryEntry, append_entry
+from ledger.plane_tracker import PlaneTracker
 from ledger.hubstore import DB_NAME, HubStore, save_registry
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger"
@@ -291,7 +293,7 @@ class HooksTest(unittest.TestCase):
         with (
             patch.dict(os.environ, env, clear=True),
             patch.object(session_start, "hub_summary", return_value="가" * 1460),
-            patch.object(session_start, "PlaneClient", return_value=tracker),
+            patch.object(session_start, "make_tracker", return_value=SimpleNamespace(tracker=PlaneTracker(tracker))),
             patch.object(
                 session_start, "default_project", return_value=ProjectInfo(tracker.project_id, "FL", "sample")
             ),

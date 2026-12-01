@@ -12,11 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, TextIO
 
-from ledger.adapters import ForgeAdapter, PmAdapter
 from ledger.dashboard import DashboardApp, serve
 from ledger.flows import git_toplevel
 from ledger.errors import ServiceError
-from ledger.gitea import GiteaClient, GiteaSettings
+from ledger.factory import make_forge, make_pm
 from ledger.hubstore import HubStore, load_registry, save_registry
 from ledger.hubsync import (
     RepoResolveError,
@@ -33,13 +32,10 @@ from ledger.hubsync import (
 )
 from ledger.hubview import render_text, summary
 from ledger.logcli import make_worklog_store
-from ledger.plane import PlaneClient, PlaneSettings
-from ledger.ratelimit import default_state_dir, make_shared_limiter
+from ledger.ratelimit import default_state_dir
 
 HUB_COMMANDS = ("sync", "status", "dashboard")
 
-_GITEA_PER_MINUTE = 120
-_PLANE_PER_MINUTE = 50
 _BUSY_TEXT = "다른 대조가 진행 중입니다"
 _DASHBOARD_DIR = Path(__file__).resolve().parent.parent / "dashboard"
 _DEFAULT_BIND = "127.0.0.1"
@@ -64,26 +60,6 @@ def add_hub_parsers(sub: argparse._SubParsersAction[Any], repo_parent: argparse.
     dashboard.add_argument("--interval", type=int, default=_DEFAULT_INTERVAL_S, help="대조 주기(초, 최소 60)")
 
 
-def _make_forge(env: Mapping[str, str]) -> tuple[Optional[ForgeAdapter], str]:
-    """(어댑터, 서버 주소). 주소나 토큰이 없으면 어댑터는 `None`이다."""
-    url = env.get("FORGE_LEDGER_GITEA_URL", "").strip()
-    token = env.get("FORGE_LEDGER_GITEA_TOKEN", "").strip()
-    if not url or not token:
-        return None, url
-    limiter = make_shared_limiter(url, token, env, per_minute=_GITEA_PER_MINUTE)
-    return GiteaClient(GiteaSettings(url, token), limiter=limiter), url
-
-
-def _make_pm(env: Mapping[str, str], workspace: str) -> tuple[Optional[PmAdapter], str]:
-    """워크스페이스는 환경 변수가 아니라 저장소의 `ledger.yml` 값이다."""
-    url = env.get("FORGE_LEDGER_PLANE_URL", "").strip()
-    token = env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip()
-    if not workspace or not url or not token:
-        return None, url
-    limiter = make_shared_limiter(url, token, env, per_minute=_PLANE_PER_MINUTE)
-    return PlaneClient(PlaneSettings(url, workspace, token), limiter=limiter), url
-
-
 def _register_target(repo_arg: Optional[str]) -> Optional[Path]:
     """등록할 저장소 폴더. `--repo`가 없고 현재 폴더가 git 저장소가 아니면 `None`이다."""
     if repo_arg:
@@ -99,7 +75,9 @@ def _outcome_line(outcome: SyncOutcome) -> str:
 
 
 def _sync(store: HubStore, paths: list[str], env: Mapping[str, str], now: _Now, err: TextIO) -> list[SyncOutcome]:
-    outcomes = sync_paths(store, paths, lambda: _make_forge(env), lambda ws: _make_pm(env, ws), now, json_logger(err))
+    outcomes = sync_paths(
+        store, paths, lambda: make_forge("gitea", env), lambda ws: make_pm("plane", env, ws), now, json_logger(err)
+    )
     pm = make_worklog_store(env)
     if pm is not None:
         state_dir = default_state_dir(env)

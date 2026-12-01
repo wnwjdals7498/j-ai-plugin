@@ -14,8 +14,8 @@ from typing import Any, Callable, Mapping, Optional, TextIO
 from ledger.adapters import WorklogStore
 from ledger.errors import AuthError, ServiceError, UnavailableError, WorklogProjectMissing
 from ledger.flows import git_toplevel
-from ledger.plane import PlaneClient, PlaneSettings
-from ledger.ratelimit import default_state_dir, make_shared_limiter
+from ledger.factory import make_plane_client
+from ledger.ratelimit import default_state_dir
 from ledger.worklog import LocalLog, RemoteEntry, SyncBusy, WorklogError, new_entry
 from ledger.worklog_plane import PlaneWorklog
 
@@ -38,7 +38,7 @@ def make_worklog_store(env: Mapping[str, str]) -> Optional[WorklogStore]:
     workspace = env.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip()
     if not url or not token or not workspace:
         return None
-    client = PlaneClient(PlaneSettings(url, workspace, token), limiter=make_shared_limiter(url, token, env))
+    client = make_plane_client(url, workspace, token, env)
     return PlaneWorklog(client, env.get("FORGE_LEDGER_WORKLOG_PROJECT", "").strip() or "WLOG", workspace)
 
 

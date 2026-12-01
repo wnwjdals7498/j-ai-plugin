@@ -17,11 +17,8 @@ from ledger.hubcli import HUB_COMMANDS, add_hub_parsers, run_hub
 from ledger.logcli import add_log_parser, run_log
 from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
-from ledger.plane import PlaneClient, PlaneSettings
+from ledger.factory import make_tracker
 from ledger.plane_documents import PlaneDocuments
-from ledger.plane_migration import PlaneMigration
-from ledger.plane_tracker import PlaneTracker
-from ledger.ratelimit import make_shared_limiter
 from ledger.secrets import find_secrets
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "skills" / "ledger-plan" / "templates"
@@ -205,7 +202,7 @@ def _render_check_table(report: CheckReport) -> str:
 
 def _run_plan_check(
     repo: flows.Repo,
-    client: PlaneClient,
+    source: PlaneDocuments,
     project: Optional[str],
     as_json: bool,
     token: Optional[str],
@@ -222,7 +219,6 @@ def _run_plan_check(
     else:
         project_keys = [p.key for p in cfg.projects if not p.default]
 
-    source = PlaneDocuments(client)
     report = run_check(repo.root, project_keys, source)
     if as_json:
         print(report.to_json())
@@ -286,27 +282,24 @@ def main(
             cfg_path = repo.root / ".ledger" / "ledger.yml"
             if cfg_path.is_file():
                 load_config(cfg_path)
-        settings = PlaneSettings.from_env(effective_env)
-        found_ws = find_secrets(settings.workspace)
-        if found_ws:
-            raise flows.SecretFound(f"비밀값 감지: {', '.join(found_ws)}")
-        client = PlaneClient(
-            settings,
-            limiter=make_shared_limiter(settings.base_url, settings.token, effective_env),
-        )
+        bundle = make_tracker("plane", effective_env, templates=_TEMPLATES_DIR, check_workspace=True)
         today = date.today()
 
         if args.command == "next":
-            tracker: WorkTracker = PlaneTracker(client)
+            tracker: WorkTracker = bundle.tracker
             print(work.render_next(tracker, flows.default_project(repo, tracker), repo, datetime.now(timezone.utc)))
             return 0
 
         if args.command == "work":
-            return _run_work(args, PlaneTracker(client))
+            return _run_work(args, bundle.tracker)
 
         if args.command == "init":
             cfg = flows.init_repo(
-                repo, PlaneDocuments(client, _TEMPLATES_DIR), settings.workspace, _TEMPLATES_DIR, today
+                repo,
+                bundle.documents,
+                effective_env.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip(),
+                _TEMPLATES_DIR,
+                today,
             )
             print(f"초기화 완료: {cfg.default_project().key} ({cfg.workspace})")
             return 0
@@ -316,34 +309,32 @@ def main(
             return run_migrate(
                 Path(args.file),
                 repo,
-                PlaneDocuments(client),
-                PlaneMigration(client),
-                lambda: flows.default_project(repo, PlaneTracker(client)).id,
+                bundle.documents,
+                bundle.migration,
+                lambda: flows.default_project(repo, bundle.tracker).id,
                 effective_env,
             )
 
         if args.command == "plan":
             if args.plan_command == "new":
-                res = flows.plan_new(
-                    repo, PlaneDocuments(client, _TEMPLATES_DIR), args.title, args.key, _TEMPLATES_DIR, today
-                )
+                res = flows.plan_new(repo, bundle.documents, args.title, args.key, _TEMPLATES_DIR, today)
                 print(f"생성 완료: {args.key} ({res.decision_id})")
                 return 0
             if args.plan_command == "check":
-                return _run_plan_check(repo, client, args.project, args.as_json, token)
+                return _run_plan_check(repo, bundle.documents, args.project, args.as_json, token)
             if args.plan_command == "get":
-                body = flows.plan_get(repo, PlaneDocuments(client), args.key, args.doc)
+                body = flows.plan_get(repo, bundle.documents, args.key, args.doc)
                 sys.stdout.write(body)
                 return 0
             if args.plan_command == "put":
                 body_html = Path(args.from_file).read_text(encoding="utf-8")
-                updated_at = flows.plan_put(repo, PlaneDocuments(client), args.key, args.doc, body_html)
+                updated_at = flows.plan_put(repo, bundle.documents, args.key, args.doc, body_html)
                 print(f"갱신 완료: {args.key} {args.doc} ({updated_at})")
                 return 0
 
         if args.command == "decide":
             body_html = Path(args.body_file).read_text(encoding="utf-8")
-            entry = flows.decide(repo, PlaneDocuments(client), args.title, args.project, body_html, today)
+            entry = flows.decide(repo, bundle.documents, args.title, args.project, body_html, today)
             print(f"결정 기록 완료: {entry.ref_id} ({entry.projects})")
             return 0
 

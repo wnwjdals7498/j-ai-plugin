@@ -18,9 +18,7 @@ if not sys.path or sys.path[0] != _PLUGIN_ROOT:
 
 from ledger.config import load_config  # noqa: E402
 from ledger.flows import Repo, default_project  # noqa: E402
-from ledger.plane import PlaneClient, PlaneSettings  # noqa: E402
-from ledger.ratelimit import make_shared_limiter  # noqa: E402
-from ledger.plane_tracker import PlaneTracker  # noqa: E402
+from ledger.factory import make_tracker  # noqa: E402
 from ledger.work import render_next  # noqa: E402
 from ledger.history import parse_history  # noqa: E402
 from ledger.hubstore import DB_NAME, HubStore, load_registry  # noqa: E402
@@ -193,12 +191,8 @@ def main() -> int:
             reserve = len(pending_text) + 1 if pending_text else 0
             if (repo_root / ".ledger").is_dir() and child_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip():
                 try:
-                    settings = PlaneSettings.from_env(child_env)
-                    client = PlaneClient(
-                        settings, limiter=make_shared_limiter(settings.base_url, settings.token, child_env)
-                    )
+                    tracker = make_tracker("plane", child_env).tracker
                     repo = Repo.at(repo_root)
-                    tracker = PlaneTracker(client)
                     extra = render_next(
                         tracker,
                         default_project(repo, tracker),

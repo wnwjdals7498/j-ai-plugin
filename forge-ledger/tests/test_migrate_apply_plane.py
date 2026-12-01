@@ -1074,7 +1074,7 @@ class CliTest(_PlaneCase):
             "FORGE_LEDGER_PLANE_TOKEN": "t",
         }
         self.applied = self.tmp / "xdg" / "forge-ledger" / "migrations" / "demo.applied.json"
-        patcher = patch("ledger.cli.PlaneClient", return_value=self.plane)
+        patcher = patch("ledger.factory.PlaneClient", return_value=self.plane)
         patcher.start()
         self.addCleanup(patcher.stop)
 
