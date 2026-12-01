@@ -1,0 +1,100 @@
+{
+  "first_lines": {
+    "uid-28": "[종료] 글 글 글 글 글 글 ref=uid-29",
+    "uid-30": "[검증] head=abcdef0 글 글",
+    "uid-31": "[인계] did: 글 글 글 글 next: 글 글",
+    "uid-29": "[착수] 글 2026-01-01T01:12:00+00:00",
+    "uid-32": "글",
+    "uid-33": "글",
+    "uid-34": "글",
+    "uid-35": "[종료] 글 ref=uid-36",
+    "uid-37": "[검증] head=abcdef0 글 글 글 글",
+    "uid-38": "[인계] did: 글 글 글 글 글 글, 글 글 글, 글 글 글 글 글 next: 글 글 글 글 글 글 글",
+    "uid-36": "[착수] 글 2026-01-01T00:38:00+00:00",
+    "uid-39": "[일지] 2026-01-01T01:20:00+00:00 host-1 manual repo=repo-1 item=ITEM-1",
+    "uid-40": "[일지] 2026-01-01T01:08:00+00:00 host-2 auto",
+    "uid-41": "[일지] 2026-01-01T01:02:00+00:00 host-3 manual repo=repo-2",
+    "uid-42": "[일지] 2026-01-01T01:02:00+00:00 host-4 manual repo=repo-3"
+  },
+  "worklog_entries": {
+    "uid-39": {
+      "id": "key-9",
+      "at": "2026-01-01T01:20:00+00:00",
+      "host": "host-1",
+      "source": "manual",
+      "text": "글 글 글 글",
+      "workspace": "이름-20",
+      "repo": "repo-1",
+      "item": "ITEM-1",
+      "session": ""
+    },
+    "uid-40": {
+      "id": "key-10",
+      "at": "2026-01-01T01:08:00+00:00",
+      "host": "host-2",
+      "source": "auto",
+      "text": "글 글 글 글 글 글 글 글",
+      "workspace": "이름-20",
+      "repo": "",
+      "item": "",
+      "session": ""
+    },
+    "uid-41": {
+      "id": "key-11",
+      "at": "2026-01-01T01:02:00+00:00",
+      "host": "host-3",
+      "source": "manual",
+      "text": "글 글 글 글 글 글",
+      "workspace": "이름-20",
+      "repo": "repo-2",
+      "item": "",
+      "session": ""
+    },
+    "uid-42": {
+      "id": "key-12",
+      "at": "2026-01-01T01:02:00+00:00",
+      "host": "host-4",
+      "source": "manual",
+      "text": "글 글 글 글 글 글",
+      "workspace": "이름-20",
+      "repo": "repo-3",
+      "item": "",
+      "session": ""
+    }
+  },
+  "marker_keys": {
+    "uid-28": [],
+    "uid-30": [],
+    "uid-31": [],
+    "uid-29": [],
+    "uid-32": [
+      "pmt:key-1/key-2/key-6"
+    ],
+    "uid-33": [
+      "pmt:key-1/key-2/key-7"
+    ],
+    "uid-34": [
+      "pmt:key-1/key-2/key-8"
+    ],
+    "uid-35": [],
+    "uid-37": [],
+    "uid-38": [],
+    "uid-36": [],
+    "uid-39": [],
+    "uid-40": [],
+    "uid-41": [],
+    "uid-42": []
+  },
+  "next_text": "점유 중\n착수 가능\n최근 결정\n최근 사실",
+  "counts": {
+    "work_comments": 8,
+    "worklog_comments": 4,
+    "blocked_items": 0,
+    "attribute_markers": 3,
+    "visible_markers": 0
+  },
+  "missing": [
+    "blocked_items",
+    "visible_markers"
+  ]
+}
