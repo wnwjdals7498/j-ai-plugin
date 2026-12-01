@@ -9,7 +9,13 @@ from unittest.mock import patch
 
 from ledger.cli import _build_parser, main
 from ledger.errors import (
-    AuthError, ConflictError, DuplicateError, ServiceError, UnavailableError, UnsupportedError, WorklogProjectMissing,
+    AuthError,
+    ConflictError,
+    DuplicateError,
+    ServiceError,
+    UnavailableError,
+    UnsupportedError,
+    WorklogProjectMissing,
 )
 from ledger.gitea import GiteaAuthError, GiteaError, GiteaUnavailable
 from ledger.logcli import run_log
@@ -25,10 +31,15 @@ class ErrorTest(unittest.TestCase):
         self.tmp = Path(self.tmpdir.name)
 
     def test_hierarchy(self):
-        for cls, bases in ((PlaneAuthError, (PlaneError, AuthError)), (PlaneUnavailable, (PlaneError, UnavailableError)),
-                           (PlaneConflict, (PlaneError, ConflictError)), (PlaneDuplicate, (PlaneError, DuplicateError)),
-                           (GiteaAuthError, (GiteaError, AuthError)), (GiteaUnavailable, (GiteaError, UnavailableError)),
-                           (PlaneWorklogMissing, (PlaneError, WorklogProjectMissing))):
+        for cls, bases in (
+            (PlaneAuthError, (PlaneError, AuthError)),
+            (PlaneUnavailable, (PlaneError, UnavailableError)),
+            (PlaneConflict, (PlaneError, ConflictError)),
+            (PlaneDuplicate, (PlaneError, DuplicateError)),
+            (GiteaAuthError, (GiteaError, AuthError)),
+            (GiteaUnavailable, (GiteaError, UnavailableError)),
+            (PlaneWorklogMissing, (PlaneError, WorklogProjectMissing)),
+        ):
             for base in bases:
                 self.assertTrue(issubclass(cls, base), (cls, base))
         self.assertTrue(issubclass(PlaneError, ServiceError))
@@ -39,8 +50,14 @@ class ErrorTest(unittest.TestCase):
         self.assertEqual((str(exc), exc.existing_id), ("Plane 원천 표식 중복", "c-1"))
 
     def test_cli_exit_codes(self):
-        for exc, code in ((ConflictError("x"), 3), (UnsupportedError("x"), 5), (AuthError("x"), 2),
-                          (UnavailableError("x"), 2), (ServiceError("x"), 2), (ValueError("x"), 1)):
+        for exc, code in (
+            (ConflictError("x"), 3),
+            (UnsupportedError("x"), 5),
+            (AuthError("x"), 2),
+            (UnavailableError("x"), 2),
+            (ServiceError("x"), 2),
+            (ValueError("x"), 1),
+        ):
             with patch("ledger.cli.work.fact_add", side_effect=exc), redirect_stderr(io.StringIO()):
                 self.assertEqual(main(["--repo", str(self.tmp), "fact", "add", "a"], env={}), code, exc)
 
@@ -55,7 +72,9 @@ class ErrorTest(unittest.TestCase):
         for exc, code in ((WorklogProjectMissing(message), 0), (ServiceError(message), 1)):
             out, err = io.StringIO(), io.StringIO()
             with patch.object(store, "list_entries", side_effect=exc):
-                self.assertEqual(run_log(show, env, now=lambda: NOW, out=out, err=err, make_store=lambda _: store), code)
+                self.assertEqual(
+                    run_log(show, env, now=lambda: NOW, out=out, err=err, make_store=lambda _: store), code
+                )
             if code == 0:
                 self.assertIn(message, out.getvalue())
                 self.assertIn("로컬 기록", out.getvalue())
