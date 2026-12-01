@@ -99,6 +99,11 @@ class PlaneTracker:
         states = {str(s["id"]): state_kind(str(s.get("group", ""))) for s in self.client.list_states(project.id)}
         labels = {str(label["id"]): str(label["name"]) for label in self.client.list_labels(project.id)}
         parents = {str(item.get("parent")) for item in items if item.get("parent")}
+        by_source: dict[str, list[Mapping[str, Any]]] = {}
+        for item in items:
+            source_key = item.get("external_id")
+            if item.get("external_source") == MIGRATION_SOURCE and source_key is not None:
+                by_source.setdefault(str(source_key), []).append(item)
         result = []
         for item in items:
             kind = states.get(str(item.get("state")))
@@ -110,11 +115,7 @@ class PlaneTracker:
                 found = []
                 for key in first[len("차단: ") :].split(","):
                     key = key.strip()
-                    matches = [
-                        i
-                        for i in items
-                        if key and i.get("external_source") == MIGRATION_SOURCE and i.get("external_id") == key
-                    ]
+                    matches = by_source.get(key, []) if key else []
                     found.append(Blocker(key, states.get(str(matches[0].get("state"))) if len(matches) == 1 else None))
                 blockers = tuple(found)
             code = f"{project.identifier}-{item.get('sequence_id', '')}"

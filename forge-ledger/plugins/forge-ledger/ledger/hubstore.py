@@ -187,6 +187,7 @@ class HubStore:
             if version != 0 or conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is not None:
                 return False
             conn.execute("BEGIN IMMEDIATE")
+            (self.path.parent / "hub-worklog.json").unlink(missing_ok=True)
             for statement in _SCHEMA:
                 conn.execute(statement)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

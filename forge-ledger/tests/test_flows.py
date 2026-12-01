@@ -45,6 +45,44 @@ class FlowsTest(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    def test_missing_create_reference_rolls_back(self) -> None:
+        init_repo(self.repo, self.docs, "forge", TEMPLATES, date(2026, 11, 23))
+        history = self.repo.root / ".ledger/history.md"
+        before = history.read_bytes()
+        create = self.plane.create_item
+
+        def incomplete(*args, **kwargs):
+            result = create(*args, **kwargs)
+            result.pop("sequence_id", None)
+            result.pop("updated_at", None)
+            return result
+
+        with patch.object(self.plane, "create_item", side_effect=incomplete):
+            with self.assertRaises((ValueError, FlowError)):
+                plan_new(self.repo, self.docs, "앱", "APP", TEMPLATES, date(2026, 11, 23))
+        self.assertEqual(history.read_bytes(), before)
+        self.assertNotIn("APP", [p.key for p in load_config(self.repo.root / ".ledger/ledger.yml").projects])
+        self.assertNotIn("APP", [p["identifier"] for p in self.plane.list_projects()])
+
+    def test_missing_update_revision_rejects_decide_and_put(self) -> None:
+        init_repo(self.repo, self.docs, "forge", TEMPLATES, date(2026, 11, 23))
+        plan_new(self.repo, self.docs, "앱", "APP", TEMPLATES, date(2026, 11, 23))
+        history = self.repo.root / ".ledger/history.md"
+        before = history.read_bytes()
+        update = self.plane.update_item_description
+
+        def incomplete(*args, **kwargs):
+            result = update(*args, **kwargs)
+            result.pop("updated_at", None)
+            return result
+
+        with patch.object(self.plane, "update_item_description", side_effect=incomplete):
+            with self.assertRaises((ValueError, FlowError)):
+                decide(self.repo, self.docs, "결정", "APP", "<p>본문</p>", date(2026, 11, 24))
+            with self.assertRaises((ValueError, FlowError)):
+                plan_put(self.repo, self.docs, "APP", "PRD9", "<p>본문</p>")
+        self.assertEqual(history.read_bytes(), before)
+
     def test_missing_template_creates_nothing_remote(self) -> None:
         with self.assertRaises(OSError):
             init_repo(

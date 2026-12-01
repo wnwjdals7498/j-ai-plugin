@@ -177,6 +177,46 @@ class _PlaneCase(_ApplyCase):
 
 
 class FinalReviewIntegrationTest(_PlaneCase):
+    def test_blank_remote_revision_does_not_overwrite_remote_edit(self) -> None:
+        self.apply_actions()
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        state["entries"][_I3]["remote_updated_at"] = ""
+        self.state_path.write_text(json.dumps(state), encoding="utf-8")
+        item = self.by_key(_I3)
+        item["description_html"] = "<p>원격 편집</p>"
+        item["updated_at"] = ""
+        _record(self.data, _I3)["description_html"] = "<p>새 매니페스트</p>"
+        self.assertEqual(self.apply_actions()[_I3], "conflict")
+        self.assertEqual(item["description_html"], "<p>원격 편집</p>")
+
+    def test_missing_revision_after_create_is_incomplete_and_recovers(self) -> None:
+        get_item = self.plane.get_item
+
+        def without_revision(*args):
+            result = get_item(*args)
+            result.pop("updated_at", None)
+            return result
+
+        with patch.object(self.plane, "get_item", side_effect=without_revision):
+            self.assertEqual(self.apply_actions()[_I3], "conflict")
+        entry = AppliedState.load(self.state_path).get(_I3)
+        assert entry is not None
+        self.assertEqual(entry.remote_updated_at, "")
+        original_list = self.plane.list_items
+
+        def list_without_revision(*args):
+            items = original_list(*args)
+            for item in items:
+                item.pop("updated_at", None)
+            return items
+
+        with patch.object(self.plane, "list_items", side_effect=list_without_revision):
+            self.assertEqual(self.apply_actions()[_I3], "conflict")
+        self.assertEqual(self.apply_actions()[_I3], "same")
+        recovered = AppliedState.load(self.state_path).get(_I3)
+        assert recovered is not None
+        self.assertTrue(recovered.remote_updated_at)
+
     def test_migrated_blocked_item_follows_prerequisite_state(self) -> None:
         from datetime import datetime, timezone
         from ledger.work import render_next, start, end

@@ -51,7 +51,7 @@ class Repo:
         if top is None:
             return cls.at(current)
         for folder in (current, *current.parents):
-            if (folder / ".ledger" / "ledger.yml").is_file():
+            if (folder / ".ledger" / "ledger.yml").exists() or (folder / ".ledger" / "ledger.yml").is_symlink():
                 return cls.at(folder)
             if folder == top:
                 break

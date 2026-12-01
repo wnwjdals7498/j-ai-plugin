@@ -280,7 +280,7 @@ def main(
             return 0
         if args.command == "work":
             cfg_path = repo.root / ".ledger" / "ledger.yml"
-            if cfg_path.is_file():
+            if cfg_path.exists() or cfg_path.is_symlink():
                 load_config(cfg_path)
         bundle = make_tracker("plane", effective_env, templates=_TEMPLATES_DIR, check_workspace=True)
         today = date.today()

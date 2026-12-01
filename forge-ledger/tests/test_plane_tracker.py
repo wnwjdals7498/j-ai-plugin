@@ -80,6 +80,41 @@ class PlaneTrackerTest(unittest.TestCase):
         self.tracker.list_active_items(self.project)
         self.assertEqual([c[0] for c in self.client.calls], ["list_items", "list_states", "list_labels"])
 
+    def test_blocker_lookup_indexes_items_once(self):
+        first = self.make("선행", state="completed")
+        self.store(first).update(external_source=MIGRATION_SOURCE, external_id="source")
+        for n in range(80):
+            self.make(str(n), description="<p>차단: source</p>")
+        items = self.client.list_items(self.pid)
+        counts = [0]
+
+        class Counted(dict):
+            def get(self, key, *args):
+                if key == "external_source":
+                    counts[0] += 1
+                return super().get(key, *args)
+
+        from unittest.mock import patch
+        with patch.object(self.client, "list_items", return_value=[Counted(i) for i in items]):
+            active = self.tracker.list_active_items(self.project)
+        self.assertEqual(len(active), 80)
+        self.assertTrue(all(a.blockers == (Blocker("source", "completed"),) for a in active))
+        self.assertLessEqual(counts[0], len(items) * 2)
+
+    def test_blocker_index_empty_duplicate_and_unknown_state(self):
+        first = self.make("선행", state="completed")
+        self.store(first).update(external_source=MIGRATION_SOURCE, external_id="dup")
+        second = self.make("중복", state="completed")
+        self.store(second).update(external_source=MIGRATION_SOURCE, external_id="dup")
+        unknown = self.make("미등록")
+        self.store(unknown).update(external_source=MIGRATION_SOURCE, external_id="unknown", state="missing")
+        numeric = self.make("숫자", state="completed")
+        self.store(numeric).update(external_source=MIGRATION_SOURCE, external_id=123)
+        active = self.make("대상", description="<p>차단: , dup, unknown, 123</p>")
+        self.assertEqual(self.active(active).blockers, (
+            Blocker("", None), Blocker("dup", None), Blocker("unknown", None), Blocker("123", "completed")
+        ))
+
     def test_null_and_unknown_fields(self):
         item = self.make("빈 값")
         self.store(item).update(labels=None, assignees=None)

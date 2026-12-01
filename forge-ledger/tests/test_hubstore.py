@@ -74,6 +74,23 @@ class _StoreCase(unittest.TestCase):
 
 
 class SchemaTest(_StoreCase):
+    def test_recreated_or_missing_database_invalidates_full_marker(self) -> None:
+        from datetime import datetime, timezone
+        from ledger.hubsync import mark_worklog_full, worklog_full_due
+
+        now = datetime(2026, 11, 25, tzinfo=timezone.utc)
+        url = "http://pm.invalid"
+        for mode in ("corrupt", "missing"):
+            with self.subTest(mode=mode):
+                store = HubStore(self.state_dir)
+                mark_worklog_full(self.state_dir, now, url)
+                if mode == "corrupt":
+                    store.path.write_bytes(b"not sqlite")
+                else:
+                    store.path.unlink()
+                HubStore(self.state_dir)
+                self.assertTrue(worklog_full_due(self.state_dir, now, url))
+
     def test_creates_files_with_private_modes(self) -> None:
         store = HubStore(self.state_dir)
         self.assertEqual(store.path, self.state_dir / DB_NAME)

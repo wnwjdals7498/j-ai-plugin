@@ -681,6 +681,39 @@ class WorkCliTest(unittest.TestCase):
         self.assertEqual(self.server.requests, [])
         self.assertNotIn("Traceback", err)
 
+    def test_work_rejects_directory_and_dangling_config(self) -> None:
+        path = self.repo / ".ledger" / "ledger.yml"
+        path.parent.mkdir()
+        for kind in ("directory", "link"):
+            with self.subTest(kind=kind):
+                if kind == "directory":
+                    path.mkdir()
+                else:
+                    path.symlink_to(path.parent / "missing")
+                try:
+                    code, _, err = self._run("note", "FL-1", "--did", "a", "--next", "b")
+                    self.assertEqual(code, 1, err)
+                    self.assertEqual(self.server.requests, [])
+                finally:
+                    if path.is_symlink():
+                        path.unlink()
+                    else:
+                        path.rmdir()
+
+    def test_nested_invalid_config_is_not_skipped_for_parent(self) -> None:
+        parent = self.repo / ".ledger" / "ledger.yml"
+        parent.parent.mkdir()
+        parent.write_text("invalid parent", encoding="utf-8")
+        child = self.repo / "child"
+        (child / ".ledger").mkdir(parents=True)
+        (child / ".ledger" / "ledger.yml").symlink_to(child / "missing")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["work", "note", "FL-1", "--did", "a", "--next", "b", "--repo", str(child)], env=self.env)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.server.requests, [])
+        self.assertNotIn("invalid parent", err.getvalue())
+
     def test_work_without_config_sends_requests(self) -> None:
         code, _, err = self._run("note", "FL-1", "--did", "a", "--next", "b")
         self.assertEqual(code, 0, err)

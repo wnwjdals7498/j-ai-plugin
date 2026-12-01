@@ -73,8 +73,8 @@ def plane_doc(project_id: str, item: Mapping[str, Any]) -> PlanDoc:
     return PlanDoc(
         str(item.get("id", "")),
         project_id,
-        str(item.get("sequence_id", "")),
-        str(item.get("updated_at", "")),
+        str(item.get("sequence_id") or ""),
+        str(item.get("updated_at") or ""),
         raw,
         sections,
     )
@@ -167,6 +167,8 @@ class PlaneDocuments:
 
     def _update(self, doc: PlanDoc, html: str) -> PlanDoc:
         item = self._client.update_item_description(doc.project_id, doc.item_id, html, expected_updated_at=doc.revision)
+        if not item.get("updated_at"):
+            raise ValueError("Plane 응답에 수정 시각이 없음")
         return plane_doc(
             doc.project_id,
             {
@@ -184,6 +186,8 @@ class PlaneDocuments:
         return self._update(doc, append_html_section(doc.raw, heading, source))
 
     def history_ref(self, project_key: str, doc: PlanDoc) -> str:
+        if not doc.number or not doc.revision:
+            raise ValueError("Plane 응답에 이력 참조 정보가 없음")
         return f"plane:{project_key}-{doc.number}@{doc.revision}"
 
     def get_container(self, project_key: str, container: str) -> Optional[PlanDoc]:

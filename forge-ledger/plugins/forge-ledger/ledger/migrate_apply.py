@@ -595,8 +595,10 @@ class _TargetRun:
         conflict = Outcome(key, "conflict", item_id)
         if applied is not None and recorded_mode != mode:  # `link_to`를 붙이거나 뗐다.
             return conflict
+        if not updated_at:
+            return conflict
         fresh = applied is not None and recorded_wanted == wanted
-        unchanged = applied is not None and applied.remote_updated_at == updated_at
+        unchanged = applied is not None and bool(applied.remote_updated_at) and applied.remote_updated_at == updated_at
         # 저장 내용 그대로인가. 서버가 저장하며 글을 다듬었어도 알아본다.
         as_stored = applied is not None and self._migration.stored_fingerprint(found) == stored
         # 관리 필드를 먼저 비교한다. 매니페스트와 같으면 수정 시각과 상관없이 같다. 쓰지 않고 기록만 맞춘다.
@@ -669,7 +671,7 @@ class _TargetRun:
         self._ids[key] = item_id
         current = self._migration.reload(item_id)
         self._items[item_id] = current
-        if not self._as_written(key, current, mode, saved):
+        if not current.revision or not self._as_written(key, current, mode, saved):
             return Outcome(key, "conflict", item_id)
         _remember(
             self._state,
@@ -798,7 +800,7 @@ class _TargetRun:
         self._pending.discard(item_key)
         current = self._migration.reload(entry.target)
         mode, _, saved = entry.digest.split(":")
-        if not self._as_written(item_key, current, mode, saved):
+        if not current.revision or not self._as_written(item_key, current, mode, saved):
             self._clean.discard(item_key)
             self.disturbed.add(item_key)
             return

@@ -84,7 +84,7 @@ class PlaneDecisionCodec:
 def plane_target_item(item: Mapping[str, Any]) -> TargetItem:
     source, key = item.get("external_source"), item.get("external_id")
     marker = Marker(source, key) if isinstance(source, str) and isinstance(key, str) else None
-    return TargetItem(str(item["id"]), marker, bool(source or key), str(item.get("updated_at", "")), item)
+    return TargetItem(str(item["id"]), marker, bool(source or key), str(item.get("updated_at") or ""), item)
 
 
 def _json_sha(value: Any) -> str:
