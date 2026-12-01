@@ -9,10 +9,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ledger.adapters import ProjectInfo, WorkTracker
-from ledger.check import SourceUnavailable
 from ledger.config import LedgerConfig, PlaneProject, load_config, save_config
 from ledger.history import HistoryEntry, append_entry, empty_history, format_entry, new_decision_id, parse_history
-from ledger.errors import AuthError, UnavailableError
 from ledger.plane import PlaneLike
 from ledger.secrets import find_secrets
 from ledger.sections import append_html_section, replace_html_section, split_html_sections, split_md_sections
@@ -496,48 +494,3 @@ def decide(
         detail="",
     )
     return record_decision(repo, client, entry, body_html)
-
-
-class PlaneDocSource:
-    """Plane 작업 항목에서 단위 계획서 컨테이너 HTML을 읽는 UnitDocSource 구현."""
-
-    def __init__(self, client: PlaneLike, cfg: LedgerConfig) -> None:
-        self._client = client
-        self._cfg = cfg
-        self._project_ids: Optional[dict[str, str]] = None
-        self._item_ids: dict[str, dict[str, str]] = {}
-
-    def _resolve_project_id(self, project_key: str) -> Optional[str]:
-        if self._project_ids is None:
-            projects = self._client.list_projects()
-            self._project_ids = {
-                str(p["identifier"]): str(p["id"]) for p in projects if p.get("identifier") and p.get("id")
-            }
-        return self._project_ids.get(project_key)
-
-    def _resolve_item_id(self, project_id: str, item_name: str) -> Optional[str]:
-        if project_id not in self._item_ids:
-            items = self._client.list_items(project_id)
-            self._item_ids[project_id] = {
-                str(it["name"]): str(it["id"]) for it in items if it.get("name") and it.get("id")
-            }
-        return self._item_ids[project_id].get(item_name)
-
-    def get_container_html(self, project_key: str, container: str) -> Optional[str]:
-        item_name = UNIT_ITEMS.get(container)
-        if item_name is None:
-            return None
-        try:
-            project_id = self._resolve_project_id(project_key)
-            if project_id is None:
-                return None
-            item_id = self._resolve_item_id(project_id, item_name)
-            if item_id is None:
-                return None
-            item = self._client.get_item(project_id, item_id)
-        except AuthError as exc:
-            raise SourceUnavailable(str(exc), kind="auth") from exc
-        except UnavailableError as exc:
-            raise SourceUnavailable(str(exc), kind="unavailable") from exc
-        html = item.get("description_html")
-        return str(html) if isinstance(html, str) else ""

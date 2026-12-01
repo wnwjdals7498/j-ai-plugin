@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ledger.plane_documents import PlaneDocuments
+
 import subprocess
 import tempfile
 import unittest
@@ -11,7 +13,6 @@ from ledger.check import SourceUnavailable, run_check
 from ledger.config import load_config
 from ledger.flows import (
     FlowError,
-    PlaneDocSource,
     Repo,
     SecretFound,
     decide,
@@ -257,26 +258,25 @@ class FlowsTest(unittest.TestCase):
     def test_plane_doc_source_and_unavailable_conversion(self) -> None:
         init_repo(self.repo, self.plane, "forge", TEMPLATES, date(2026, 11, 23))
         plan_new(self.repo, self.plane, "앱 첫 출시", "APP", TEMPLATES, date(2026, 11, 23))
-        cfg = load_config(self.repo.root / ".ledger/ledger.yml")
-        src = PlaneDocSource(self.plane, cfg)
+        src = PlaneDocuments(self.plane)
 
-        html = src.get_container_html("APP", "PRD")
-        self.assertIsNotNone(html)
-        self.assertIn("PRD 1 문서 머리", html or "")
-        self.assertIsNone(src.get_container_html("NOPE", "PRD"))
+        document = src.get_container("APP", "PRD")
+        self.assertIsNotNone(document)
+        self.assertIn("PRD 1 문서 머리", document.raw if document else "")
+        self.assertIsNone(src.get_container("NOPE", "PRD"))
 
         rep = run_check(self.repo.root, ["APP"], src)
         self.assertEqual(rep.exit_code, 1)
 
         self.plane.fail_on["get_item"] = PlaneUnavailable("timeout")
         with self.assertRaises(SourceUnavailable):
-            PlaneDocSource(self.plane, cfg).get_container_html("APP", "PRD")
-        self.assertEqual(run_check(self.repo.root, ["APP"], PlaneDocSource(self.plane, cfg)).exit_code, 2)
+            PlaneDocuments(self.plane).get_container("APP", "PRD")
+        self.assertEqual(run_check(self.repo.root, ["APP"], PlaneDocuments(self.plane)).exit_code, 2)
 
         self.plane.fail_on.clear()
         self.plane.fail_on["list_projects"] = PlaneAuthError("unauthorized")
         with self.assertRaises(SourceUnavailable):
-            PlaneDocSource(self.plane, cfg).get_container_html("APP", "PRD")
+            PlaneDocuments(self.plane).get_container("APP", "PRD")
 
     def test_init_repo_rejects_already_initialized(self) -> None:
         init_repo(self.repo, self.plane, "forge", TEMPLATES, date(2026, 11, 23))
@@ -366,17 +366,15 @@ class FlowsTest(unittest.TestCase):
     def test_plane_doc_source_sets_source_unavailable_kind(self) -> None:
         init_repo(self.repo, self.plane, "forge", TEMPLATES, date(2026, 11, 23))
         plan_new(self.repo, self.plane, "앱 첫 출시", "APP", TEMPLATES, date(2026, 11, 23))
-        cfg = load_config(self.repo.root / ".ledger/ledger.yml")
-
         self.plane.fail_on["list_projects"] = PlaneAuthError("unauthorized")
         with self.assertRaises(SourceUnavailable) as auth_ctx:
-            PlaneDocSource(self.plane, cfg).get_container_html("APP", "PRD")
+            PlaneDocuments(self.plane).get_container("APP", "PRD")
         self.assertEqual(auth_ctx.exception.kind, "auth")
 
         self.plane.fail_on.clear()
         self.plane.fail_on["get_item"] = PlaneUnavailable("timeout")
         with self.assertRaises(SourceUnavailable) as unavail_ctx:
-            PlaneDocSource(self.plane, cfg).get_container_html("APP", "PRD")
+            PlaneDocuments(self.plane).get_container("APP", "PRD")
         self.assertEqual(unavail_ctx.exception.kind, "unavailable")
 
     def test_plan_new_history_failure_restores_ledger_yml(self) -> None:

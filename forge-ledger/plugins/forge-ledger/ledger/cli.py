@@ -18,6 +18,7 @@ from ledger.logcli import add_log_parser, run_log
 from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
 from ledger.plane import PlaneClient, PlaneSettings
+from ledger.plane_documents import PlaneDocuments
 from ledger.plane_tracker import PlaneTracker
 from ledger.ratelimit import make_shared_limiter
 from ledger.secrets import find_secrets
@@ -220,7 +221,7 @@ def _run_plan_check(
     else:
         project_keys = [p.key for p in cfg.projects if not p.default]
 
-    source = flows.PlaneDocSource(client, cfg)
+    source = PlaneDocuments(client)
     report = run_check(repo.root, project_keys, source)
     if as_json:
         print(report.to_json())

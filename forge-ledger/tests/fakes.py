@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 from ledger.adapters import ProjectInfo
 from ledger.check import SourceUnavailable
+from ledger.documents import PlanDoc
+from ledger.plane_documents import plane_doc
 from ledger.plane import PlaneConflict, PlaneDuplicate, PlaneError, check_update_fields, find_by_code, match_external
 from ledger.spec import TEMPLATE_FOR
 
@@ -46,8 +48,13 @@ class DictSource:
     def __init__(self, docs: dict[tuple[str, str], str]) -> None:
         self._docs = dict(docs)
 
-    def get_container_html(self, project_key: str, container: str) -> Optional[str]:
-        return self._docs.get((project_key, container))
+    def get_container(self, project_key: str, container: str) -> Optional[PlanDoc]:
+        html = self._docs.get((project_key, container))
+        return (
+            None
+            if html is None
+            else plane_doc(project_key, {"id": container, "sequence_id": 1, "updated_at": "", "description_html": html})
+        )
 
     @classmethod
     def from_templates(cls, project_key: str) -> DictSource:
@@ -61,7 +68,7 @@ class DictSource:
 class RaisingSource:
     """항상 SourceUnavailable을 던지는 테스트용 원천."""
 
-    def get_container_html(self, project_key: str, container: str) -> Optional[str]:
+    def get_container(self, project_key: str, container: str) -> Optional[PlanDoc]:
         raise SourceUnavailable(f"unavailable: {project_key}/{container}")
 
 
