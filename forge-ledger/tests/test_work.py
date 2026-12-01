@@ -818,9 +818,10 @@ class NextTest(unittest.TestCase):
         from ledger.flows import Repo
 
         t = _Tracker()
+        w = PlaneTracker(t)
         t.update_item(t.project_id, t.item_id, {"state": t.project_id + "-state-unstarted"})
         with tempfile.TemporaryDirectory() as tmp:
-            text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), Repo.at(Path(tmp)), NOW)
+            text = work.render_next(w, w.find_project("FL"), Repo.at(Path(tmp)), NOW)
         code = next(line.split()[1] for line in text.splitlines() if line.startswith("- "))
         self.assertEqual(code, "FL-1")
         self.assertIn("FL-1", work.start(PlaneTracker(t), code, "alpha", NOW))
@@ -830,6 +831,7 @@ class NextTest(unittest.TestCase):
         from ledger.history import HistoryEntry, append_entry
 
         t = _Tracker()
+        w = PlaneTracker(t)
         with tempfile.TemporaryDirectory() as tmp:
             repo = Repo.at(Path(tmp))
             for n in range(30):
@@ -842,7 +844,7 @@ class NextTest(unittest.TestCase):
             append_entry(
                 repo.root / ".ledger/history.md", HistoryEntry("2020-01-01", "decision", "D2", "FL", "과거", "")
             )
-            text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), repo, NOW)
+            text = work.render_next(w, w.find_project("FL"), repo, NOW)
             self.assertLessEqual(len(text), 1500)
             self.assertIn("외 ", text)
             self.assertIn("작업0", text)
@@ -857,6 +859,7 @@ class NextTest(unittest.TestCase):
         from ledger.history import HistoryEntry, append_entry
 
         t = _Tracker()
+        w = PlaneTracker(t)
         with tempfile.TemporaryDirectory() as tmp:
             repo = Repo.at(Path(tmp))
             for n in range(1, 6):
@@ -864,7 +867,7 @@ class NextTest(unittest.TestCase):
                     repo.root / ".ledger/history.md", HistoryEntry("2026-11-25", "decision", f"D{n}", "FL", "결정", "")
                 )
                 upsert_fact(repo.root / ".ledger/facts.md", Fact(f"F{n}", "Active", "2026-11-25", "사실", ""))
-            text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), repo, NOW)
+            text = work.render_next(w, w.find_project("FL"), repo, NOW)
         for prefix in ("D", "F"):
             self.assertLess(text.index(prefix + "5"), text.index(prefix + "4"))
             self.assertLess(text.index(prefix + "4"), text.index(prefix + "3"))
@@ -877,6 +880,7 @@ class NextTest(unittest.TestCase):
         from ledger.history import HistoryEntry, append_entry
 
         t = _Tracker()
+        w = PlaneTracker(t)
         work.start(PlaneTracker(t), "FL-1", "alpha", NOW)
         work.note(PlaneTracker(t), "FL-1", "가" * 100, "나" * 100, NOW)
         t.create_item(t.project_id, "작업" * 40, "", [], state=t.project_id + "-state-unstarted")
@@ -887,12 +891,12 @@ class NextTest(unittest.TestCase):
             )
             upsert_fact(repo.root / ".ledger/facts.md", Fact("F1", "Active", "2026-11-25", "사실" * 50, ""))
             for limit in (60, 120, 200):
-                text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), repo, NOW, limit=limit)
+                text = work.render_next(w, w.find_project("FL"), repo, NOW, limit=limit)
                 self.assertLessEqual(len(text), limit)
                 self.assertTrue(text.endswith("건"), repr(text))
                 self.assertIn("최근 사실\n… 외 1건", text)
             for limit in range(0, 60):
-                text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), repo, NOW, limit=limit)
+                text = work.render_next(w, w.find_project("FL"), repo, NOW, limit=limit)
                 self.assertLessEqual(len(text), limit)
                 self.assertTrue(not text or text.endswith("건"), repr(text))
 
@@ -900,6 +904,7 @@ class NextTest(unittest.TestCase):
         from ledger.flows import Repo
 
         t = _Tracker()
+        w = PlaneTracker(t)
         work.start(PlaneTracker(t), "FL-1", "alpha", NOW)
         work.note(PlaneTracker(t), "FL-1", "완료", "다음", NOW)
         old = t.create_item(t.project_id, "부모", "", [], state=t.project_id + "-state-unstarted")
@@ -907,7 +912,7 @@ class NextTest(unittest.TestCase):
         blocked = t.create_label(t.project_id, "blocked", "#000000")
         t.create_item(t.project_id, "차단항목", "", [blocked["id"]], state=t.project_id + "-state-unstarted")
         with tempfile.TemporaryDirectory() as tmp:
-            text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), Repo.at(Path(tmp)), NOW)
+            text = work.render_next(w, w.find_project("FL"), Repo.at(Path(tmp)), NOW)
         self.assertIn("담당: user-1", text)
         self.assertIn("did: 완료 / next: 다음", text)
         self.assertIn("자식", text)
