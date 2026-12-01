@@ -12,7 +12,6 @@ from ledger.adapters import ProjectInfo, WorkTracker
 from ledger.documents import DocumentStore, PlanDoc, PlanStore
 from ledger.config import LedgerConfig, PlaneProject, load_config, save_config
 from ledger.history import HistoryEntry, append_entry, empty_history, format_entry, new_decision_id, parse_history
-from ledger.plane import PlaneLike
 from ledger.secrets import find_secrets
 from ledger.sections import split_md_sections
 from ledger.spec import DOC_BY_CODE, METHOD_VERSION, TEMPLATE_FOR
@@ -139,19 +138,6 @@ def default_project(repo: Repo, tracker: WorkTracker) -> ProjectInfo:
     if project is None:
         raise FlowError(f"{tracker.display_name} 프로젝트 없음: {key}")
     return project
-
-
-def default_project_id(repo: Repo, client: PlaneLike) -> str:
-    """`ledger.yml`의 기본 프로젝트(`init`이 만든 유지보수 프로젝트)의 Plane id."""
-    cfg = _load_repo_config(repo)
-    try:
-        key = cfg.default_project().key
-    except LookupError as exc:
-        raise FlowError("기본 프로젝트가 설정되지 않음") from exc
-    for project in client.list_projects():
-        if project.get("identifier") == key:
-            return str(project["id"])
-    raise FlowError(f"Plane 프로젝트 없음: {key}")
 
 
 def _copy_ledger_templates(templates: Path, ledger_dir: Path) -> None:

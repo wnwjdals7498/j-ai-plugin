@@ -19,7 +19,7 @@ from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
 from ledger.plane import PlaneClient, PlaneSettings
 from ledger.plane_documents import PlaneDocuments
-from ledger.plane_migration import PlaneDecisionCodec
+from ledger.plane_migration import PlaneMigration
 from ledger.plane_tracker import PlaneTracker
 from ledger.ratelimit import make_shared_limiter
 from ledger.secrets import find_secrets
@@ -314,7 +314,8 @@ def main(
         if args.command == "migrate":
             run_migrate = run_preview if args.migrate_command == "preview" else run_apply
             return run_migrate(
-                Path(args.file), repo, PlaneDocuments(client), PlaneDecisionCodec(), client, effective_env
+                Path(args.file), repo, PlaneDocuments(client), PlaneMigration(client),
+                lambda: flows.default_project(repo, PlaneTracker(client)).id, effective_env
             )
 
         if args.command == "plan":

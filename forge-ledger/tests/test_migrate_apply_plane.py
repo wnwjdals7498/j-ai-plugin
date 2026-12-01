@@ -16,6 +16,7 @@ from ledger.migrate import ApplyPlan, load_manifest
 from ledger.migrate_apply import AppliedState, Outcome, apply_git, apply_plane, plan_apply, run_apply
 from ledger.plane import PlaneClient, PlaneSettings, PlaneUnavailable
 from ledger.plane_tracker import PlaneTracker, pick_state
+from ledger.plane_migration import PlaneMigration
 from ledger.statusmap import STATUS_MAP
 from tests.fakes import FakePlane, FakePlaneServer
 from tests.test_plane import TEST_TOKEN
@@ -120,7 +121,7 @@ class _PlaneCase(_ApplyCase):
 
     def run_plane(self) -> dict[str, Outcome]:
         state = AppliedState.load(self.state_path)
-        outcomes = apply_plane(load_manifest(self.manifest_file()), self.plane, self.pid, state)
+        outcomes = apply_plane(load_manifest(self.manifest_file()), PlaneMigration(self.plane), self.pid, state)
         self.assertEqual(len(outcomes), len({o.key for o in outcomes}), outcomes)
         return {o.key: o for o in outcomes}
 
@@ -633,7 +634,7 @@ class ConflictTest(_PlaneCase):
         self.by_key(_I1)["description_html"] = "<p>시각은 그대로인데 달라진 설명</p>"
         manifest = load_manifest(self.manifest_file())
         planned = plan_apply(
-            manifest, self.repo, self.docs, self.codec, self.plane, self.pid, AppliedState.load(self.state_path)
+            manifest, self.repo, self.docs, PlaneMigration(self.plane), self.pid, AppliedState.load(self.state_path)
         )
         self.assertIn(_I1, planned.update)
         self.plane.calls.clear()
@@ -907,7 +908,7 @@ class LinkToTest(_PlaneCase):
     def plan(self) -> ApplyPlan:
         manifest = load_manifest(self.manifest_file())
         return plan_apply(
-            manifest, self.repo, self.docs, self.codec, self.plane, self.pid, AppliedState.load(self.state_path)
+            manifest, self.repo, self.docs, PlaneMigration(self.plane), self.pid, AppliedState.load(self.state_path)
         )
 
 
@@ -1000,7 +1001,7 @@ class PlanApplyTest(_PlaneCase):
     def plan(self) -> ApplyPlan:
         manifest = load_manifest(self.manifest_file())
         return plan_apply(
-            manifest, self.repo, self.docs, self.codec, self.plane, self.pid, AppliedState.load(self.state_path)
+            manifest, self.repo, self.docs, PlaneMigration(self.plane), self.pid, AppliedState.load(self.state_path)
         )
 
     def everything(self) -> tuple[str, dict[str, bytes], bytes]:
@@ -1011,7 +1012,7 @@ class PlanApplyTest(_PlaneCase):
         manifest = load_manifest(self.manifest_file())
         state = AppliedState.load(self.state_path)
         return apply_git(manifest, self.repo, self.docs, self.codec, state) + apply_plane(
-            manifest, self.plane, self.pid, state
+            manifest, PlaneMigration(self.plane), self.pid, state
         )
 
     def test_fresh_plan_lists_every_record_as_create_and_writes_nothing(self) -> None:
@@ -1167,7 +1168,12 @@ class CliTest(_PlaneCase):
         source.write_text("다른 홈의 파일\n", encoding="utf-8")
         self.assertNotEqual(os.environ["HOME"], env["HOME"])
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(run_apply(self.manifest_file(), self.repo, self.docs, self.codec, self.plane, env), 0)
+            self.assertEqual(
+                run_apply(
+                    self.manifest_file(), self.repo, self.docs, PlaneMigration(self.plane), lambda: self.pid, env
+                ),
+                0,
+            )
         self.assertEqual(self.ledger("resources/pmt/derived/a.txt").read_text(encoding="utf-8"), "다른 홈의 파일\n")
         self.assertRaises(Exception, self.git, "rev-parse", "--verify", "HEAD")
 

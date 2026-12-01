@@ -14,7 +14,7 @@ import json
 import os
 import re
 import subprocess  # nosec B404 # 현재 브랜치 조회용(shell=False)
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -22,10 +22,11 @@ from typing import Any, Optional, cast
 
 from ledger.facts import Fact, format_row, normalize_fact, parse_facts, upsert_fact
 from ledger.documents import DocumentStore
-from ledger.flows import FlowError, Repo, SecretFound, append_decision, decision_item, default_project_id
+from ledger.flows import FlowError, Repo, SecretFound, append_decision, decision_item
 from ledger.adapters import Marker, StateKind
-from ledger.migration_target import DecisionCodec, DecisionSection, DesiredItem, TargetComment, TargetItem
-from ledger.plane_migration import PlaneMigration
+from ledger.migration_target import (
+    DecisionCodec, DecisionSection, DesiredItem, MigrationTarget, TargetComment, TargetItem,
+)
 from ledger.history import HistoryEntry, append_entry, format_entry, new_decision_id, parse_history
 from ledger.migrate import (
     ApplyPlan,
@@ -38,7 +39,6 @@ from ledger.migrate import (
     render_preview,
     resolve_source_dir,
 )
-from ledger.plane import PlaneLike
 from ledger.secrets import find_secrets
 from ledger.statusmap import STATUS_MAP
 
@@ -51,7 +51,7 @@ _DECISION_PROJECTS = "*"  # 저장소 전체 결정. Plane에서는 기본 프�
 # 첫머리 표지 바로 뒤의 `상태: … · 대체: <새 ID>`만 읽는다(`.match`).
 _REPLACEMENT_PATTERN = r" 상태: (?:승인|대체|폐기) · 대체: (D-[0-9]{6}-[0-9a-f]{4})"
 _PLANE_REF_PATTERN = r" · plane:[^\s·]+@[^\s·]+"  # `plane_ref`가 만드는 모양 하나만
-_SOURCE = "forge-ledger-pmt"  # Plane 원천 표식의 `external_source`. `external_id`는 원천 키다.
+_SOURCE = "forge-ledger-pmt"  # 이전 원천 표식
 _NEW_ID = "new:"  # 미리 보기에서 아직 없는 항목의 자리 id
 
 
@@ -524,7 +524,7 @@ class _TargetRun:
 
     def __init__(
         self,
-        target: PlaneMigration,
+        target: MigrationTarget,
         project_id: str,
         state: AppliedState,
         comment_keys: list[str],
@@ -801,13 +801,13 @@ class _TargetRun:
         self._state.checkpoint()
 
 
-def apply_plane(m: Manifest, tracker: PlaneLike, project_id: str, state: AppliedState) -> list[Outcome]:
+def apply_plane(m: Manifest, target: MigrationTarget, project_id: str, state: AppliedState) -> list[Outcome]:
     """Work → Item(부모 먼저) → 댓글(시각순) → 백로그 순서로 쓴다. 백로그의 댓글은 백로그 뒤에 쓴다."""
-    return _run_plane(m, tracker, project_id, state, dry_run=False)
+    return _run_plane(m, target, project_id, state, dry_run=False)
 
 
 def _run_plane(
-    m: Manifest, tracker: PlaneLike, project_id: str, state: AppliedState, *, dry_run: bool
+    m: Manifest, target: MigrationTarget, project_id: str, state: AppliedState, *, dry_run: bool
 ) -> list[Outcome]:
     # Plane에 쓰기 전의 마지막 관문이다. resource 파일은 `apply_git`이 읽으면서 검사한다.
     plane_side = replace(m, records=tuple(r for r in m.records if r.get("kind") != "resource"))
@@ -826,13 +826,12 @@ def _run_plane(
     comments = of_kind("comment")
     if not (comments or any(of_kind(kind) for kind in ("work", "item", "backlog"))):
         return []
-    migration = PlaneMigration(tracker)
-    run = _TargetRun(migration, project_id, state, [r["key"] for r in comments], dry_run)
+    run = _TargetRun(target, project_id, state, [r["key"] for r in comments], dry_run)
     tree = [*of_kind("work"), *sorted(of_kind("item"), key=depth)]
     backlog = of_kind("backlog")
     # 쓰려는 내용을 모두 만든 뒤에 쓰기를 시작한다(상태 그룹이 없으면 여기서 멈춘다).
     desired = {
-        r["key"]: migration.desired(r, migration.resolve_state(project_id, cast(StateKind, STATUS_MAP[r["status"]][0])))
+        r["key"]: target.desired(r, target.resolve_state(project_id, cast(StateKind, STATUS_MAP[r["status"]][0])))
         for r in (*tree, *backlog)
     }
     backlog_keys = {r["key"] for r in backlog}
@@ -852,8 +851,7 @@ def plan_apply(
     m: Manifest,
     repo: Repo,
     docs: DocumentStore,
-    codec: DecisionCodec,
-    tracker: PlaneLike,
+    target: MigrationTarget,
     project_id: str,
     state: AppliedState,
     *,
@@ -861,8 +859,8 @@ def plan_apply(
 ) -> ApplyPlan:
     """`apply`가 할 일을 같은 판정으로 계산한다. Plane·git·적용 기록을 읽기만 한다."""
     preview = state.detached()
-    outcomes = _run_git(m, repo, docs, codec, preview, env, dry_run=True)
-    outcomes += _run_plane(m, tracker, project_id, preview, dry_run=True)
+    outcomes = _run_git(m, repo, docs, target, preview, env, dry_run=True)
+    outcomes += _run_plane(m, target, project_id, preview, dry_run=True)
     plan = ApplyPlan()
     lists = {
         "created": plan.create,
@@ -912,27 +910,29 @@ def _render_result(m: Manifest, outcomes: list[Outcome]) -> str:
 
 
 def run_preview(
-    path: Path, repo: Repo, docs: DocumentStore, codec: DecisionCodec, tracker: PlaneLike, env: Mapping[str, str]
+    path: Path, repo: Repo, docs: DocumentStore, target: MigrationTarget,
+    resolve_project: Callable[[], str], env: Mapping[str, str]
 ) -> int:
     """`ledger migrate preview`. 아무것도 쓰지 않는다. 검사에 걸리면 1이다."""
     m = load_checked(path, env)
     if m is None:
         return 1
-    plan = plan_apply(m, repo, docs, codec, tracker, default_project_id(repo, tracker), _load_applied(m, env), env=env)
+    plan = plan_apply(m, repo, docs, target, resolve_project(), _load_applied(m, env), env=env)
     print(render_preview(m, plan), end="")
     return 0
 
 
 def run_apply(
-    path: Path, repo: Repo, docs: DocumentStore, codec: DecisionCodec, tracker: PlaneLike, env: Mapping[str, str]
+    path: Path, repo: Repo, docs: DocumentStore, target: MigrationTarget,
+    resolve_project: Callable[[], str], env: Mapping[str, str]
 ) -> int:
     """`ledger migrate apply`. 검사를 통과해야 쓴다. 검사 실패는 1, 충돌이 있으면 3이다."""
     m = load_checked(path, env)
     if m is None:
         return 1
     state = _load_applied(m, env)
-    project_id = default_project_id(repo, tracker)
-    outcomes = apply_git(m, repo, docs, codec, state, env=env)
-    outcomes += apply_plane(m, tracker, project_id, state)
+    project_id = resolve_project()
+    outcomes = apply_git(m, repo, docs, target, state, env=env)
+    outcomes += apply_plane(m, target, project_id, state)
     print(_render_result(m, outcomes))
     return 3 if any(o.action == "conflict" for o in outcomes) else 0
