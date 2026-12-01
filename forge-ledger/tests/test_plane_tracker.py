@@ -95,6 +95,7 @@ class PlaneTrackerTest(unittest.TestCase):
                 return super().get(key, *args)
 
         from unittest.mock import patch
+
         with patch.object(self.client, "list_items", return_value=[Counted(i) for i in items]):
             active = self.tracker.list_active_items(self.project)
         self.assertEqual(len(active), 80)
@@ -111,9 +112,10 @@ class PlaneTrackerTest(unittest.TestCase):
         numeric = self.make("숫자", state="completed")
         self.store(numeric).update(external_source=MIGRATION_SOURCE, external_id=123)
         active = self.make("대상", description="<p>차단: , dup, unknown, 123</p>")
-        self.assertEqual(self.active(active).blockers, (
-            Blocker("", None), Blocker("dup", None), Blocker("unknown", None), Blocker("123", "completed")
-        ))
+        self.assertEqual(
+            self.active(active).blockers,
+            (Blocker("", None), Blocker("dup", None), Blocker("unknown", None), Blocker("123", "completed")),
+        )
 
     def test_null_and_unknown_fields(self):
         item = self.make("빈 값")
