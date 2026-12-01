@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import os
 import re
+import subprocess
 import tempfile
 import time
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -177,10 +179,11 @@ class BaselineTest(unittest.TestCase):
             time.tzset()
 
         self.addCleanup(restore_tz)
+        decision_ids = itertools.count(0xABCD)
         for patcher in (
             patch.dict(os.environ, env, clear=True),
             patch("socket.gethostname", return_value="basehost"),
-            patch("secrets.token_hex", return_value="abcd"),
+            patch("secrets.token_hex", side_effect=lambda size: f"{next(decision_ids):04x}"),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -191,6 +194,9 @@ class BaselineTest(unittest.TestCase):
         self.env = os.environ
 
     def run_cli(self, *args, env=None):
+        # Each command uses a fresh test-only rate window.
+        for path in self.state_dir.glob("plane-rate-*.json"):
+            path.unlink()
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             code = main(list(args), env=self.env if env is None else env)
@@ -206,6 +212,204 @@ class BaselineTest(unittest.TestCase):
 
     def assert_requests(self, name, requests, ids):
         assert_requests(name, requests, ids)
+
+    def init_project(self, *, app=False):
+        self.env["FORGE_LEDGER_PLANE_TOKEN"] = "fixture"
+        result = self.run_cli("init")
+        self.assertEqual(result[0], 0, result)
+        if app:
+            created = self.run_cli("plan", "new", "앱 첫 출시", "--key", "APP")
+            self.assertEqual(created[0], 0, created)
+        for project_id in self.plane.projects:
+            self.plane.states[project_id] = [
+                {"id": f"st-{group}", "group": group}
+                for group in ("backlog", "unstarted", "started", "completed", "cancelled")
+            ]
+        return result
+
+    def project_id(self, key):
+        return next(pid for pid, project in self.plane.projects.items() if project["identifier"] == key)
+
+    def snapshot(self, name, results):
+        ids = IdMap.from_local_log(self.state_dir)
+        text = json.dumps(results, ensure_ascii=False, indent=2) + "\n"
+        self.assert_golden(name, normalize(text, ids))
+        self.assert_requests(name + "_requests", self.plane.requests, ids)
+
+    def seed_item(self, pid, number, name, *, state="unstarted", labels=None, **extra):
+        item_id = f"item-{number}"
+        item = {
+            "id": item_id,
+            "sequence_id": number,
+            "name": name,
+            "state": f"st-{state}",
+            "labels": labels or [],
+            "assignees": [],
+            "description_html": "<p>작업</p>",
+            "updated_at": "2026-11-23T00:00:00Z",
+        }
+        item.update(extra)
+        self.plane.items.setdefault(pid, {})[item_id] = item
+        return item_id
+
+    def test_init_plan_decide(self):
+        results = [["init", self.init_project()]]
+        commands = [
+            ("plan", "new", "앱 첫 출시", "--key", "APP"),
+            ("plan", "get", "APP", "PRD1"),
+        ]
+        for command in commands:
+            result = self.run_cli(*command)
+            self.assertEqual(result[0], 0, result)
+            results.append([command, result])
+        pid = self.project_id("APP")
+        self.plane.states[pid] = [
+            {"id": f"st-{group}", "group": group}
+            for group in ("backlog", "unstarted", "started", "completed", "cancelled")
+        ]
+        body = self.tmp / "body.html"
+        body.write_text("<p>첫 출시 내용</p>", encoding="utf-8")
+        commands = [
+            ("plan", "put", "APP", "PRD1", "--from", str(body)),
+            ("plan", "check", "--project", "APP"),
+            ("plan", "check", "--project", "APP", "--json"),
+            ("decide", "첫 결정", "--project", "APP", "--body-file", str(body)),
+        ]
+        for index, command in enumerate(commands):
+            result = self.run_cli(*command)
+            self.assertEqual(result[0], 1 if index in (1, 2) else 0, result)
+            results.append([command, result])
+        for filename in ("ledger.yml", "history.md"):
+            results.append([filename, (self.repo / ".ledger" / filename).read_text(encoding="utf-8")])
+        self.snapshot("init_plan_decide", results)
+
+    def test_plan_check_corpus(self):
+        self.init_project(app=True)
+        pid = self.project_id("APP")
+        containers = {
+            "PRD": "[계획서] PRD",
+            "IMPL7": "[계획서] 구현 7 단계별 범위",
+        }
+        items = {
+            name: next(item for item in self.plane.items[pid].values() if item["name"] == title)
+            for name, title in containers.items()
+        }
+        originals = {name: item["description_html"] for name, item in items.items()}
+        cases = json.loads((BASELINE_DIR / "input" / "check_corpus.json").read_text(encoding="utf-8"))
+        results = []
+        for case in cases:
+            for name, item in items.items():
+                item["description_html"] = originals[name]
+            html = case["html"].replace("SECRET_PATTERN_PLACEHOLDER", "plane_" + "api_" + "a" * 32)
+            items[case["container"]]["description_html"] = html
+            result = self.run_cli("plan", "check", "--project", "APP", "--json")
+            self.assertIn(result[0], (1, 4), result)
+            self.assertTrue(result[1], result)
+            results.append([case["name"], result])
+        self.snapshot("plan_check_corpus", results)
+
+    def test_work_cycle(self):
+        subprocess.run(["git", "init", "--quiet"], cwd=self.repo, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+            cwd=self.repo,
+            check=True,
+        )
+        self.init_project()
+        pid = self.project_id("SAMPM")
+        self.plane.labels[pid].append({"id": "label-other", "name": "일반"})
+        self.seed_item(pid, 2, "작업 하나", labels=["label-other"])
+        self.seed_item(pid, 3, "작업 둘")
+        self.seed_item(pid, 4, "작업 셋")
+        busy = self.seed_item(pid, 5, "점유 작업", assignees=["other"])
+        self.seed_item(pid, 6, "착수 없는 작업")
+        recent = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(timespec="seconds")
+        self.plane.comments[busy] = [
+            {
+                "id": "busy-comment",
+                "actor": "other",
+                "created_at": recent,
+                "comment_html": "<p>[착수] other " + recent + "</p>",
+            }
+        ]
+        commands = [
+            ("start", "SAMPM-2"),
+            ("note", "SAMPM-2", "--did", "따옴표 \" ' < &", "--next", "다음"),
+            ("verify", "SAMPM-2", "--cmd", "true", "--exit", "0", "--limits", "x"),
+            ("end", "SAMPM-2", "--pause"),
+            ("start", "SAMPM-2"),
+            ("end", "SAMPM-2", "--done", "--result", "완료", "--unverified", "y"),
+            ("start", "SAMPM-3"),
+            ("end", "SAMPM-3", "--fail", "--cause", "a", "--fix", "b"),
+            ("start", "SAMPM-4"),
+            ("end", "SAMPM-4", "--skip", "--reason", "c"),
+            ("start", "SAMPM-5"),
+            ("end", "SAMPM-6", "--pause"),
+        ]
+        results = []
+        for index, command in enumerate(commands):
+            result = self.run_cli("work", *command)
+            self.assertEqual(result[0], 1 if index >= 10 else 0, (command, result))
+            results.append([command, result])
+        self.snapshot("work_cycle", results)
+
+    def test_next(self):
+        self.init_project()
+        pid = self.project_id("SAMPM")
+        self.plane.labels[pid].extend(
+            [
+                {"id": "label-paused", "name": "paused"},
+                {"id": "label-blocked", "name": "blocked"},
+            ]
+        )
+        active = self.seed_item(pid, 2, "진행 중", state="started", assignees=["user-1"])
+        self.plane.comments[active] = [
+            {
+                "id": "note-1",
+                "actor": "user-1",
+                "created_at": "2026-11-20T09:05:00Z",
+                "comment_html": "<p>[인계] did: 첫째 / next: 둘째</p>",
+            },
+            {
+                "id": "note-2",
+                "actor": "user-1",
+                "created_at": "2026-11-20T09:06:00Z",
+                "comment_html": "<p>[인계] did: 둘째 / next: 셋째</p>",
+            },
+        ]
+        for number in range(3, 6):
+            self.seed_item(pid, number, f"착수 가능 {number}")
+        self.seed_item(pid, 6, "중지", labels=["label-paused"])
+        self.seed_item(pid, 7, "차단", labels=["label-blocked"])
+        parent = self.seed_item(pid, 8, "부모")
+        self.seed_item(pid, 9, "자식", parent=parent)
+        self.seed_item(pid, 10, "미해결 차단", description_html="<p>차단: pmt:x, pmt:y</p>")
+        self.seed_item(pid, 11, "해결 차단", description_html="<p>차단: pmt:x</p>")
+        self.seed_item(pid, 12, "완료", state="completed", external_source="forge-ledger-pmt", external_id="pmt:x")
+        history = self.repo / ".ledger" / "history.md"
+        with history.open("a", encoding="utf-8") as stream:
+            for n in range(1, 5):
+                stream.write(f"2026-11-20 | decision | D{n} | SAMPM | 결정 {n} | 근거\n")
+        facts = self.repo / ".ledger" / "facts.md"
+        facts.write_text(
+            "# 사실\n\n| ID | 상태 | 생성 | 내용 | 출처 |\n| --- | --- | --- | --- | --- |\n"
+            + "".join(f"| F{n} | Active | 2026-11-20 | 사실 {n} | 근거 |\n" for n in range(1, 5)),
+            encoding="utf-8",
+        )
+        result = self.run_cli("next")
+        self.assertEqual(result[0], 0, result)
+        self.snapshot("next", [["next", result]])
 
     def test_normalize_keeps_offsets_and_fixed_times(self):
         ids = IdMap.from_local_log(self.empty_state_dir)

@@ -1,0 +1,46 @@
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/ {"name": "sample app 유지보수", "identifier": "SAMPM", "cycle_view": true, "module_view": true}
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "계획서", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/modules/ {"name": "계획서"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "[계획서] 결정", "labels": ["id-2"], "description_html": "<h1>결정 상세</h1>\n"}
+POST /api/v1/workspaces/forge/projects/id-1/modules/id-3/module-issues/ {"issues": ["id-4"]}
+POST /api/v1/workspaces/forge/projects/ {"name": "앱 첫 출시", "identifier": "APP", "cycle_view": true, "module_view": true}
+POST /api/v1/workspaces/forge/projects/id-6/labels/ {"name": "계획서", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-6/modules/ {"name": "계획서"}
+POST /api/v1/workspaces/forge/projects/id-6/work-items/ {"name": "[계획서] PRD", "labels": ["id-7"], "description_html": "<h1>{{제목}}</h1>\n\n<h2>PRD 1 문서 머리</h2>\n<table>\n  <thead>\n    <tr><th>항목</th><th>내용</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>결정권자</td><td>{{결정권자}}</td></tr>\n    <tr><td>작성자</td><td>{{작성자}}</td></tr>\n    <tr><td>검토자</td><td>{{검토자}}</td></tr>\n    <tr><td>진행 상태</td><td>{{진행 상태}}</td></tr>\n    <tr><td>목표 출시일</td><td>{{목표 출시일}}</td></tr>\n    <tr><td>저장소</td><td>{{저장소}}</td></tr>\n    <tr><td>Plane 프로젝트 키</td><td>{{Plane 프로젝트 키}}</td></tr>\n  </tbody>\n</table>\n\n<h2>PRD 2 목표 · 성공 지표</h2>\n<table>\n  <thead>\n    <tr><th>목표</th><th>성공 지표</th><th>확인 방법</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{목표}}</td><td>{{성공 지표}}</td><td>{{확인 방법}}</td></tr>\n  </tbody>\n</table>\n<p><strong>비목표</strong>: {{비목표}}</p>\n<p><strong>반목표</strong>: {{반목표}}</p>\n\n<h2>PRD 3 배경 · 환경 · 지원 범위</h2>\n<p>{{배경 및 왜 지금인지}}</p>\n<table>\n  <thead>\n    <tr><th>환경</th><th>현재 상태</th><th>확인 근거</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{환경 항목}}</td><td>{{현재 상태}}</td><td>{{확인 근거}}</td></tr>\n  </tbody>\n</table>\n<p><strong>지원 범위</strong>: {{지원 범위}}</p>\n<p><strong>미지원 범위</strong>: {{미지원 범위}}</p>\n\n<h2>PRD 4 전략 · 선정 이유</h2>\n<p><strong>고른 안</strong>: {{고른 안과 선정 이유}}</p>\n<p><strong>고르지 않은 안</strong>:</p>\n<ul>\n  <li>{{고르지 않은 안}} — {{제외 이유}}</li>\n</ul>\n\n<h2>PRD 5 가정</h2>\n<table>\n  <thead>\n    <tr><th>구분</th><th>가정</th><th>틀리면 바뀌는 것</th><th>확인 시점</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>사용자</td><td>{{사용자 가정}}</td><td>{{틀리면 바뀌는 것}}</td><td>{{확인 시점}}</td></tr>\n    <tr><td>기술</td><td>{{기술 가정}}</td><td>{{틀리면 바뀌는 것}}</td><td>{{확인 시점}}</td></tr>\n    <tr><td>사업</td><td>{{사업 가정}}</td><td>{{틀리면 바뀌는 것}}</td><td>{{확인 시점}}</td></tr>\n  </tbody>\n</table>\n\n<h2>PRD 6 사용자 스토리 · 요구사항</h2>\n<table>\n  <thead>\n    <tr><th>스토리</th><th>요구사항</th><th>단계</th><th>Plane 작업 항목</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{사용자 스토리}}</td><td>{{기능·비기능 요구사항}}</td><td>{{단계}}</td><td>{{Plane 작업 항목}}</td></tr>\n  </tbody>\n</table>\n\n<h2>PRD 7 목업 · 다이어그램</h2>\n<ul>\n  <li>{{화면 도구 프레임 또는 drawio 원본 링크}}</li>\n</ul>\n\n<h2>PRD 8 미결 질문</h2>\n<table>\n  <thead>\n    <tr><th>ID</th><th>질문</th><th>영향</th><th>기본값</th><th>필요 시점</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{ID}}</td><td>{{질문}}</td><td>{{영향}}</td><td>{{기본값}}</td><td>{{필요 시점}}</td></tr>\n  </tbody>\n</table>\n\n<h2>PRD 9 제외 범위</h2>\n<ul>\n  <li>{{이번에 하지 않을 것}}</li>\n</ul>\n"}
+POST /api/v1/workspaces/forge/projects/id-6/work-items/ {"name": "[계획서] 구현 2 기능 레퍼런스", "labels": ["id-7"], "description_html": "<h2>구현 2 기능 레퍼런스</h2>\n<table>\n  <thead>\n    <tr><th>스토리 ID</th><th>기능</th><th>입력</th><th>동작 규칙</th><th>결과</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{스토리 ID}}</td><td>{{기능 이름}}</td><td>{{입력}}</td><td>{{동작 규칙}}</td><td>{{결과}}</td></tr>\n  </tbody>\n</table>\n<p><strong>API</strong>: {{API 명세}}</p>\n<p><strong>기능 흐름 프레임</strong>: {{기능 흐름 프레임 링크}}</p>\n"}
+POST /api/v1/workspaces/forge/projects/id-6/work-items/ {"name": "[계획서] 구현 3 화면 레퍼런스", "labels": ["id-7"], "description_html": "<h2>구현 3 화면 레퍼런스</h2>\n<table>\n  <thead>\n    <tr><th>화면</th><th>대상</th><th>표시 내용</th><th>프레임</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{화면 이름}}</td><td>{{사용자}}</td><td>{{표시 내용}}</td><td>{{프레임 링크 또는 와이어프레임}}</td></tr>\n  </tbody>\n</table>\n<p><strong>공통 상태</strong>: 없음({{없음 상태}}) / 지연({{지연 상태}}) / 오류({{오류 상태}})</p>\n"}
+POST /api/v1/workspaces/forge/projects/id-6/work-items/ {"name": "[계획서] 구현 5 알림 처리", "labels": ["id-7"], "description_html": "<h2>구현 5 알림 처리</h2>\n<table>\n  <thead>\n    <tr><th>상황</th><th>심각도</th><th>채널</th><th>중복 방지</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{알림 상황}}</td><td>{{심각도}}</td><td>{{채널}}</td><td>{{중복 방지 규칙}}</td></tr>\n  </tbody>\n</table>\n<p><strong>상태</strong>: {{알림 상태}}</p>\n<p><strong>알림 화면 프레임</strong>: {{알림 화면 프레임 링크}}</p>\n"}
+POST /api/v1/workspaces/forge/projects/id-6/work-items/ {"name": "[계획서] 구현 7 단계별 범위", "labels": ["id-7"], "description_html": "<h2>구현 7 단계별 범위</h2>\n<table>\n  <thead>\n    <tr><th>단계</th><th>만드는 것</th><th>완료 기준</th><th>갱신할 구현 문서</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{단계}}</td><td>{{만드는 것}}</td><td>{{완료 기준}}</td><td>{{갱신할 구현 문서}}</td></tr>\n  </tbody>\n</table>\n<p><strong>변경 없음 사유</strong>: {{단계별 변경 없음 사유}}</p>\n"}
+POST /api/v1/workspaces/forge/projects/id-6/work-items/ {"name": "[계획서] 결정", "labels": ["id-7"], "description_html": "<h1>결정 상세</h1>\n"}
+POST /api/v1/workspaces/forge/projects/id-6/modules/id-8/module-issues/ {"issues": ["id-9", "id-10", "id-11", "id-12", "id-13", "id-14"]}
+POST /api/v1/workspaces/forge/projects/id-6/cycles/ {"name": "프로토타입"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-9/ -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-9/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-9/ -
+PATCH /api/v1/workspaces/forge/projects/id-6/work-items/id-9/ {"description_html": "<h1>{{제목}}</h1>\n\n<h2>PRD 1 문서 머리</h2><p>첫 출시 내용</p><h2>PRD 2 목표 · 성공 지표</h2>\n<table>\n  <thead>\n    <tr><th>목표</th><th>성공 지표</th><th>확인 방법</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{목표}}</td><td>{{성공 지표}}</td><td>{{확인 방법}}</td></tr>\n  </tbody>\n</table>\n<p><strong>비목표</strong>: {{비목표}}</p>\n<p><strong>반목표</strong>: {{반목표}}</p>\n\n<h2>PRD 3 배경 · 환경 · 지원 범위</h2>\n<p>{{배경 및 왜 지금인지}}</p>\n<table>\n  <thead>\n    <tr><th>환경</th><th>현재 상태</th><th>확인 근거</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{환경 항목}}</td><td>{{현재 상태}}</td><td>{{확인 근거}}</td></tr>\n  </tbody>\n</table>\n<p><strong>지원 범위</strong>: {{지원 범위}}</p>\n<p><strong>미지원 범위</strong>: {{미지원 범위}}</p>\n\n<h2>PRD 4 전략 · 선정 이유</h2>\n<p><strong>고른 안</strong>: {{고른 안과 선정 이유}}</p>\n<p><strong>고르지 않은 안</strong>:</p>\n<ul>\n  <li>{{고르지 않은 안}} — {{제외 이유}}</li>\n</ul>\n\n<h2>PRD 5 가정</h2>\n<table>\n  <thead>\n    <tr><th>구분</th><th>가정</th><th>틀리면 바뀌는 것</th><th>확인 시점</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>사용자</td><td>{{사용자 가정}}</td><td>{{틀리면 바뀌는 것}}</td><td>{{확인 시점}}</td></tr>\n    <tr><td>기술</td><td>{{기술 가정}}</td><td>{{틀리면 바뀌는 것}}</td><td>{{확인 시점}}</td></tr>\n    <tr><td>사업</td><td>{{사업 가정}}</td><td>{{틀리면 바뀌는 것}}</td><td>{{확인 시점}}</td></tr>\n  </tbody>\n</table>\n\n<h2>PRD 6 사용자 스토리 · 요구사항</h2>\n<table>\n  <thead>\n    <tr><th>스토리</th><th>요구사항</th><th>단계</th><th>Plane 작업 항목</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{사용자 스토리}}</td><td>{{기능·비기능 요구사항}}</td><td>{{단계}}</td><td>{{Plane 작업 항목}}</td></tr>\n  </tbody>\n</table>\n\n<h2>PRD 7 목업 · 다이어그램</h2>\n<ul>\n  <li>{{화면 도구 프레임 또는 drawio 원본 링크}}</li>\n</ul>\n\n<h2>PRD 8 미결 질문</h2>\n<table>\n  <thead>\n    <tr><th>ID</th><th>질문</th><th>영향</th><th>기본값</th><th>필요 시점</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>{{ID}}</td><td>{{질문}}</td><td>{{영향}}</td><td>{{기본값}}</td><td>{{필요 시점}}</td></tr>\n  </tbody>\n</table>\n\n<h2>PRD 9 제외 범위</h2>\n<ul>\n  <li>{{이번에 하지 않을 것}}</li>\n</ul>\n"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-9/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-10/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-11/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-12/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-13/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-14/ -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-9/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-10/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-11/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-12/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-13/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-14/ -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-14/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-14/ -
+PATCH /api/v1/workspaces/forge/projects/id-6/work-items/id-14/ {"description_html": "<h1>결정 상세</h1>\n<h2>D-<YMD>-abce 첫 결정</h2><p>첫 출시 내용</p>"}

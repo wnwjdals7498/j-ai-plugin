@@ -1,0 +1,102 @@
+[
+  [
+    "init",
+    [
+      0,
+      "초기화 완료: SAMPM (forge)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "plan",
+      "new",
+      "앱 첫 출시",
+      "--key",
+      "APP"
+    ],
+    [
+      0,
+      "생성 완료: APP (D-<YMD>-abcd)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "plan",
+      "get",
+      "APP",
+      "PRD1"
+    ],
+    [
+      0,
+      "\n<table>\n  <thead>\n    <tr><th>항목</th><th>내용</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>결정권자</td><td>{{결정권자}}</td></tr>\n    <tr><td>작성자</td><td>{{작성자}}</td></tr>\n    <tr><td>검토자</td><td>{{검토자}}</td></tr>\n    <tr><td>진행 상태</td><td>{{진행 상태}}</td></tr>\n    <tr><td>목표 출시일</td><td>{{목표 출시일}}</td></tr>\n    <tr><td>저장소</td><td>{{저장소}}</td></tr>\n    <tr><td>Plane 프로젝트 키</td><td>{{Plane 프로젝트 키}}</td></tr>\n  </tbody>\n</table>\n\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "plan",
+      "put",
+      "APP",
+      "PRD1",
+      "--from",
+      "<TMP>/body.html"
+    ],
+    [
+      0,
+      "갱신 완료: APP PRD1 (2026-11-23T00:00:10Z)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "plan",
+      "check",
+      "--project",
+      "APP"
+    ],
+    [
+      1,
+      "문서 | 상태 | 이유\n--- | --- | ---\nAPP:PRD1 | written | 필드 없음: 결정권자, 필드 없음: 진행 상태, 필드 없음: 목표 출시일\nAPP:PRD2 | missing | 자리표시자 남음\nAPP:PRD3 | missing | 자리표시자 남음\nAPP:PRD4 | missing | 자리표시자 남음\nAPP:PRD5 | missing | 자리표시자 남음\nAPP:PRD6 | missing | 자리표시자 남음\nAPP:PRD7 | missing | 자리표시자 남음\nAPP:PRD8 | missing | 자리표시자 남음\nAPP:PRD9 | missing | 자리표시자 남음\nAPP:IMPL2 | missing | 자리표시자 남음\nAPP:IMPL3 | missing | 자리표시자 남음\nAPP:IMPL5 | missing | 자리표시자 남음\nAPP:IMPL7 | missing | 자리표시자 남음\nrepo:IMPL1 | missing | 자리표시자 남음\nrepo:IMPL4 | missing | 자리표시자 남음\nrepo:IMPL6 | missing | 자리표시자 남음\nrepo:IMPL8 | missing | 자리표시자 남음\nrepo:IMPL9 | missing | 자리표시자 남음\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "plan",
+      "check",
+      "--project",
+      "APP",
+      "--json"
+    ],
+    [
+      1,
+      "{\"method_version\": 1, \"exit_code\": 1, \"results\": [{\"scope\": \"APP\", \"code\": \"PRD1\", \"state\": \"written\", \"reasons\": [\"필드 없음: 결정권자\", \"필드 없음: 진행 상태\", \"필드 없음: 목표 출시일\"]}, {\"scope\": \"APP\", \"code\": \"PRD2\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"APP\", \"code\": \"PRD3\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"APP\", \"code\": \"PRD4\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"APP\", \"code\": \"PRD5\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"APP\", \"code\": \"PRD6\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"APP\", \"code\": \"PRD7\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"APP\", \"code\": \"PRD8\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"APP\", \"code\": \"PRD9\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"APP\", \"code\": \"IMPL2\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"APP\", \"code\": \"IMPL3\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"APP\", \"code\": \"IMPL5\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"APP\", \"code\": \"IMPL7\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"repo\", \"code\": \"IMPL1\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"repo\", \"code\": \"IMPL4\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"repo\", \"code\": \"IMPL6\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"repo\", \"code\": \"IMPL8\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}, {\"scope\": \"repo\", \"code\": \"IMPL9\", \"state\": \"missing\", \"reasons\": [\"자리표시자 남음\"]}]}\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "decide",
+      "첫 결정",
+      "--project",
+      "APP",
+      "--body-file",
+      "<TMP>/body.html"
+    ],
+    [
+      0,
+      "결정 기록 완료: D-<YMD>-abce (APP)\n",
+      ""
+    ]
+  ],
+  [
+    "ledger.yml",
+    "# 비밀값과 접속 주소는 넣지 않는다\nmethod_version: 1              # 작성방식 규격 버전\nplane:\n  workspace: forge             # 워크스페이스 이름\n  projects:                    # 이 저장소에 붙은 Plane 프로젝트(D5)\n    - key: SAMPM               # 작업 항목 식별자 접두어(키 규칙은 P0에서)\n      title: sample app 유지보수\n      default: true            # plan fix, 넘어간 기능, 저장소 전체 결정의 대상(D15·D16)\n    - key: APP\n      title: 앱 첫 출시\nscreens:\n  tool: penpot                 # D14. figma는 자리만\n  team: \"\"                     # Penpot 팀 이름\n  files: []\nhub: \"\"                        # 허브 이름. 주소는 PMT 환경 문서와 userConfig\n"
+  ],
+  [
+    "history.md",
+    "# 이력\n\n날짜 | 종류 | ID | Plane 프로젝트 | 제목 | 상세@수정 시각\n<TODAY> | decision | D-<YMD>-abcd | APP | 단위 프로젝트 APP 시작 | plane:APP-1@2026-11-23T00:00:04Z\n<TODAY> | decision | D-<YMD>-abce | APP | 첫 결정 | plane:APP-6@2026-11-23T00:00:11Z\n"
+  ]
+]

@@ -1,0 +1,159 @@
+[
+  [
+    [
+      "start",
+      "SAMPM-2"
+    ],
+    [
+      0,
+      "착수: SAMPM-2 (basehost)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "note",
+      "SAMPM-2",
+      "--did",
+      "따옴표 \" ' < &",
+      "--next",
+      "다음"
+    ],
+    [
+      0,
+      "인계 기록: SAMPM-2\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "verify",
+      "SAMPM-2",
+      "--cmd",
+      "true",
+      "--exit",
+      "0",
+      "--limits",
+      "x"
+    ],
+    [
+      0,
+      "검증 기록: SAMPM-2 head=<HEAD> exit=0\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "end",
+      "SAMPM-2",
+      "--pause"
+    ],
+    [
+      0,
+      "종료: SAMPM-2 (pause)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "start",
+      "SAMPM-2"
+    ],
+    [
+      0,
+      "착수: SAMPM-2 (basehost)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "end",
+      "SAMPM-2",
+      "--done",
+      "--result",
+      "완료",
+      "--unverified",
+      "y"
+    ],
+    [
+      0,
+      "종료: SAMPM-2 (done)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "start",
+      "SAMPM-3"
+    ],
+    [
+      0,
+      "착수: SAMPM-3 (basehost)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "end",
+      "SAMPM-3",
+      "--fail",
+      "--cause",
+      "a",
+      "--fix",
+      "b"
+    ],
+    [
+      0,
+      "종료: SAMPM-3 (fail)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "start",
+      "SAMPM-4"
+    ],
+    [
+      0,
+      "착수: SAMPM-4 (basehost)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "end",
+      "SAMPM-4",
+      "--skip",
+      "--reason",
+      "c"
+    ],
+    [
+      0,
+      "종료: SAMPM-4 (skip)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "start",
+      "SAMPM-5"
+    ],
+    [
+      1,
+      "",
+      "점유 중: other <N>분 전\n"
+    ]
+  ],
+  [
+    [
+      "end",
+      "SAMPM-6",
+      "--pause"
+    ],
+    [
+      1,
+      "",
+      "end 거부: 이 컴퓨터의 유효한 착수가 없습니다\n"
+    ]
+  ]
+]
