@@ -295,7 +295,8 @@ def main(
         today = date.today()
 
         if args.command == "next":
-            print(work.render_next(client, flows.default_project_id(repo, client), repo, datetime.now(timezone.utc)))
+            tracker: WorkTracker = PlaneTracker(client)
+            print(work.render_next(tracker, flows.default_project(repo, tracker), repo, datetime.now(timezone.utc)))
             return 0
 
         if args.command == "work":

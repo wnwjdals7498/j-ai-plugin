@@ -188,17 +188,21 @@ class FinalReviewIntegrationTest(_PlaneCase):
         ]
         self.run_plane()
         code = f"SAMPM-{self.by_key(_W1)['sequence_id']}"
-        self.assertNotIn("후속", render_next(self.plane, self.pid, self.repo, now))
+        w = PlaneTracker(self.plane)
+        project = w.find_project("SAMPM")
+        assert project is not None
+        self.assertEqual(project.id, self.pid)
+        self.assertNotIn("후속", render_next(w, project, self.repo, now))
         self.plane.update_item(self.pid, self.by_key(_I1)["id"], {"labels": []})
-        self.assertNotIn("후속", render_next(self.plane, self.pid, self.repo, now))
+        self.assertNotIn("후속", render_next(w, project, self.repo, now))
         start(PlaneTracker(self.plane), code, "alpha", now)
-        self.assertNotIn("후속", render_next(self.plane, self.pid, self.repo, now))
+        self.assertNotIn("후속", render_next(w, project, self.repo, now))
         end(PlaneTracker(self.plane), code, "done", now, "a" * 40, result="완료", unverified="사유", host="alpha")
-        self.assertIn("후속", render_next(self.plane, self.pid, self.repo, now))
+        self.assertIn("후속", render_next(w, project, self.repo, now))
         self.plane.update_item(self.pid, self.by_key(_W1)["id"], {"state": self.pid + "-state-cancelled"})
-        self.assertIn("후속", render_next(self.plane, self.pid, self.repo, now))
+        self.assertIn("후속", render_next(w, project, self.repo, now))
         self.by_key(_W1)["external_id"] = "missing"
-        self.assertNotIn("후속", render_next(self.plane, self.pid, self.repo, now))
+        self.assertNotIn("후속", render_next(w, project, self.repo, now))
 
     def test_marker_without_record_does_not_hide_changed_comment(self) -> None:
         self.run_plane()

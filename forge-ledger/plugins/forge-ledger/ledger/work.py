@@ -5,22 +5,19 @@ PM 도구는 `adapters.WorkTracker` 규격으로만 다룬다. 댓글 첫 줄이
 
 from __future__ import annotations
 
-import html
 import re
 import socket
-from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any, Optional, cast
+from typing import Optional, cast
 
-from ledger.adapters import ItemChange, ItemRef, RawWorkTracker, StateKind, WorkTracker
+from ledger.adapters import ItemChange, ItemRef, ProjectInfo, StateKind, WorkTracker
 from ledger.facts import Fact, next_fact_id, parse_facts, upsert_fact
 from ledger.flows import Repo, SecretFound
 from ledger.history import parse_history
 from ledger.migrate import parse_comment_time
 from ledger.errors import ServiceError
 from ledger.secrets import find_exposures
-from ledger.plane_tracker import PlaneTracker, PlaneWorkClient, plane_item_ref
 from ledger.statusmap import STATUS_MAP
 
 CLAIM_STALE_MINUTES = 30
@@ -35,8 +32,6 @@ _END_MODES: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 _STATUS_LABELS = frozenset(label for _, label in STATUS_MAP.values() if label)
 _RECORD_RE = re.compile(r"\[(착수 취소|착수|인계|검증|종료)\] (.*)")
-_BREAK_RE = re.compile(r"<br\s*/?>|</p>", re.IGNORECASE)
-_TAG_RE = re.compile(r"<[^>]*>")
 _VERIFY_HEAD_RE = re.compile(r"head=([0-9a-f]+) ")
 # `[착수 취소]`와 `[종료]` 첫 줄 끝에 붙는, 대상 착수 댓글의 id
 _REF_RE = re.compile(r" ref=(\S+)$")
@@ -76,11 +71,6 @@ class _Record:
 # --- 댓글 읽기·쓰기 ---
 
 
-def _first_line(comment_html: str) -> str:
-    text = html.unescape(_TAG_RE.sub("", _BREAK_RE.sub("\n", comment_html)))
-    return next((line.strip() for line in text.split("\n") if line.strip()), "")
-
-
 def _records(t: WorkTracker, item: ItemRef) -> list[_Record]:
     """작업 댓글을 작성 시각순으로. 서버가 돌려주는 순서는 믿지 않는다."""
     records = []
@@ -99,15 +89,15 @@ def _records(t: WorkTracker, item: ItemRef) -> list[_Record]:
     return sorted(records, key=lambda r: (r.at, r.comment_id))
 
 
-def _cancelled(records: list[_Record]) -> set[str]:
+def _canceled(records: list[_Record]) -> set[str]:
     """`[착수 취소]`가 `ref=`로 가리키는 착수 댓글 id. 작성 시각이나 정렬 순서와 상관없다."""
     return {record.ref for record in records if record.kind == "착수 취소" and record.ref}
 
 
 def _starts(records: list[_Record]) -> list[_Record]:
     """취소되지 않은 착수. 끝난 것도 포함한다."""
-    cancelled = _cancelled(records)
-    return [r for r in records if r.kind == "착수" and r.comment_id not in cancelled]
+    canceled = _canceled(records)
+    return [r for r in records if r.kind == "착수" and r.comment_id not in canceled]
 
 
 def _active(records: list[_Record]) -> list[_Record]:
@@ -116,7 +106,7 @@ def _active(records: list[_Record]) -> list[_Record]:
     `ref`로 가리킨 착수는 정렬 위치와 상관없이 빠진다. `ref`가 있는 `[종료]`와 작성 시각이 같은 다른 착수는
     앞뒤를 알 수 없으므로 남긴다. 다음 회차의 점유를 지우면 두 곳이 함께 착수할 수 있다.
     """
-    finished = _cancelled(records) | {r.ref for r in records if r.kind == "종료" and r.ref}
+    finished = _canceled(records) | {r.ref for r in records if r.kind == "종료" and r.ref}
     active: list[_Record] = []
     for record in records:
         if record.kind == "종료":
@@ -383,41 +373,14 @@ def fact_add(repo: Repo, text: str, ref: str, today: date) -> str:
     return fact_id
 
 
-def render_next(t: RawWorkTracker, project_id: str, repo: Repo, now: datetime, *, limit: int = 1500) -> str:
+def render_next(t: WorkTracker, project: ProjectInfo, repo: Repo, now: datetime, *, limit: int = 1500) -> str:
     """점유와 착수 가능 항목, 최근 결정과 사실을 제한된 길이로 표시한다."""
-    items = t.list_items(project_id)
-    project = next((p for p in t.list_projects() if str(p.get("id")) == project_id), None)
-    if project is None or not project.get("identifier"):
-        raise WorkError("Plane 프로젝트 식별자를 찾을 수 없습니다")
-    identifier = str(project["identifier"])
-    states = {str(s["id"]): str(s.get("group", "")) for s in t.list_states(project_id)}
-    labels = {str(label["id"]): str(label["name"]) for label in t.list_labels(project_id)}
-    parents = {str(i["parent"]) for i in items if i.get("parent")}
-    sources: dict[str, list[Mapping[str, Any]]] = {}
-    for item in items:
-        if item.get("external_source") == "forge-ledger-pmt" and item.get("external_id"):
-            sources.setdefault(str(item["external_id"]), []).append(item)
-
-    def blocked(item: Mapping[str, Any], names: set[str]) -> bool:
-        first = _first_line(str(item.get("description_html") or ""))
-        if not first.startswith("차단: "):
-            return "blocked" in names
-        keys = [key.strip() for key in first[len("차단: ") :].split(",")]
-        return not keys or any(
-            not key
-            or len(sources.get(key, [])) != 1
-            or states.get(str(sources[key][0].get("state"))) not in ("completed", "cancelled")
-            for key in keys
-        )
-
-    tracker = PlaneTracker(cast(PlaneWorkClient, t))
     sections: list[list[str]] = [[], [], [], []]
-    for item in items:
-        group = states.get(str(item.get("state")), "")
-        names = {labels.get(str(label), "") for label in item.get("labels") or []}
-        title = f"{identifier}-{item.get('sequence_id', '')} {item.get('name', '')}"
-        if group == "started":
-            records = _records(tracker, plane_item_ref(project_id, item))
+    for item in t.list_active_items(project):
+        ref = item.ref
+        title = f"{ref.code} {ref.title}"
+        if item.kind == "started":
+            records = _records(t, ref)
             active = _active(records)
             latest_by_host = [
                 _latest_start([r for r in _starts(records) if (r.host, r.actor) == pair])
@@ -425,15 +388,17 @@ def render_next(t: RawWorkTracker, project_id: str, repo: Repo, now: datetime, *
             ]
             latest = _latest_start([r for r in latest_by_host if r is not None and r in active])
             notes = [r for r in active if r.kind == "인계" and (latest is None or r.at >= latest.at)]
-            owner = ", ".join(str(a) for a in item.get("assignees") or []) or "없음"
+            owner = ", ".join(ref.assignee_ids) or "없음"
             handoff = notes[-1].detail if notes else "없음"
             sections[0].append(f"- {title} · 담당: {owner} · 인계: {handoff}")
-        elif (
-            group == "unstarted"
-            and "paused" not in names
-            and not blocked(item, names)
-            and str(item["id"]) not in parents
-        ):
+        elif item.kind == "unstarted":
+            blocked = (
+                "blocked" in item.labels
+                if item.blockers is None
+                else not item.blockers or any(b.state not in ("completed", "canceled") for b in item.blockers)
+            )
+            if "paused" in item.labels or blocked or item.has_children:
+                continue
             sections[1].append(f"- {title}")
     history = repo.root / ".ledger" / "history.md"
     if history.is_file():

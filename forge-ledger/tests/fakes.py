@@ -644,7 +644,7 @@ class FakePlane:
                 return self._copy_item(item)
         raise PlaneError(f"item not found: {item_id}")
 
-    # --- WorkTracker와 원천 표식·댓글 ---
+    # --- Plane 사용자와 원천 표식·댓글 ---
 
     def whoami(self) -> str:
         self._record_and_check("whoami")

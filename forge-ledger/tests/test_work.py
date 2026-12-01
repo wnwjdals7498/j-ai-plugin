@@ -20,6 +20,7 @@ from ledger.flows import SecretFound
 from ledger.plane import PlaneUnavailable
 from ledger.plane_tracker import PlaneTracker
 from tests.fakes import FakePlane, FakePlaneServer
+from tests.fixtures_replay import ReplayPlane, require_fixture
 
 NOW = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
 HEAD = "a" * 40
@@ -772,13 +773,54 @@ class WorkCliTest(unittest.TestCase):
 
 
 class NextTest(unittest.TestCase):
+    def test_next_matches_old_output_on_real_fixtures(self) -> None:
+        from ledger.flows import Repo
+
+        snapshot, expected = require_fixture(self, "work_comments")
+        tracker = PlaneTracker(ReplayPlane(snapshot))
+        project = tracker.find_project(snapshot["projects"][0]["identifier"])
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                work.render_next(tracker, project, Repo.at(Path(tmp)), NOW, limit=100000), expected["next_text"]
+            )
+
+    def test_real_fixture_blocked_next(self) -> None:
+        from ledger.flows import Repo
+
+        snapshot, expected = require_fixture(self, "blocked_items")
+        tracker = PlaneTracker(ReplayPlane(snapshot))
+        project = tracker.find_project(snapshot["projects"][0]["identifier"])
+        blocked = [a for a in tracker.list_active_items(project) if a.kind == "unstarted" and a.blockers is not None]
+        self.assertGreaterEqual(len(blocked), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                work.render_next(tracker, project, Repo.at(Path(tmp)), NOW, limit=100000), expected["next_text"]
+            )
+
+    def test_default_project_not_found_message(self) -> None:
+        from ledger import flows
+        from ledger.config import LedgerConfig, PlaneProject, save_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = flows.Repo.at(Path(tmp))
+            save_config(
+                LedgerConfig(
+                    method_version=1,
+                    workspace="forge",
+                    projects=[PlaneProject(key="FL", title="프로젝트", default=True)],
+                ),
+                repo.root / ".ledger/ledger.yml",
+            )
+            with self.assertRaisesRegex(flows.FlowError, "Plane 프로젝트 없음: FL"):
+                flows.default_project(repo, PlaneTracker(FakePlane()))
+
     def test_next_code_can_be_used_to_start_the_item(self) -> None:
         from ledger.flows import Repo
 
         t = _Tracker()
         t.update_item(t.project_id, t.item_id, {"state": t.project_id + "-state-unstarted"})
         with tempfile.TemporaryDirectory() as tmp:
-            text = work.render_next(t, t.project_id, Repo.at(Path(tmp)), NOW)
+            text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), Repo.at(Path(tmp)), NOW)
         code = next(line.split()[1] for line in text.splitlines() if line.startswith("- "))
         self.assertEqual(code, "FL-1")
         self.assertIn("FL-1", work.start(PlaneTracker(t), code, "alpha", NOW))
@@ -800,7 +842,7 @@ class NextTest(unittest.TestCase):
             append_entry(
                 repo.root / ".ledger/history.md", HistoryEntry("2020-01-01", "decision", "D2", "FL", "과거", "")
             )
-            text = work.render_next(t, t.project_id, repo, NOW)
+            text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), repo, NOW)
             self.assertLessEqual(len(text), 1500)
             self.assertIn("외 ", text)
             self.assertIn("작업0", text)
@@ -822,7 +864,7 @@ class NextTest(unittest.TestCase):
                     repo.root / ".ledger/history.md", HistoryEntry("2026-11-25", "decision", f"D{n}", "FL", "결정", "")
                 )
                 upsert_fact(repo.root / ".ledger/facts.md", Fact(f"F{n}", "Active", "2026-11-25", "사실", ""))
-            text = work.render_next(t, t.project_id, repo, NOW)
+            text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), repo, NOW)
         for prefix in ("D", "F"):
             self.assertLess(text.index(prefix + "5"), text.index(prefix + "4"))
             self.assertLess(text.index(prefix + "4"), text.index(prefix + "3"))
@@ -845,12 +887,12 @@ class NextTest(unittest.TestCase):
             )
             upsert_fact(repo.root / ".ledger/facts.md", Fact("F1", "Active", "2026-11-25", "사실" * 50, ""))
             for limit in (60, 120, 200):
-                text = work.render_next(t, t.project_id, repo, NOW, limit=limit)
+                text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), repo, NOW, limit=limit)
                 self.assertLessEqual(len(text), limit)
                 self.assertTrue(text.endswith("건"), repr(text))
                 self.assertIn("최근 사실\n… 외 1건", text)
             for limit in range(0, 60):
-                text = work.render_next(t, t.project_id, repo, NOW, limit=limit)
+                text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), repo, NOW, limit=limit)
                 self.assertLessEqual(len(text), limit)
                 self.assertTrue(not text or text.endswith("건"), repr(text))
 
@@ -865,7 +907,7 @@ class NextTest(unittest.TestCase):
         blocked = t.create_label(t.project_id, "blocked", "#000000")
         t.create_item(t.project_id, "차단항목", "", [blocked["id"]], state=t.project_id + "-state-unstarted")
         with tempfile.TemporaryDirectory() as tmp:
-            text = work.render_next(t, t.project_id, Repo.at(Path(tmp)), NOW)
+            text = work.render_next(PlaneTracker(t), PlaneTracker(t).find_project("FL"), Repo.at(Path(tmp)), NOW)
         self.assertIn("담당: user-1", text)
         self.assertIn("did: 완료 / next: 다음", text)
         self.assertIn("자식", text)

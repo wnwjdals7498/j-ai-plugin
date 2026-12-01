@@ -15,6 +15,7 @@ from unittest.mock import patch
 from hooks import session_start
 from hooks.pre_tool_use import should_block
 from hooks.session_start import build_exports, hub_summary, maybe_refresh, summary
+from ledger.adapters import ProjectInfo
 from ledger.config import LedgerConfig, PlaneProject, save_config
 from ledger.history import HistoryEntry, append_entry
 from ledger.hubstore import DB_NAME, HubStore, save_registry
@@ -192,7 +193,7 @@ class HooksTest(unittest.TestCase):
         with (
             patch.dict(os.environ, env, clear=True),
             patch.object(session_start, "hub_summary", return_value="가" * 1499),
-            patch.object(session_start, "default_project_id", side_effect=RuntimeError("secret")),
+            patch.object(session_start, "default_project", side_effect=RuntimeError("secret")),
             patch.object(session_start, "_spawn_detached"),
             redirect_stdout(out),
         ):
@@ -255,7 +256,7 @@ class HooksTest(unittest.TestCase):
         out = io.StringIO()
         with (
             patch.dict(os.environ, env, clear=True),
-            patch.object(session_start, "default_project_id", return_value="p"),
+            patch.object(session_start, "default_project", return_value=ProjectInfo("p", "FL", "프로젝트")),
             patch.object(session_start, "render_next", side_effect=RuntimeError("secret")),
         ):
             with redirect_stdout(out):
@@ -270,7 +271,7 @@ class HooksTest(unittest.TestCase):
         out = io.StringIO()
         with (
             patch.dict(os.environ, env, clear=True),
-            patch.object(session_start, "default_project_id", return_value="p"),
+            patch.object(session_start, "default_project", return_value=ProjectInfo("p", "FL", "프로젝트")),
         ):
             with patch.object(session_start, "render_next", return_value="점유 중\n- 항목"):
                 with redirect_stdout(out):
@@ -291,7 +292,9 @@ class HooksTest(unittest.TestCase):
             patch.dict(os.environ, env, clear=True),
             patch.object(session_start, "hub_summary", return_value="가" * 1460),
             patch.object(session_start, "PlaneClient", return_value=tracker),
-            patch.object(session_start, "default_project_id", return_value=tracker.project_id),
+            patch.object(
+                session_start, "default_project", return_value=ProjectInfo(tracker.project_id, "FL", "sample")
+            ),
             redirect_stdout(out),
         ):
             self.assertEqual(session_start.main(), 0)
@@ -304,7 +307,7 @@ class HooksTest(unittest.TestCase):
         with (
             patch.dict(os.environ, env, clear=True),
             patch.object(session_start, "hub_summary", return_value="가" * 1499),
-            patch.object(session_start, "default_project_id", side_effect=RuntimeError("secret")),
+            patch.object(session_start, "default_project", side_effect=RuntimeError("secret")),
             redirect_stdout(out),
         ):
             self.assertEqual(session_start.main(), 0)

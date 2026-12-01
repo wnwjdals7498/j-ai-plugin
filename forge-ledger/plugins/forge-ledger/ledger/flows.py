@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
+from ledger.adapters import ProjectInfo, WorkTracker
 from ledger.check import SourceUnavailable
 from ledger.config import LedgerConfig, PlaneProject, load_config, save_config
 from ledger.history import HistoryEntry, append_entry, empty_history, format_entry, new_decision_id, parse_history
@@ -147,6 +148,19 @@ def _find_project_id(client: PlaneLike, key: str) -> str:
         if proj.get("identifier") == key:
             return str(proj["id"])
     raise FlowError(f"Plane 프로젝트 없음: {key}")
+
+
+def default_project(repo: Repo, tracker: WorkTracker) -> ProjectInfo:
+    """설정된 기본 프로젝트를 작업 관리 도구에서 찾는다."""
+    cfg = _load_repo_config(repo)
+    try:
+        key = cfg.default_project().key
+    except LookupError as exc:
+        raise FlowError("기본 프로젝트가 설정되지 않음") from exc
+    project = tracker.find_project(key)
+    if project is None:
+        raise FlowError(f"{tracker.display_name} 프로젝트 없음: {key}")
+    return project
 
 
 def default_project_id(repo: Repo, client: PlaneLike) -> str:

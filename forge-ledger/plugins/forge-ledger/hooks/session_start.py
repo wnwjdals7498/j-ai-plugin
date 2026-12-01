@@ -17,9 +17,10 @@ if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
 from ledger.config import load_config  # noqa: E402
-from ledger.flows import Repo, default_project_id  # noqa: E402
+from ledger.flows import Repo, default_project  # noqa: E402
 from ledger.plane import PlaneClient, PlaneSettings  # noqa: E402
 from ledger.ratelimit import make_shared_limiter  # noqa: E402
+from ledger.plane_tracker import PlaneTracker  # noqa: E402
 from ledger.work import render_next  # noqa: E402
 from ledger.history import parse_history  # noqa: E402
 from ledger.hubstore import DB_NAME, HubStore, load_registry  # noqa: E402
@@ -197,9 +198,10 @@ def main() -> int:
                         settings, limiter=make_shared_limiter(settings.base_url, settings.token, child_env)
                     )
                     repo = Repo.at(repo_root)
+                    tracker = PlaneTracker(client)
                     extra = render_next(
-                        client,
-                        default_project_id(repo, client),
+                        tracker,
+                        default_project(repo, tracker),
                         repo,
                         now,
                         limit=max(0, 1498 - len(text or "") - reserve),
