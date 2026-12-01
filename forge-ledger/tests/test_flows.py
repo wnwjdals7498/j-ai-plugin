@@ -55,6 +55,7 @@ class FlowsTest(unittest.TestCase):
                 date(2026, 11, 23),
             )
         self.assertEqual(self.plane.list_projects(), [])
+        self.assertFalse(any(call[0] == "create_project" for call in self.plane.calls))
 
     def test_require_container_messages(self) -> None:
         with self.assertRaisesRegex(FlowError, "Plane 프로젝트 없음: NOPE"):

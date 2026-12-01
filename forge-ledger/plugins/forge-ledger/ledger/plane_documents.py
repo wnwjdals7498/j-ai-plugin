@@ -20,6 +20,16 @@ from ledger.sections import (
 )
 from ledger.spec import TEMPLATE_FOR, UNIT_ITEMS
 
+# 키 길이 12는 flows.py의 유지보수 키 제한 _MAX_KEY_LEN과 같다.
+_KEY_RE = re.compile(r"[A-Z0-9]{1,12}")
+_PLAN_LABEL_NAME = "계획서"
+_PLAN_LABEL_COLOR = "#6b7280"
+_PLAN_MODULE_NAME = "계획서"
+_PROTO_CYCLE_NAME = "프로토타입"
+# Plane v1.5.0 apps/api/plane/db/models/project.py:145 FORBIDDEN_IDENTIFIER_CHARS_PATTERN
+# (검사: apps/api/plane/api/serializers/project.py:111). 이름에 하나라도 있으면 HTTP 400.
+_PLANE_FORBIDDEN_CHARS_RE = re.compile(r"[&+,:;$^}{*=?@#|'<>.()%!-]")
+
 _TABLE_RE = re.compile(r"<table(?:\s[^>]*)?>(.*?)</table>", re.IGNORECASE | re.DOTALL)
 _TR_RE = re.compile(r"<tr(?:\s[^>]*)?>(.*?)</tr>", re.IGNORECASE | re.DOTALL)
 _TH_RE = re.compile(r"<th(?:\s[^>]*)?>(.*?)</th>", re.IGNORECASE | re.DOTALL)
@@ -109,7 +119,7 @@ class PlaneDocuments:
         return plane_project_name(text)
 
     def valid_key(self, key: str) -> bool:
-        return re.fullmatch(r"[A-Z0-9]{1,12}", key) is not None
+        return _KEY_RE.fullmatch(key) is not None
 
     def check_scaffold(self, containers: Sequence[str]) -> None:
         if self._templates is None:
@@ -128,8 +138,8 @@ class PlaneDocuments:
     def create_plan_scaffold(
         self, project_id: str, containers: Sequence[str], *, start_cycle: bool
     ) -> dict[str, PlanDoc]:
-        label = self._client.create_label(project_id, "계획서", "#6b7280")
-        module = self._client.create_module(project_id, "계획서")
+        label = self._client.create_label(project_id, _PLAN_LABEL_NAME, _PLAN_LABEL_COLOR)
+        module = self._client.create_module(project_id, _PLAN_MODULE_NAME)
         docs = {
             c: plane_doc(
                 project_id, self._client.create_item(project_id, UNIT_ITEMS[c], self._scaffold[c], [str(label["id"])])
@@ -138,7 +148,7 @@ class PlaneDocuments:
         }
         self._client.add_to_module(project_id, str(module["id"]), [doc.item_id for doc in docs.values()])
         if start_cycle:
-            self._client.create_cycle(project_id, "프로토타입")
+            self._client.create_cycle(project_id, _PROTO_CYCLE_NAME)
         return docs
 
     def require_container(self, project_key: str, container: str) -> PlanDoc:
@@ -196,5 +206,6 @@ class PlaneDocuments:
 
 
 def plane_project_name(text: str) -> str:
-    replaced = re.sub(r"[&+,:;$^}{*=?@#|'<>.()%!-]", " ", text)
+    """Plane 프로젝트 이름에 쓸 수 없는 문자를 공백으로 바꾸고 공백을 정리한다."""
+    replaced = _PLANE_FORBIDDEN_CHARS_RE.sub(" ", text)
     return re.sub(r"\s+", " ", replaced).strip()
