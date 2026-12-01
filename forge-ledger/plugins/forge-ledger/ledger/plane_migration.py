@@ -10,17 +10,54 @@ from typing import Any, Optional, cast
 
 from ledger.adapters import Marker, StateKind, StateRef
 from ledger.documents import PlanDoc
-from ledger.migration_target import DecisionSection, DesiredItem, TargetItem
+from ledger.migration_target import DecisionSection, DesiredItem, TargetComment, TargetItem
 from ledger.plane import PlaneLike
 from ledger.plane_tracker import LABEL_COLOR, pick_state
 from ledger.statusmap import STATUS_MAP
 from ledger.sections import split_html_headings, split_html_sections
 
 _TAG_RE = re.compile(r"<[^>]+>")
+_MARKER_ATTRIBUTE_RE = re.compile(r"""data-fl-key\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_VISIBLE_MARKER = "fl:"
 
 
 def plain_text(source: str) -> str:
     return " ".join(html.unescape(_TAG_RE.sub(" ", source)).split())
+
+
+def _marker_attribute(key: str) -> str:
+    return f'<p data-fl-key="{html.escape(key)}"></p>'
+
+
+def _visible_marker(key: str) -> str:
+    return f"<p>{_VISIBLE_MARKER}{html.escape(key, quote=False)}</p>"
+
+
+def _same_text(comment: Mapping[str, Any], body: str) -> bool:
+    return plain_text(str(comment.get("comment_html", ""))) == plain_text(body)
+
+
+def _same_marked_text(comment: Mapping[str, Any], body: str, key: str) -> bool:
+    """맨 끝 표식만 제거하고 본문 전체를 비교한다."""
+    actual = str(comment.get("comment_html", "")).strip()
+    marker = re.search(r"<p\b[^>]*>[^<]*</p>\s*$", actual, re.IGNORECASE)
+    if marker is None or key not in _marker_keys(marker.group()):
+        return False
+    return actual[: marker.start()].strip() == body.strip()
+
+
+def _marker_keys(comment_html: str) -> set[str]:
+    """댓글의 원천 키. 속성 표식과, 마지막 글 줄에 보이는 표식을 읽는다."""
+    keys = {html.unescape(a or b) for a, b in _MARKER_ATTRIBUTE_RE.findall(comment_html)}
+    lines = [text.strip() for text in _TAG_RE.split(comment_html) if text.strip()]
+    last = html.unescape(lines[-1]) if lines else ""
+    if last.startswith(_VISIBLE_MARKER):
+        keys.add(last[len(_VISIBLE_MARKER) :])
+    return keys
+
+
+def plane_target_comment(comment: Mapping[str, Any]) -> TargetComment:
+    return TargetComment(str(comment["id"]), frozenset(_marker_keys(str(comment.get("comment_html", "")))), comment)
 
 
 class PlaneDecisionCodec:
@@ -59,6 +96,7 @@ class PlaneMigration(PlaneDecisionCodec):
 
     def __init__(self, client: PlaneLike) -> None:
         self.client = client
+        self._visible_only = False
         self._project_id = ""
         self._states: list[dict[str, Any]] = []
         self._label_ids: dict[str, str] = {}
@@ -116,8 +154,8 @@ class PlaneMigration(PlaneDecisionCodec):
             and (raw.get("parent") or None) == parent_id
         )
 
-    def name_matches(self, item: TargetItem, name: str) -> bool:
-        return cast(Mapping[str, Any], item.handle).get("name") == name
+    def name_matches(self, item: TargetItem, desired: DesiredItem) -> bool:
+        return cast(Mapping[str, Any], item.handle).get("name") == desired.name
 
     def reload(self, item_id: str) -> TargetItem:
         return plane_target_item(self.client.get_item(self._project_id, item_id))
@@ -164,3 +202,27 @@ class PlaneMigration(PlaneDecisionCodec):
 
     def with_marker(self, item: TargetItem, marker: Marker) -> TargetItem:
         return replace(item, marker=marker, marked=True)
+
+    def list_comments(self, item_id: str) -> list[TargetComment]:
+        return [plane_target_comment(c) for c in self.client.list_comments(self._project_id, item_id)]
+
+    def comment_body(self, at: str, body: str) -> str:
+        return f"<p>{at}</p>{body}"
+
+    def comment_matches(self, comment: TargetComment, body: str, key: Optional[str]) -> bool:
+        raw = cast(Mapping[str, Any], comment.handle)
+        return _same_text(raw, body) if key is None else _same_marked_text(raw, body, key)
+
+    def create_comment(self, item_id: str, body: str, key: str) -> TargetComment:
+        marker = _visible_marker(key) if self._visible_only else _marker_attribute(key)
+        return plane_target_comment(self.client.create_comment(self._project_id, item_id, body + marker))
+
+    def ensure_comment_marker(self, item_id: str, comment: TargetComment, body: str, key: str) -> TargetComment:
+        if key in comment.markers:
+            return comment
+        updated = plane_target_comment(
+            self.client.update_comment(self._project_id, item_id, comment.id, body + _visible_marker(key))
+        )
+        if key in updated.markers:
+            self._visible_only = True
+        return updated

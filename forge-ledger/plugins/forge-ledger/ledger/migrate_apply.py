@@ -25,8 +25,8 @@ from ledger.facts import Fact, format_row, normalize_fact, parse_facts, upsert_f
 from ledger.documents import DocumentStore
 from ledger.flows import FlowError, Repo, SecretFound, append_decision, decision_item, default_project_id
 from ledger.adapters import Marker, StateKind
-from ledger.migration_target import DecisionCodec, DecisionSection, DesiredItem, TargetItem
-from ledger.plane_migration import PlaneMigration, _TAG_RE, plain_text
+from ledger.migration_target import DecisionCodec, DecisionSection, DesiredItem, TargetComment, TargetItem
+from ledger.plane_migration import PlaneMigration, plain_text
 from ledger.history import HistoryEntry, append_entry, format_entry, new_decision_id, parse_history
 from ledger.migrate import (
     ApplyPlan,
@@ -54,8 +54,6 @@ _REPLACEMENT_PATTERN = r" 상태: (?:승인|대체|폐기) · 대체: (D-[0-9]{6
 _PLANE_REF_PATTERN = r" · plane:[^\s·]+@[^\s·]+"  # `plane_ref`가 만드는 모양 하나만
 _SOURCE = "forge-ledger-pmt"  # Plane 원천 표식의 `external_source`. `external_id`는 원천 키다.
 _NEW_ID = "new:"  # 미리 보기에서 아직 없는 항목의 자리 id
-_MARKER_ATTRIBUTE_RE = re.compile(r"""data-fl-key\s*=\s*(?:"([^"]*)"|'([^']*)')""")
-_VISIBLE_MARKER = "fl:"
 
 
 @dataclass(frozen=True)
@@ -519,38 +517,7 @@ def _run_git(
 # --- Plane: 댓글 표식 ---
 
 
-def _marker_attribute(key: str) -> str:
-    return f'<p data-fl-key="{html.escape(key)}"></p>'
-
-
-def _visible_marker(key: str) -> str:
-    return f"<p>{_VISIBLE_MARKER}{html.escape(key, quote=False)}</p>"
-
-
-def _same_text(comment: Mapping[str, Any], body: str) -> bool:
-    return plain_text(str(comment.get("comment_html", ""))) == plain_text(body)
-
-
-def _same_marked_text(comment: Mapping[str, Any], body: str, key: str) -> bool:
-    """맨 끝 표식만 제거하고 본문 전체를 비교한다."""
-    actual = str(comment.get("comment_html", "")).strip()
-    marker = re.search(r"<p\b[^>]*>[^<]*</p>\s*$", actual, re.IGNORECASE)
-    if marker is None or key not in _marker_keys(marker.group()):
-        return False
-    return actual[: marker.start()].strip() == body.strip()
-
-
-def _marker_keys(comment_html: str) -> set[str]:
-    """댓글의 원천 키. 속성 표식과, 마지막 글 줄에 보이는 표식을 읽는다."""
-    keys = {html.unescape(a or b) for a, b in _MARKER_ATTRIBUTE_RE.findall(comment_html)}
-    lines = [text.strip() for text in _TAG_RE.split(comment_html) if text.strip()]
-    last = html.unescape(lines[-1]) if lines else ""
-    if last.startswith(_VISIBLE_MARKER):
-        keys.add(last[len(_VISIBLE_MARKER) :])
-    return keys
-
-
-class _PlaneRun:
+class _TargetRun:
     """Plane 쪽 적용 한 번. 항목·상태·라벨 목록은 처음에 한 번만 읽고 다시 쓴다(호출 한도).
 
     `dry_run`이면 판정만 한다. 이때 `state`는 저장 자리가 없는 복사본이어야 한다.
@@ -558,14 +525,12 @@ class _PlaneRun:
 
     def __init__(
         self,
-        tracker: PlaneLike,
         target: PlaneMigration,
         project_id: str,
         state: AppliedState,
         comment_keys: list[str],
         dry_run: bool,
     ) -> None:
-        self._tracker = tracker
         self._migration = target
         self._project_id = project_id
         self._state = state
@@ -578,8 +543,7 @@ class _PlaneRun:
         self._pending: set[str] = set()  # 댓글을 쓰는 중이라고 표시한 항목
         self.disturbed: set[str] = set()  # 댓글을 쓰는 사이에 다른 곳에서 고친 항목
         self._stand_ins: set[str] = set()  # 이번 실행에서 어떤 레코드의 것으로 본 표식 없는 댓글 id
-        self._comments: dict[str, list[dict[str, Any]]] = {}  # 항목 id별
-        self._visible_only = False  # 서버가 표식 속성을 지우는 것을 확인했다.
+        self._comments: dict[str, list[TargetComment]] = {}  # 항목 id별
 
     # 항목
 
@@ -678,7 +642,7 @@ class _PlaneRun:
         item_id = found.id
         conflict = Outcome(key, "conflict", item_id)
         # 이름은 `update_item`이 받지 않으므로 바뀌었으면 알리기만 한다.
-        if not self._migration.name_matches(found, desired.name) or (
+        if not self._migration.name_matches(found, desired) or (
             desired.parent_key and desired.parent_key not in self._ids
         ):
             return conflict
@@ -748,70 +712,64 @@ class _PlaneRun:
         if item_id.startswith(_NEW_ID):
             return Outcome(key, "created", "")
 
-        body = f"<p>{record['at']}</p>{record['body_html']}"
+        body = self._migration.comment_body(record["at"], record["body_html"])
         digest = _sha(body.encode("utf-8"))
         existing = self._comment_list(item_id)
-        marked = [c for c in existing if key in _marker_keys(str(c.get("comment_html", "")))]
+        marked = [c for c in existing if key in c.markers]
         if recorded is not None and recorded.digest:
-            if recorded.digest != digest or len(marked) != 1 or str(marked[0]["id"]) != recorded.target:
+            if recorded.digest != digest or len(marked) != 1 or marked[0].id != recorded.target:
                 return Outcome(key, "conflict", recorded.target)
         if marked:
-            if len(marked) != 1 or not _same_marked_text(marked[0], body, key):
-                return Outcome(key, "conflict", str(marked[0]["id"]))
-            return _repair(self._state, key, str(marked[0]["id"]), digest)
+            if len(marked) != 1 or not self._migration.comment_matches(marked[0], body, key):
+                return Outcome(key, "conflict", marked[0].id)
+            return _repair(self._state, key, marked[0].id, digest)
         if recorded is not None and recorded.digest:
             return Outcome(key, "conflict", recorded.target)
 
         reserved = None
         if recorded is not None:  # 만들고 표식을 확인하기 전에 멈춘 댓글
-            reserved = next((c for c in existing if str(c["id"]) == recorded.target), None)
-        if reserved is not None and not _same_text(reserved, body):
-            return Outcome(key, "conflict", str(reserved["id"]))
+            reserved = next((c for c in existing if c.id == recorded.target), None)
+        if reserved is not None and not self._migration.comment_matches(reserved, body, None):
+            return Outcome(key, "conflict", reserved.id)
         unmarked = reserved or self._unclaimed_copy(body, existing)
         if unmarked is not None:  # 이미 있는 표식 없는 댓글은 누가 만든 것이든 고치지 않고, 또 만들지도 않는다.
-            self._stand_ins.add(str(unmarked["id"]))
-            return Outcome(key, "same-unmarked", str(unmarked["id"]))
+            self._stand_ins.add(unmarked.id)
+            return Outcome(key, "same-unmarked", unmarked.id)
         if item_key not in self._clean:
             return Outcome(key, "conflict", "")
 
         if self._dry_run:
             return Outcome(key, "created", "")
         self._before_comment_write(item_key)
-        marker = _visible_marker(key) if self._visible_only else _marker_attribute(key)
-        created = self._tracker.create_comment(self._project_id, item_id, body + marker)
-        comment_id = str(created["id"])
+        created = self._migration.create_comment(item_id, body, key)
+        comment_id = created.id
         existing.append(created)
         self._reserve_comment(key, comment_id)
-        if key not in _marker_keys(str(created.get("comment_html", ""))):
-            existing[-1] = self._save_visible_marker(key, item_id, comment_id, body)
+        existing[-1] = self._migration.ensure_comment_marker(item_id, created, body, key)
+        if key not in existing[-1].markers:
+            raise FlowError(
+                f"댓글 표식이 저장되지 않음: {key} (다시 실행하기 전에 {self._migration.display_name} 댓글을 확인하세요)"
+            )
         _remember(self._state, key, comment_id, digest)
         return Outcome(key, "created", comment_id)
 
-    def _comment_list(self, item_id: str) -> list[dict[str, Any]]:
+    def _comment_list(self, item_id: str) -> list[TargetComment]:
         if item_id not in self._comments:
-            self._comments[item_id] = self._tracker.list_comments(self._project_id, item_id)
+            self._comments[item_id] = self._migration.list_comments(item_id)
         return self._comments[item_id]
 
-    def _unclaimed_copy(self, body: str, existing: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    def _unclaimed_copy(self, body: str, existing: list[TargetComment]) -> Optional[TargetComment]:
         """표식이 없고 다른 레코드의 것도 아닌 같은 글의 댓글. 댓글 하나는 레코드 하나만 대신한다."""
         entries = (self._state.get(key) for key in self._comment_keys)
         claimed = self._stand_ins | {entry.target for entry in entries if entry is not None}
         for comment in existing:
-            marked = _marker_keys(str(comment.get("comment_html", "")))
-            if str(comment["id"]) not in claimed and not marked and _same_text(comment, body):
+            if comment.id not in claimed and not comment.markers and self._migration.comment_matches(comment, body, None):
                 return comment
         return None
 
     def _reserve_comment(self, key: str, comment_id: str) -> None:
         self._state.put(key, AppliedEntry(target=comment_id, applied_at="", digest=""))
         self._state.checkpoint()
-
-    def _save_visible_marker(self, key: str, item_id: str, comment_id: str, body: str) -> dict[str, Any]:
-        updated = self._tracker.update_comment(self._project_id, item_id, comment_id, body + _visible_marker(key))
-        if key not in _marker_keys(str(updated.get("comment_html", ""))):
-            raise FlowError(f"댓글 표식이 저장되지 않음: {key} (다시 실행하기 전에 Plane 댓글을 확인하세요)")
-        self._visible_only = True
-        return updated
 
     def _before_comment_write(self, item_key: str) -> None:
         """댓글은 항목의 수정 시각을 바꾼다. 멈춰도 내 변경으로 알아보게 '쓰는 도중'으로 남긴다."""
@@ -866,7 +824,7 @@ def _run_plane(
     if not (comments or any(of_kind(kind) for kind in ("work", "item", "backlog"))):
         return []
     migration = PlaneMigration(tracker)
-    run = _PlaneRun(tracker, migration, project_id, state, [r["key"] for r in comments], dry_run)
+    run = _TargetRun(migration, project_id, state, [r["key"] for r in comments], dry_run)
     tree = [*of_kind("work"), *sorted(of_kind("item"), key=depth)]
     backlog = of_kind("backlog")
     # 쓰려는 내용을 모두 만든 뒤에 쓰기를 시작한다(상태 그룹이 없으면 여기서 멈춘다).

@@ -388,6 +388,17 @@ class FullSampleTest(_PlaneCase):
 
 
 class ResumeTest(_PlaneCase):
+    def test_resumes_a_reserved_comment_from_the_old_code(self):
+        self.run_plane()
+        data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        data["entries"][_C1].update(applied_at="", digest="")
+        self.state_path.write_text(json.dumps(data), encoding="utf-8")
+        count = lambda: sum(len(v) for v in self.plane._project_by_id(self.pid).comments.values())
+        before = count()
+        self.assertEqual(self.run_plane()[_C1].action, "same")
+        self.assertEqual(count(), before)
+        self.assertTrue(json.loads(self.state_path.read_text(encoding="utf-8"))["entries"][_C1]["digest"])
+
     def test_5xx_on_the_fifth_item_then_rerun_makes_only_the_rest(self) -> None:
         real = self.plane.create_item
         for after_create in (False, True):  # 서버가 만들기 전의 5xx와 만든 뒤의 5xx
