@@ -38,7 +38,8 @@ from ledger.migrate import (
 from ledger.plane import PlaneLike, match_external
 from ledger.secrets import find_secrets
 from ledger.sections import split_html_headings, split_html_sections
-from ledger.statusmap import LABEL_COLOR, STATUS_MAP, pick_state
+from ledger.plane_tracker import LABEL_COLOR, pick_state
+from ledger.statusmap import STATUS_MAP
 
 _PROJECT_FILE = ".ledger/project.md"
 _FACTS_FILE = ".ledger/facts.md"

@@ -1,6 +1,6 @@
 """작업 이어받기: 착수·인계·검증·종료를 작업 항목의 상태와 댓글로 남긴다.
 
-PM 도구는 `adapters.WorkTracker` 규격으로만 다룬다. 댓글 첫 줄이 기록의 형식이고, 점유 여부는 댓글에서 읽는다.
+PM 도구는 `adapters.RawWorkTracker` 규격으로만 다룬다. 댓글 첫 줄이 기록의 형식이고, 점유 여부는 댓글에서 읽는다.
 """
 
 from __future__ import annotations
@@ -13,14 +13,15 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
-from ledger.adapters import WorkTracker
+from ledger.adapters import RawWorkTracker
 from ledger.facts import Fact, next_fact_id, parse_facts, upsert_fact
 from ledger.flows import Repo, SecretFound
 from ledger.history import parse_history
 from ledger.migrate import parse_comment_time
 from ledger.errors import ServiceError
 from ledger.secrets import find_exposures
-from ledger.statusmap import LABEL_COLOR, STATUS_MAP, pick_state
+from ledger.plane_tracker import LABEL_COLOR, pick_state
+from ledger.statusmap import STATUS_MAP
 
 CLAIM_STALE_MINUTES = 30
 NOTE_MAX_CHARS = 400
@@ -80,7 +81,7 @@ def _first_line(comment_html: str) -> str:
     return next((line.strip() for line in text.split("\n") if line.strip()), "")
 
 
-def _records(t: WorkTracker, project_id: str, item_id: str) -> list[_Record]:
+def _records(t: RawWorkTracker, project_id: str, item_id: str) -> list[_Record]:
     """작업 댓글을 작성 시각순으로. 서버가 돌려주는 순서는 믿지 않는다."""
     records = []
     for comment in t.list_comments(project_id, item_id):
@@ -132,7 +133,7 @@ def require_clean(*texts: str) -> None:
         raise SecretFound(f"비밀값 감지: {', '.join(found)}")
 
 
-def _post(t: WorkTracker, project_id: str, item_id: str, *lines: str) -> str:
+def _post(t: RawWorkTracker, project_id: str, item_id: str, *lines: str) -> str:
     """줄마다 문단 하나인 댓글을 남기고 id를 돌려준다. 쓰기 실패는 그대로 올린다(다시 보내면 중복될 수 있다)."""
     require_clean("\n".join(lines))
     body = "".join(f"<p>{html.escape(line, quote=False)}</p>" for line in lines)
@@ -155,13 +156,13 @@ def _line(name: str, value: Optional[str]) -> str:
 # --- 상태 ---
 
 
-def _state_id(t: WorkTracker, project_id: str, status: str) -> str:
+def _state_id(t: RawWorkTracker, project_id: str, status: str) -> str:
     """`status`의 Plane 상태 id. 없으면 기록을 남기기 전에 실패하도록 댓글보다 먼저 부른다."""
     return pick_state(t.list_states(project_id), STATUS_MAP[status][0])
 
 
 def _status_fields(
-    t: WorkTracker, project_id: str, item: Mapping[str, Any], status: str, state_id: str
+    t: RawWorkTracker, project_id: str, item: Mapping[str, Any], status: str, state_id: str
 ) -> dict[str, Any]:
     """상태와 상태 라벨을 `status`에 맞추는 수정 내용. 상태 라벨이 아닌 라벨은 그대로 둔다.
 
@@ -223,7 +224,7 @@ def _earlier_start(records: list[_Record], mine_id: str, host: str) -> Optional[
     return None
 
 
-def start(t: WorkTracker, code: str, host: str, now: datetime, take: bool = False) -> str:
+def start(t: RawWorkTracker, code: str, host: str, now: datetime, take: bool = False) -> str:
     """착수를 기록하고 담당자를 나로, 상태를 started로 바꾼다.
 
     착수 댓글을 먼저 남기고 다시 읽는다. 먼저 착수한 곳이 있으면 `[착수 취소]`를 남기고 실패한다.
@@ -250,7 +251,7 @@ def start(t: WorkTracker, code: str, host: str, now: datetime, take: bool = Fals
 # --- 인계·검증·종료 ---
 
 
-def note(t: WorkTracker, code: str, did: str, next_: str, now: datetime) -> str:
+def note(t: RawWorkTracker, code: str, did: str, next_: str, now: datetime) -> str:
     """인계 메모를 남긴다. 기록 시각은 댓글의 작성 시각이라 `now`는 본문에 넣지 않는다."""
     values = {"did": _line("did", did), "next": _line("next", next_)}
     for name, value in values.items():
@@ -262,7 +263,7 @@ def note(t: WorkTracker, code: str, did: str, next_: str, now: datetime) -> str:
 
 
 def verify(
-    t: WorkTracker,
+    t: RawWorkTracker,
     code: str,
     cmd: str,
     exit_code: int,
@@ -336,7 +337,7 @@ def _recorded_end(records: list[_Record], start_record: _Record, mode: str) -> O
 
 
 def end(
-    t: WorkTracker,
+    t: RawWorkTracker,
     code: str,
     mode: str,
     now: datetime,
@@ -415,7 +416,7 @@ def fact_add(repo: Repo, text: str, ref: str, today: date) -> str:
     return fact_id
 
 
-def render_next(t: WorkTracker, project_id: str, repo: Repo, now: datetime, *, limit: int = 1500) -> str:
+def render_next(t: RawWorkTracker, project_id: str, repo: Repo, now: datetime, *, limit: int = 1500) -> str:
     """점유와 착수 가능 항목, 최근 결정과 사실을 제한된 길이로 표시한다."""
     items = t.list_items(project_id)
     project = next((p for p in t.list_projects() if str(p.get("id")) == project_id), None)

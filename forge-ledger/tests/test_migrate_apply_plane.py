@@ -15,7 +15,8 @@ from ledger.flows import FlowError
 from ledger.migrate import ApplyPlan, load_manifest
 from ledger.migrate_apply import AppliedState, Outcome, apply_git, apply_plane, plan_apply, run_apply
 from ledger.plane import PlaneClient, PlaneSettings, PlaneUnavailable
-from ledger.statusmap import STATUS_MAP, pick_state
+from ledger.plane_tracker import pick_state
+from ledger.statusmap import STATUS_MAP
 from tests.fakes import FakePlane, FakePlaneServer
 from tests.test_plane import TEST_TOKEN
 from tests.test_migrate_apply_git import _ApplyCase
@@ -246,10 +247,10 @@ class StatusMapTest(unittest.TestCase):
                 "In Progress": ("started", None),
                 "Done": ("completed", None),
                 "Paused": ("unstarted", "paused"),
-                "Failed": ("cancelled", "failed"),
-                "Skipped": ("cancelled", "skipped"),
+                "Failed": ("canceled", "failed"),
+                "Skipped": ("canceled", "skipped"),
                 "Active": ("backlog", None),
-                "폐기": ("cancelled", None),
+                "폐기": ("canceled", None),
             },
         )
 

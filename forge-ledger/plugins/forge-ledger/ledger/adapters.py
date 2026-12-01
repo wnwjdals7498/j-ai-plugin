@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Any, Literal, Optional, Protocol
@@ -45,6 +46,14 @@ class PullInfo:
 
 @dataclass(frozen=True)
 class RunInfo:
+    """실행 정보의 공통 의미.
+
+    status가 completed면 끝난 실행이다. conclusion은 끝났을 때의 결과이며 failure만 실패다.
+    event가 push면 브랜치 push이고, 브랜치 실행의 ref는 refs/heads/<브랜치>다.
+    workflow는 같은 대상의 최신 실행을 고르는 묶음 키다.
+    pull_numbers는 속한 열린 PR·MR 번호이며 PullInfo.number와 같은 체계다.
+    run_number가 클수록 새 실행이다.
+    """
     run_id: int
     run_number: int
     event: str
@@ -162,6 +171,23 @@ class PmAdapter(Protocol):
 
 
 class WorkTracker(Protocol):
+    """도구 중립 작업 항목 읽기와 쓰기 규격."""
+
+    display_name: str
+    checks_revision: bool
+
+    def current_user_id(self) -> str: ...
+    def find_item(self, code: str) -> ItemRef: ...
+    def reload(self, item: ItemRef) -> ItemRef: ...
+    def find_project(self, key: str) -> Optional[ProjectInfo]: ...
+    def list_active_items(self, project: ProjectInfo) -> list[ActiveItem]: ...
+    def list_comments(self, item: ItemRef) -> list[Comment]: ...
+    def add_comment(self, item: ItemRef, lines: Sequence[str]) -> str: ...
+    def resolve_state(self, project_id: str, kind: StateKind) -> StateRef: ...
+    def apply_change(self, item: ItemRef, change: ItemChange) -> None: ...
+
+
+class RawWorkTracker(Protocol):
     """작업 항목을 읽고 쓰는 규격. 항목·상태·라벨·댓글은 도구가 준 딕셔너리 그대로다."""
 
     def whoami(self) -> str: ...

@@ -7,7 +7,8 @@ import urllib.error
 from typing import Any
 from unittest import mock
 
-from ledger.adapters import CycleInfo, PmAdapter, ProjectInfo, WorkTracker
+from ledger.adapters import CycleInfo, PmAdapter, ProjectInfo, RawWorkTracker, WorkTracker
+from ledger.plane_tracker import PlaneTracker
 from ledger.plane import (
     PlaneAuthError,
     PlaneClient,
@@ -923,6 +924,13 @@ class WorkTrackerTest(unittest.TestCase):
         self.assertEqual(
             _members(WorkTracker),
             {
+                "current_user_id", "find_item", "reload", "find_project", "list_active_items",
+                "list_comments", "add_comment", "resolve_state", "apply_change",
+            },
+        )
+        self.assertEqual(
+            _members(RawWorkTracker),
+            {
                 "whoami",
                 "whoami_id",
                 "resolve_code",
@@ -938,11 +946,15 @@ class WorkTrackerTest(unittest.TestCase):
         )
 
     def test_client_and_fake_provide_both_protocols(self) -> None:
-        for protocol in (WorkTracker, PlaneLike):
+        for protocol in (RawWorkTracker, PlaneLike):
             for implementation in (PlaneClient, FakePlane):
                 with self.subTest(protocol=protocol.__name__, implementation=implementation.__name__):
                     missing = {n for n in _members(protocol) if not callable(getattr(implementation, n, None))}
                     self.assertEqual(missing, set())
+
+    def test_plane_tracker_provides_neutral_protocol(self) -> None:
+        missing = {n for n in _members(WorkTracker) if not callable(getattr(PlaneTracker, n, None))}
+        self.assertEqual(missing, set())
 
 
 class FakePlaneWorkTest(unittest.TestCase):
