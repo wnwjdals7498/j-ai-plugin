@@ -500,9 +500,7 @@ def mark_worklog_full(state_dir: Path, now: datetime, pm_url: str) -> None:
     path = state_dir / "hub-worklog.json"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        json.dump(
-            {"at": now.isoformat(), "source_digest": url_digest(pm_url), "schema": SCHEMA_VERSION}, stream
-        )
+        json.dump({"at": now.isoformat(), "source_digest": url_digest(pm_url), "schema": SCHEMA_VERSION}, stream)
 
 
 def sync_worklog(
