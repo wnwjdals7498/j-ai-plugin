@@ -112,10 +112,14 @@ class Sanitizer:
         self.maps = {}
         stamps = set(ISO.findall(json.dumps(raw, ensure_ascii=False)))
 
-        def instant(value):
-            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        self.instants = {}
+        for value in stamps:
+            try:
+                self.instants[value] = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                continue
 
-        ordered = sorted({instant(value) for value in stamps})
+        ordered = sorted(set(self.instants.values()))
         self.times = {
             value: datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=n) for n, value in enumerate(ordered)
         }
@@ -141,7 +145,9 @@ class Sanitizer:
     def timestamp(self, value):
         def replace(match):
             old = match.group()
-            date = datetime.fromisoformat(old.replace("Z", "+00:00"))
+            date = self.instants.get(old)
+            if date is None:
+                return "글"
             new = self.times[date].isoformat(timespec="seconds")
             return new[:-6] + "Z" if old.endswith("Z") else new
 
@@ -153,14 +159,14 @@ class Sanitizer:
             return "차단: " + ", ".join(self.key(part.strip()) for part in text[4:].split(","))
         if text.startswith("[일지] "):
             match = re.fullmatch(r"\[일지\] (\S+) (.+?) (auto|manual)(?: repo=(.+?))?(?: item=(.+))?", text)
-            if match:
+            if match and ISO.fullmatch(match.group(1)):
                 at, host, source, repo, item = match.groups()
                 result = f"[일지] {at} {self.mapped('host', host, 'host-')} {source}"
                 if repo:
                     result += " repo=" + self.mapped("repo", repo, "repo-")
                 if item:
                     result += " item=" + self.mapped("item", item, "ITEM-")
-                return result
+                return html.escape(result, quote=False)
         pattern = re.compile(
             r"\[착수 취소\]|\[착수\]|\[인계\]|\[검증\]|\[종료\]|\[일지\]|차단:\s*|fl:[^\s<]+|ref=[^\s<]+|head=[^\s<]+|did:|next:|pmt:[^\s,<]+|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|\+00:00)|\s+|,|[^\s,]+"
         )
@@ -191,7 +197,7 @@ class Sanitizer:
 
         class Parser(HTMLParser):
             def __init__(self):
-                super().__init__(convert_charrefs=True)
+                super().__init__(convert_charrefs=False)
                 self.out = []
 
             def handle_starttag(self, tag, attrs):
@@ -208,6 +214,17 @@ class Sanitizer:
 
             def handle_startendtag(self, tag, attrs):
                 self.handle_starttag(tag, attrs)
+                self.out[-1] = self.out[-1][:-1] + "/>"
+
+            def handle_entityref(self, name):
+                reference = "&" + name + ";"
+                decoded = html.unescape(reference)
+                self.out.append(reference if decoded.isspace() else sanitizer.text(decoded))
+
+            def handle_charref(self, name):
+                reference = "&#" + name + ";"
+                decoded = html.unescape(reference)
+                self.out.append(reference if decoded.isspace() else sanitizer.text(decoded))
 
             def handle_endtag(self, tag):
                 self.out.append("</" + (tag if tag in TAGS else "span") + ">")
@@ -217,6 +234,7 @@ class Sanitizer:
 
         parser = Parser()
         parser.feed(value)
+        parser.close()
         return "".join(parser.out)
 
     def obj(self, obj):
@@ -328,11 +346,10 @@ def inside_repository(path):
 
 
 def write_outputs(out, raw, snapshot, expected):
-    out = out.expanduser().resolve()
-    if inside_repository(out):
-        raise ValueError("저장소 안에는 출력할 수 없습니다")
-    out.mkdir(parents=True, exist_ok=True, mode=0o700)
-    out.chmod(0o700)
+    out = out.expanduser()
+    if inside_repository(out) or os.path.lexists(out):
+        raise ValueError("사용할 수 없는 출력 폴더입니다")
+    out.mkdir(parents=True, mode=0o700)
     for name, data in (("raw.json", raw), ("snapshot.json", snapshot), ("expected.json", expected)):
         path = out / name
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -349,7 +366,7 @@ def main(argv=None):
     parser.add_argument("--worklog-month", required=True)
     parser.add_argument("--out", type=Path, default=Path("~/.local/state/forge-ledger/fixtures-raw/"))
     args = parser.parse_args(argv)
-    if inside_repository(args.out):
+    if inside_repository(args.out) or os.path.lexists(args.out.expanduser()):
         return 2
     client = PlaneClient(PlaneSettings.from_env(os.environ))
     raw = capture(

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import copy
 import json
 import re
 import tempfile
 import unittest
 from pathlib import Path
 
+from ledger.migrate_apply import _marker_keys
 from ledger.plane import PlaneClient, PlaneSettings
 from tests.e2e.capture_stage1_fixtures import capture, expectations, main, sanitize, write_outputs
 from tests.fakes import FakePlaneServer
@@ -128,6 +130,88 @@ class CaptureTest(unittest.TestCase):
             [len(v) for v in before["marker_keys"].values()], [len(v) for v in after["marker_keys"].values()]
         )
         self.assertEqual(len(before["next_text"].splitlines()), len(after["next_text"].splitlines()))
+
+    def test_journal_header_never_leaks_invalid_timestamp(self):
+        samples = (
+            "<p>[일지] SECRETWORD 팀이 정리 manual</p>",
+            "<p>[일지] 2027-03-17T13:37Z hosty manual</p>",
+            "<p>[일지] 2027-03-17T13:37:41 hosty auto</p>",
+            "<p>[일지] &lt;SECRETWORD@corp&gt; x auto</p>",
+        )
+        for sample in samples:
+            with self.subTest(sample=sample):
+                raw = copy.deepcopy(RAW)
+                raw["comments"]["i"][0]["comment_html"] = sample
+                cleaned = sanitize(raw)
+                output = json.dumps([cleaned, expectations(cleaned)], ensure_ascii=False)
+                self.assertNotIn("secretword", output.lower())
+                self.assertNotIn("2027-03-17", output)
+
+    def test_whitespace_references_and_self_closing_tags(self):
+        from tests.e2e.capture_stage1_fixtures import Sanitizer
+
+        value = "<p>fl:pmt:ws/a</p><p>&nbsp;</p>"
+        cleaned = Sanitizer(RAW).html(value)
+        self.assertEqual(_marker_keys(value), _marker_keys(cleaned))
+        self.assertIn("&nbsp;", cleaned)
+        self.assertEqual(Sanitizer(RAW).html("<p>x<br/></p>"), "<p>글<br/></p>")
+        self.assertEqual(Sanitizer(RAW).html("<p>&#160;&#x20;&copy;</p>"), "<p>&#160;&#x20;글</p>")
+
+    def test_trailing_data_and_invalid_timestamps(self):
+        from tests.e2e.capture_stage1_fixtures import Sanitizer
+
+        tail = "<p>x</p>R&D"
+        self.assertIn("글", Sanitizer({"value": tail}).html(tail).split("</p>")[1])
+        value = "<p>2027-13-17T13:37:41Z</p>"
+        cleaned = Sanitizer({"value": value}).html(value)
+        self.assertNotIn("2027-13", cleaned)
+        self.assertIn("글", cleaned)
+
+    def test_existing_output_directory_is_rejected_without_chmod(self):
+        for nonempty in (False, True):
+            out = self.tmp / str(nonempty)
+            out.mkdir(mode=0o755)
+            if nonempty:
+                (out / "keep").write_text("keep")
+            mode = out.stat().st_mode & 0o777
+            with self.subTest(nonempty=nonempty):
+                with self.assertRaises((ValueError, FileExistsError)):
+                    write_outputs(out, RAW, {}, {})
+                self.assertEqual(out.stat().st_mode & 0o777, mode)
+                self.assertEqual(
+                    main(
+                        [
+                            "--project",
+                            "FL",
+                            "--item",
+                            "FL-1",
+                            "--worklog-project",
+                            "WLOG",
+                            "--worklog-month",
+                            "2026-11",
+                            "--out",
+                            str(out),
+                        ]
+                    ),
+                    2,
+                )
+
+    def test_keys_and_ids_do_not_leak(self):
+        raw = copy.deepcopy(RAW)
+        item = raw["items"]["p"][0]
+        item["id"] = "SECRETWORD-id"
+        item["external_id"] = "pmt:SECRETWORD/a"
+        item["description_html"] = "<p>차단: pmt:SECRETWORD/a</p>"
+        raw["comments"]["SECRETWORD-id"] = raw["comments"].pop("i")
+        raw["comments"]["SECRETWORD-id"][0]["id"] = "SECRETWORD-comment"
+        raw["comments"]["SECRETWORD-id"][2]["comment_html"] = '<p data-fl-key="pmt:SECRETWORD/a">[검증]</p>'
+        raw["comments"]["SECRETWORD-id"][3]["comment_html"] = "<p>fl:pmt:SECRETWORD/a</p>"
+        cleaned = sanitize(raw)
+        expected = expectations(cleaned)
+        out = self.tmp / "keys"
+        write_outputs(out, raw, cleaned, expected)
+        for name in ("snapshot.json", "expected.json"):
+            self.assertNotIn("secretword", (out / name).read_text().lower())
 
     def test_capture_only_reads(self):
         client = PlaneClient(PlaneSettings(self.server.base_url, "forge", "test"), sleep=lambda _: None)
