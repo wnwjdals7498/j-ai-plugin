@@ -4,7 +4,7 @@
     [
       0,
       "o/n gitea: ok\no/n plane: ok\n",
-      "{\"ts\": \"<TS>\", \"level\": \"info\", \"component\": \"sync\", \"source\": \"gitea\", \"action\": \"sync\", \"result\": \"ok\", \"duration_ms\": 0, \"correlation_id\": \"run-1\", \"api_calls\": 4}\n{\"ts\": \"<TS>\", \"level\": \"info\", \"component\": \"sync\", \"source\": \"plane\", \"action\": \"sync\", \"result\": \"ok\", \"duration_ms\": 0, \"correlation_id\": \"run-2\", \"api_calls\": 2}\n{\"ts\": \"<TS>\", \"level\": \"info\", \"component\": \"sync\", \"source\": \"worklog\", \"action\": \"sync\", \"result\": \"ok\", \"duration_ms\": 0, \"correlation_id\": \"run-3\", \"api_calls\": 3}\n"
+      "{\"ts\": \"<TS>\", \"level\": \"info\", \"component\": \"sync\", \"source\": \"gitea\", \"action\": \"sync\", \"result\": \"ok\", \"duration_ms\": 0, \"correlation_id\": \"run-1\", \"api_calls\": <N>}\n{\"ts\": \"<TS>\", \"level\": \"info\", \"component\": \"sync\", \"source\": \"plane\", \"action\": \"sync\", \"result\": \"ok\", \"duration_ms\": 0, \"correlation_id\": \"run-2\", \"api_calls\": <N>}\n{\"ts\": \"<TS>\", \"level\": \"info\", \"component\": \"sync\", \"source\": \"worklog\", \"action\": \"sync\", \"result\": \"ok\", \"duration_ms\": 0, \"correlation_id\": \"run-3\", \"api_calls\": <N>}\n"
     ]
   ],
   [
@@ -30,7 +30,7 @@
   ],
   [
     "health",
-    "{\"generated_at\": \"<TS>\", \"sources\": [{\"repo\": \"o/n\", \"source\": \"gitea\", \"state\": \"ok\", \"label\": \"정상\", \"last_ok_at\": \"<TS>\", \"last_result\": \"ok\", \"api_calls\": 4}, {\"repo\": \"o/n\", \"source\": \"plane\", \"state\": \"ok\", \"label\": \"정상\", \"last_ok_at\": \"<TS>\", \"last_result\": \"ok\", \"api_calls\": 2}]}"
+    "{\"generated_at\": \"<TS>\", \"sources\": [{\"repo\": \"o/n\", \"source\": \"gitea\", \"state\": \"ok\", \"label\": \"정상\", \"last_ok_at\": \"<TS>\", \"last_result\": \"ok\", \"api_calls\": <N>}, {\"repo\": \"o/n\", \"source\": \"plane\", \"state\": \"ok\", \"label\": \"정상\", \"last_ok_at\": \"<TS>\", \"last_result\": \"ok\", \"api_calls\": <N>}]}"
   ],
   [
     "worklog",
@@ -41,7 +41,7 @@
     [
       0,
       "o/n gitea: ok\n",
-      "{\"ts\": \"<TS>\", \"level\": \"info\", \"component\": \"sync\", \"source\": \"gitea\", \"action\": \"sync\", \"result\": \"ok\", \"duration_ms\": 0, \"correlation_id\": \"run-4\", \"api_calls\": 4}\n{\"ts\": \"<TS>\", \"level\": \"warning\", \"component\": \"sync\", \"source\": \"plane\", \"action\": \"sync\", \"result\": \"skipped\", \"duration_ms\": 0, \"correlation_id\": \"\", \"api_calls\": 0, \"repo\": \"o/n\", \"error_kind\": \"no_ledger\"}\n{\"ts\": \"<TS>\", \"level\": \"info\", \"component\": \"sync\", \"source\": \"worklog\", \"action\": \"sync\", \"result\": \"ok\", \"duration_ms\": 0, \"correlation_id\": \"run-5\", \"api_calls\": 3}\n"
+      "{\"ts\": \"<TS>\", \"level\": \"info\", \"component\": \"sync\", \"source\": \"gitea\", \"action\": \"sync\", \"result\": \"ok\", \"duration_ms\": 0, \"correlation_id\": \"run-4\", \"api_calls\": <N>}\n{\"ts\": \"<TS>\", \"level\": \"warning\", \"component\": \"sync\", \"source\": \"plane\", \"action\": \"sync\", \"result\": \"skipped\", \"duration_ms\": 0, \"correlation_id\": \"\", \"api_calls\": <N>, \"repo\": \"o/n\", \"error_kind\": \"no_ledger\"}\n{\"ts\": \"<TS>\", \"level\": \"info\", \"component\": \"sync\", \"source\": \"worklog\", \"action\": \"sync\", \"result\": \"ok\", \"duration_ms\": 0, \"correlation_id\": \"run-5\", \"api_calls\": <N>}\n"
     ]
   ]
 ]

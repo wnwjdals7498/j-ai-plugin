@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -85,6 +86,7 @@ def normalize_hub(text: str, ids: IdMap) -> str:
     text = re.sub(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", "<TS>", text)
     text = normalize(text, ids)
     text = re.sub(r'("duration_ms":\s*)\d+', r"\g<1>0", text)
+    text = re.sub(r'("api_calls":\s*)\d+', r"\g<1><N>", text)
     text = re.sub(r"\d+일", "<N>일", text)
     return re.sub(r'("(?:gate_days|oldest_days)":\s*)-?\d+', r"\g<1><N>", text)
 
@@ -148,11 +150,11 @@ class BaselineTest(unittest.TestCase):
         self.gitea = FakeGiteaServer()
         self.addCleanup(self.gitea.close)
         self.server = self.plane
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith(("FORGE_LEDGER_", "XDG_", "GIT_CONFIG_"))
-        }
+        env = {key: value for key, value in os.environ.items() if key in ("PATH", "LANG") or key.startswith("LC_")}
+        # Baseline update is an explicit test control, not application configuration.
+        if os.environ.get("FORGE_BASELINE_UPDATE") == "1":
+            env["FORGE_BASELINE_UPDATE"] = "1"
+        self.assertFalse(any(key.startswith(("CLAUDE_", "GIT_", "FORGE_LEDGER_", "XDG_")) for key in env))
         env.update(
             {
                 "TZ": "UTC",
@@ -423,6 +425,7 @@ class BaselineTest(unittest.TestCase):
         self.snapshot("next", [["next", result]])
 
     def worklog_scenario(self):
+        self.make_repo()
         self.env["FORGE_LEDGER_PLANE_TOKEN"] = "fixture"
         commands = [
             ("log", "init"),
@@ -573,6 +576,9 @@ class BaselineTest(unittest.TestCase):
             result = self.run_cli(*command)
             self.assertEqual(result[0], 0, result)
             results.append([command, result])
+            if "--json" in command:
+                status = json.loads(result[1])
+                self.assertEqual(status["repos"][0]["projects"][0]["cycle"]["end_date"], "2026-11-29T00:00:00Z")
         store = HubStore(self.state_dir)
         results.append(["health", health(store, datetime.now(timezone.utc))])
         results.append(["worklog", worklog_view(store, date(2026, 11, 1), date(2026, 11, 30), None)])
@@ -580,6 +586,14 @@ class BaselineTest(unittest.TestCase):
         result = self.sync_hub()
         self.assertEqual(result[0], 0, result)
         results.append(["sync without ledger.yml", result])
+        limits = json.loads((BASELINE_DIR / "hub_api_calls.json").read_text(encoding="utf-8"))
+        for label, value in results:
+            if isinstance(label, str) and label in limits:
+                actual = [(entry["source"], entry["api_calls"]) for entry in map(json.loads, value[2].splitlines())]
+                expected = limits[label]
+                self.assertEqual([source for source, _ in actual], [entry["source"] for entry in expected])
+                for (source, count), entry in zip(actual, expected):
+                    self.assertLessEqual(count, entry["api_calls"], source)
         ids = IdMap.from_local_log(self.state_dir)
         normalized = []
         for label, value in results:
@@ -597,20 +611,34 @@ class BaselineTest(unittest.TestCase):
         self.env["CLAUDE_PROJECT_DIR"] = str(self.repo)
         outputs = []
 
-        def run_hook():
+        def run_hook(expected):
             out = io.StringIO()
-            with self.hook_popen(), redirect_stdout(out):
+            with self.hook_popen() as popen, redirect_stdout(out):
                 self.assertEqual(hook_main(), 0)
+            detached = [call for call in popen.call_args_list if call.kwargs.get("start_new_session")]
+            self.assertEqual(len(detached), int(expected is not None))
+            if expected == "log":
+                self.assertEqual(detached[0].args[0][-2:], ["log", "sync"])
+            if expected == "hub":
+                self.assertEqual(detached[0].args[0][-4:], ["sync", "--repo", str(self.repo), "--quiet"])
             return out.getvalue()
 
-        outputs.append(["ledger", run_hook()])
+        outputs.append(["ledger", run_hook(None)])
         synced = self.sync_hub()
         self.assertEqual(synced[0], 0, synced)
-        outputs.append(["hub", run_hook()])
+        offline_env = {key: value for key, value in self.env.items() if not key.startswith("FORGE_LEDGER_PLANE_")}
+        pending = self.run_cli("log", "add", "--at", "2026-11-20T09:06:00+00:00", "전송 대기", env=offline_env)
+        self.assertEqual(pending[0], 0, pending)
+        outputs.append(["hub", run_hook("log")])
+        sent = self.run_cli("log", "sync")
+        self.assertEqual(sent[0], 0, sent)
+        with sqlite3.connect(self.state_dir / "hub.sqlite3") as connection:
+            connection.execute("UPDATE sync_run SET started_at = ?", ("2026-11-20T00:00:00Z",))
+        outputs.append(["hub stale", run_hook("hub")])
         empty = self.tmp / "empty-repo"
         empty.mkdir()
         self.env["CLAUDE_PROJECT_DIR"] = str(empty)
-        outputs.append(["empty", run_hook()])
+        outputs.append(["empty", run_hook(None)])
         ids = IdMap.from_local_log(self.state_dir)
         self.assert_golden(
             "session_start", normalize_hub(json.dumps(outputs, ensure_ascii=False, indent=2) + "\n", ids)
@@ -621,6 +649,9 @@ class BaselineTest(unittest.TestCase):
         (self.repo / ".ledger" / "ledger.yml").write_text("broken: [\n", encoding="utf-8")
         manifest = self.tmp / "manifest.json"
         manifest.write_bytes((BASELINE_DIR / "input" / "manifest.json").read_bytes())
+        source = self.tmp / "home" / "src" / "resources" / "derived" / "a.txt"
+        source.parent.mkdir(parents=True)
+        source.write_bytes("줄 하나\r\n줄 둘 (줄 끝 그대로)\n".encode())
         body = self.tmp / "body.html"
         body.write_text("<p>내용</p>", encoding="utf-8")
         commands = [
@@ -637,7 +668,11 @@ class BaselineTest(unittest.TestCase):
             if condition == "missing":
                 env = {key: value for key, value in env.items() if not key.startswith("FORGE_LEDGER_PLANE_")}
             for command in commands:
+                before = len(self.plane.requests)
                 result = self.run_cli(*command, env=env)
+                if condition == "present" and command[:2] == ("migrate", "preview"):
+                    self.assertEqual(result, (1, "", "line 1: unterminated list\n"))
+                    self.assertEqual(len(self.plane.requests), before)
                 results.append([condition, command, result])
         self.snapshot("error_precedence", results)
 

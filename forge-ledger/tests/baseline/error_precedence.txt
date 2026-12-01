@@ -149,8 +149,8 @@
     ],
     [
       1,
-      "pmt:demo/resources/derived/a.txt: resource 파일이 없음\n문제 1건\n",
-      ""
+      "",
+      "line 1: unterminated list\n"
     ]
   ]
 ]
