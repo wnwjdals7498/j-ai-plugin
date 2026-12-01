@@ -220,7 +220,7 @@ class FlowsTest(unittest.TestCase):
 
     def test_decide_star_goes_to_default_project(self) -> None:
         init_repo(self.repo, self.docs, "forge", TEMPLATES, date(2026, 11, 23))
-        e = decide(self.repo, self.plane, "로그 보관 180일", "*", "<p>근거</p>", date(2026, 12, 8))
+        e = decide(self.repo, self.docs, "로그 보관 180일", "*", "<p>근거</p>", date(2026, 12, 8))
         self.assertRegex(e.ref_id, r"^D-261208-[0-9a-f]{4}$")
         self.assertEqual(e.projects, "*")
         self.assertRegex(e.detail, r"^plane:SAMPM-\d+@")
@@ -229,20 +229,20 @@ class FlowsTest(unittest.TestCase):
     def test_decide_for_specific_project_and_secret_rejection(self) -> None:
         init_repo(self.repo, self.docs, "forge", TEMPLATES, date(2026, 11, 23))
         plan_new(self.repo, self.docs, "앱 첫 출시", "APP", TEMPLATES, date(2026, 11, 23))
-        e = decide(self.repo, self.plane, "모듈 분리", "APP", "<p>선택 이유</p>", date(2026, 12, 9))
+        e = decide(self.repo, self.docs, "모듈 분리", "APP", "<p>선택 이유</p>", date(2026, 12, 9))
         self.assertEqual(e.projects, "APP")
         self.assertRegex(e.detail, r"^plane:APP-\d+@")
         self.assertIn(e.ref_id, split_html_sections(self.plane.item_html("APP", "[계획서] 결정")))
 
         with self.assertRaises(SecretFound):
-            decide(self.repo, self.plane, "토큰", "APP", "<p>10.20.30.40</p>", date(2026, 12, 9))
+            decide(self.repo, self.docs, "토큰", "APP", "<p>10.20.30.40</p>", date(2026, 12, 9))
 
     def test_record_decision_writes_given_entry_and_appends_plane_reference(self) -> None:
         init_repo(self.repo, self.docs, "forge", TEMPLATES, date(2026, 11, 23))
         history = self.repo.root / ".ledger" / "history.md"
         for ref_id, detail in (("D-261101-0001", "원래 메모"), ("D-261102-0002", "")):
             entry = HistoryEntry("2026-11-01", "decision", ref_id, "*", "옮긴 결정", detail)
-            recorded = record_decision(self.repo, self.plane, entry, "<p>본문</p>")
+            recorded = record_decision(self.repo, self.docs, entry, "<p>본문</p>")
             expected = r"^원래 메모 · plane:SAMPM-\d+@\S+$" if detail else r"^plane:SAMPM-\d+@\S+$"
             self.assertRegex(recorded.detail, expected)
             self.assertEqual((recorded.ref_id, recorded.date, recorded.title), (ref_id, "2026-11-01", "옮긴 결정"))
@@ -267,7 +267,7 @@ class FlowsTest(unittest.TestCase):
         for entry, body, error in cases:
             with self.subTest(entry=entry.title, error=error.__name__):
                 with self.assertRaises(error):
-                    record_decision(self.repo, self.plane, entry, body)
+                    record_decision(self.repo, self.docs, entry, body)
         self.assertEqual(len(self.plane.calls), calls_before)
         self.assertEqual(history.read_text(encoding="utf-8"), before)
 

@@ -15,6 +15,7 @@ from unittest.mock import patch
 from ledger.facts import parse_facts
 from ledger.flows import FlowError, Repo, SecretFound, init_repo
 from ledger.plane_documents import PlaneDocuments
+from ledger.plane_migration import PlaneDecisionCodec
 from ledger.history import HistoryEntry, parse_history
 from ledger.migrate import load_manifest
 from ledger.migrate_apply import AppliedEntry, AppliedState, Outcome, apply_git
@@ -96,7 +97,9 @@ class _ApplyCase(unittest.TestCase):
         self.git("init", "-q")
         self.git("checkout", "-q", "-b", "migrate/demo")
         self.plane = FakePlane()
-        init_repo(self.repo, PlaneDocuments(self.plane, TEMPLATES), "forge", TEMPLATES, date(2026, 11, 23))
+        self.docs = PlaneDocuments(self.plane, TEMPLATES)
+        self.codec = PlaneDecisionCodec()
+        init_repo(self.repo, self.docs, "forge", TEMPLATES, date(2026, 11, 23))
         self.plane.calls.clear()
         self.data = _manifest()
         self.state_path = self.tmp / "state" / "demo.applied.json"
@@ -108,7 +111,7 @@ class _ApplyCase(unittest.TestCase):
         path = self.tmp / "manifest.json"
         path.write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
         state = state if state is not None else AppliedState.load(self.state_path)
-        return apply_git(load_manifest(path), self.repo, self.plane, state)
+        return apply_git(load_manifest(path), self.repo, self.docs, self.codec, state)
 
     def actions(self, outcomes: list[Outcome]) -> dict[str, str]:
         return {o.key: o.action for o in outcomes}

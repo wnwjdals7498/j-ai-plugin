@@ -22,7 +22,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ledger.facts import Fact, format_row, normalize_fact, parse_facts, upsert_fact
-from ledger.flows import FlowError, Repo, SecretFound, append_decision, decision_item, default_project_id, plane_ref
+from ledger.documents import DocumentStore
+from ledger.flows import FlowError, Repo, SecretFound, append_decision, decision_item, default_project_id
+from ledger.migration_target import DecisionCodec, DecisionSection
 from ledger.history import HistoryEntry, append_entry, format_entry, new_decision_id, parse_history
 from ledger.migrate import (
     ApplyPlan,
@@ -37,7 +39,6 @@ from ledger.migrate import (
 )
 from ledger.plane import PlaneLike, match_external
 from ledger.secrets import find_secrets
-from ledger.sections import split_html_headings, split_html_sections
 from ledger.plane_tracker import LABEL_COLOR, pick_state
 from ledger.statusmap import STATUS_MAP
 
@@ -250,6 +251,7 @@ class _Decision:
     wanted: HistoryEntry  # 상세 칸에는 아직 Plane 참조가 없다.
     body_html: str
     replaced_by: str  # 대체한 결정의 원천 키. 없으면 빈 문자열
+    body_text: str
 
     def digest(self, line: HistoryEntry, section: str) -> str:
         """이력 한 줄, 매니페스트 내용, Plane 절의 글을 함께 담는다. 어느 것이 바뀌어도 값이 달라진다."""
@@ -257,8 +259,8 @@ class _Decision:
         return _sha(f"{format_entry(line)}\n{json.dumps([*source, section], ensure_ascii=False)}".encode())
 
     def expected_section(self) -> str:
-        """보낸 그대로 저장됐을 때의 절 글(`_section_texts`의 모양)."""
-        return _normalized(f"{self.wanted.ref_id} {self.wanted.title} {_plain_text(self.body_html)}")
+        """보낸 그대로 저장됐을 때의 절 글."""
+        return _normalized(f"{self.wanted.ref_id} {self.wanted.title} {self.body_text}")
 
     def matches(self, line: HistoryEntry, section: str) -> bool:
         """이력 줄과 Plane 절이 지금 매니페스트로 쓰려는 것과 같은가."""
@@ -279,18 +281,6 @@ def _plain_text(fragment: str) -> str:
     return " ".join(html.unescape(_TAG_RE.sub(" ", fragment)).split())
 
 
-def _section_texts(item_html: str) -> dict[str, str]:
-    """결정 ID마다 절의 제목과 본문 글(태그 제거, 공백 정리)."""
-    headings = split_html_headings(item_html)
-    bodies = split_html_sections(item_html)
-    return {ref_id: _normalized(f"{headings[ref_id]} {_plain_text(body)}") for ref_id, body in bodies.items()}
-
-
-def _decision_body(meta: str, detail: str) -> str:
-    paragraphs = [meta, *(block for block in detail.replace("\r\n", "\n").split("\n\n") if block.strip())]
-    return "".join(f"<p>{html.escape(p, quote=False).replace(chr(10), '<br>')}</p>" for p in paragraphs)
-
-
 def _normalized(text: str) -> str:
     return " ".join(text.split())
 
@@ -304,7 +294,7 @@ def _assign_ids(
     markers: Mapping[str, str],
     state: AppliedState,
     lines: Mapping[str, HistoryEntry],
-    sections: Mapping[str, str],
+    sections: Mapping[str, DecisionSection],
 ) -> dict[str, str]:
     """결정마다 새 ID를 정한다. 적용 기록, 이력·Plane 절의 표지, 예약 순으로 이미 정한 ID를 다시 쓴다."""
     ids: dict[str, str] = {}
@@ -314,7 +304,7 @@ def _assign_ids(
         marker = markers[key]
         entry = state.get(key)
         line = next((line for line in lines.values() if line.detail.startswith(marker)), None)
-        section = next((i for i, body in sections.items() if _plain_text(body).startswith(_normalized(marker))), None)
+        section = next((i for i, body in sections.items() if body.body_text.startswith(_normalized(marker))), None)
         if entry is not None and entry.digest:
             ids[key] = entry.target
         elif line is not None:
@@ -328,7 +318,7 @@ def _assign_ids(
         if ids[key] in lines:
             leads[key] = _normalized(lines[ids[key]].detail)
         elif ids[key] in sections:
-            leads[key] = _plain_text(sections[ids[key]].split("</p>")[0])
+            leads[key] = sections[ids[key]].lead_text
 
     # 적용 기록까지 잃었으면, 아직 못 쓴 대상의 ID는 대체당한 결정의 첫머리에만 남아 있다.
     by_key = {record["key"]: record for record in records}
@@ -356,13 +346,9 @@ def _read_history(repo: Repo) -> dict[str, HistoryEntry]:
     return {entry.ref_id: entry for entry in parse_history(path.read_text(encoding="utf-8"))}
 
 
-def _decision_html(repo: Repo, client: PlaneLike) -> str:
-    item = decision_item(repo, client, _DECISION_PROJECTS)[3]
-    return str(item.get("description_html", ""))
-
-
 def _plan_decisions(
-    m: Manifest, records: list[dict[str, Any]], repo: Repo, client: PlaneLike, state: AppliedState
+    m: Manifest, records: list[dict[str, Any]], repo: Repo, docs: DocumentStore, codec: DecisionCodec,
+    state: AppliedState,
 ) -> tuple[list[_Decision], dict[str, str]]:
     """두 단계의 첫째: 모든 결정의 새 ID를 정한 뒤 대체 관계를 새 ID로 잇는다. 아무것도 쓰지 않는다.
 
@@ -373,8 +359,8 @@ def _plan_decisions(
     prefix = f"pmt:{m.slug}/"
     originals = {r["key"]: _one_line(r["key"][len(prefix) :]) for r in records}
     markers = {key: f"원래 ID: {m.slug} {original} · " for key, original in originals.items()}
-    item_html = _decision_html(repo, client)
-    sections = split_html_sections(item_html)
+    _, doc = decision_item(repo, docs, _DECISION_PROJECTS)
+    sections = codec.decision_sections(doc)
     ids = _assign_ids(records, markers, state, _read_history(repo), sections)
 
     decisions = []
@@ -384,13 +370,15 @@ def _plan_decisions(
         if record.get("replaced_by"):
             meta += f" · 대체: {ids[record['replaced_by']]}"
         title = _one_line(record["title"])
-        body = _decision_body(meta, record["detail"])
+        body = codec.decision_body(meta, record["detail"])
         found = find_secrets(f"{title}\n{meta}\n{body}")
         if found:
             raise SecretFound(f"비밀값 감지: {', '.join(found)}")
         wanted = HistoryEntry(record["date"], "decision", ids[key], _DECISION_PROJECTS, title, meta)
-        decisions.append(_Decision(key, markers[key], wanted, body, record.get("replaced_by") or ""))
-    return decisions, _section_texts(item_html)
+        decisions.append(
+            _Decision(key, markers[key], wanted, body, record.get("replaced_by") or "", codec.plain_text(body))
+        )
+    return decisions, {key: section.full_text for key, section in sections.items()}
 
 
 def _reserve_ids(decisions: list[_Decision], state: AppliedState) -> None:
@@ -412,7 +400,8 @@ def _apply_decision(
     decision: _Decision,
     texts: Mapping[str, str],
     repo: Repo,
-    client: PlaneLike,
+    docs: DocumentStore,
+    codec: DecisionCodec,
     state: AppliedState,
     dry_run: bool,
 ) -> Outcome:
@@ -440,20 +429,21 @@ def _apply_decision(
         return Outcome(key, "created", ref_id)
 
     if section is not None:  # Plane에는 썼고 이력을 남기기 전에 멈췄다.
-        target_key, _, _, item = decision_item(repo, client, wanted.projects)
+        target_key, doc = decision_item(repo, docs, wanted.projects)
         written = HistoryEntry(
             wanted.date,
             wanted.kind,
             ref_id,
             wanted.projects,
             wanted.title,
-            f"{wanted.detail} · {plane_ref(target_key, item)}",
+            f"{wanted.detail} · {docs.history_ref(target_key, doc)}",
         )
         append_entry(repo.root / _HISTORY_FILE, written)
     else:
-        written, stored_html = append_decision(repo, client, wanted, decision.body_html)
+        written, updated_doc = append_decision(repo, docs, wanted, decision.body_html)
         # 저장 응답의 글을 기준으로 남긴다. 서버가 글을 다듬어도 다음 실행이 충돌로 보지 않는다.
-        section = _section_texts(stored_html).get(ref_id, decision.expected_section())
+        stored = codec.decision_sections(updated_doc).get(ref_id)
+        section = stored.full_text if stored is not None else decision.expected_section()
     _remember(state, key, ref_id, decision.digest(written, section))
     return Outcome(key, "created", ref_id)
 
@@ -464,19 +454,21 @@ def _apply_decision(
 def apply_git(
     m: Manifest,
     repo: Repo,
-    client: PlaneLike,
+    docs: DocumentStore,
+    codec: DecisionCodec,
     state: AppliedState,
     *,
     env: Optional[Mapping[str, str]] = None,
 ) -> list[Outcome]:
     """project → 결정 → 사실 → resources 순서로 쓴다. Plane 쪽 kind는 건드리지 않는다."""
-    return _run_git(m, repo, client, state, env, dry_run=False)
+    return _run_git(m, repo, docs, codec, state, env, dry_run=False)
 
 
 def _run_git(
     m: Manifest,
     repo: Repo,
-    client: PlaneLike,
+    docs: DocumentStore,
+    codec: DecisionCodec,
     state: AppliedState,
     env: Optional[Mapping[str, str]],
     *,
@@ -508,7 +500,7 @@ def _run_git(
     ]
     if facts:
         _read_facts(repo)
-    decisions, section_texts = _plan_decisions(m, by_kind["decision"], repo, client, state)
+    decisions, section_texts = _plan_decisions(m, by_kind["decision"], repo, docs, codec, state)
 
     # 여기까지는 읽기만 했다. 아래부터 쓴다.
     _reserve_ids(decisions, state)
@@ -516,7 +508,7 @@ def _run_git(
         _apply_file(repo, state, r["key"], _PROJECT_FILE, r["body_md"].encode("utf-8"), dry_run)
         for r in by_kind["project"]
     ]
-    outcomes += [_apply_decision(d, section_texts, repo, client, state, dry_run) for d in decisions]
+    outcomes += [_apply_decision(d, section_texts, repo, docs, codec, state, dry_run) for d in decisions]
     outcomes += [_apply_fact(repo, state, key, fact, dry_run) for key, fact in facts]
     outcomes += [_apply_file(repo, state, key, relative, data, dry_run) for key, relative, data in files]
     return outcomes
@@ -956,6 +948,8 @@ def _run_plane(
 def plan_apply(
     m: Manifest,
     repo: Repo,
+    docs: DocumentStore,
+    codec: DecisionCodec,
     tracker: PlaneLike,
     project_id: str,
     state: AppliedState,
@@ -964,7 +958,7 @@ def plan_apply(
 ) -> ApplyPlan:
     """`apply`가 할 일을 같은 판정으로 계산한다. Plane·git·적용 기록을 읽기만 한다."""
     preview = state.detached()
-    outcomes = _run_git(m, repo, tracker, preview, env, dry_run=True)
+    outcomes = _run_git(m, repo, docs, codec, preview, env, dry_run=True)
     outcomes += _run_plane(m, tracker, project_id, preview, dry_run=True)
     plan = ApplyPlan()
     lists = {
@@ -1014,24 +1008,28 @@ def _render_result(m: Manifest, outcomes: list[Outcome]) -> str:
     return "\n".join(lines)
 
 
-def run_preview(path: Path, repo: Repo, tracker: PlaneLike, env: Mapping[str, str]) -> int:
+def run_preview(
+    path: Path, repo: Repo, docs: DocumentStore, codec: DecisionCodec, tracker: PlaneLike, env: Mapping[str, str]
+) -> int:
     """`ledger migrate preview`. 아무것도 쓰지 않는다. 검사에 걸리면 1이다."""
     m = load_checked(path, env)
     if m is None:
         return 1
-    plan = plan_apply(m, repo, tracker, default_project_id(repo, tracker), _load_applied(m, env), env=env)
+    plan = plan_apply(m, repo, docs, codec, tracker, default_project_id(repo, tracker), _load_applied(m, env), env=env)
     print(render_preview(m, plan), end="")
     return 0
 
 
-def run_apply(path: Path, repo: Repo, tracker: PlaneLike, env: Mapping[str, str]) -> int:
+def run_apply(
+    path: Path, repo: Repo, docs: DocumentStore, codec: DecisionCodec, tracker: PlaneLike, env: Mapping[str, str]
+) -> int:
     """`ledger migrate apply`. 검사를 통과해야 쓴다. 검사 실패는 1, 충돌이 있으면 3이다."""
     m = load_checked(path, env)
     if m is None:
         return 1
     state = _load_applied(m, env)
     project_id = default_project_id(repo, tracker)
-    outcomes = apply_git(m, repo, tracker, state, env=env)
+    outcomes = apply_git(m, repo, docs, codec, state, env=env)
     outcomes += apply_plane(m, tracker, project_id, state)
     print(_render_result(m, outcomes))
     return 3 if any(o.action == "conflict" for o in outcomes) else 0

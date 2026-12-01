@@ -19,6 +19,7 @@ from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
 from ledger.plane import PlaneClient, PlaneSettings
 from ledger.plane_documents import PlaneDocuments
+from ledger.plane_migration import PlaneDecisionCodec
 from ledger.plane_tracker import PlaneTracker
 from ledger.ratelimit import make_shared_limiter
 from ledger.secrets import find_secrets
@@ -312,7 +313,7 @@ def main(
 
         if args.command == "migrate":
             run_migrate = run_preview if args.migrate_command == "preview" else run_apply
-            return run_migrate(Path(args.file), repo, client, effective_env)
+            return run_migrate(Path(args.file), repo, PlaneDocuments(client), PlaneDecisionCodec(), client, effective_env)
 
         if args.command == "plan":
             if args.plan_command == "new":
@@ -335,7 +336,7 @@ def main(
 
         if args.command == "decide":
             body_html = Path(args.body_file).read_text(encoding="utf-8")
-            entry = flows.decide(repo, client, args.title, args.project, body_html, today)
+            entry = flows.decide(repo, PlaneDocuments(client), args.title, args.project, body_html, today)
             print(f"결정 기록 완료: {entry.ref_id} ({entry.projects})")
             return 0
 

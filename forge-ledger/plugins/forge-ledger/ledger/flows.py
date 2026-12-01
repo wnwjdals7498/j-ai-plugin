@@ -6,16 +6,16 @@ import subprocess  # nosec B404 # git 저장소 루트 조회용(shell=False)
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from ledger.adapters import ProjectInfo, WorkTracker
-from ledger.documents import DocumentStore, PlanStore
+from ledger.documents import DocumentStore, PlanDoc, PlanStore
 from ledger.config import LedgerConfig, PlaneProject, load_config, save_config
 from ledger.history import HistoryEntry, append_entry, empty_history, format_entry, new_decision_id, parse_history
 from ledger.plane import PlaneLike
 from ledger.secrets import find_secrets
-from ledger.sections import append_html_section, split_md_sections
-from ledger.spec import DOC_BY_CODE, METHOD_VERSION, TEMPLATE_FOR, UNIT_ITEMS
+from ledger.sections import split_md_sections
+from ledger.spec import DOC_BY_CODE, METHOD_VERSION, TEMPLATE_FOR
 
 _MAX_KEY_LEN = 12
 
@@ -128,13 +128,6 @@ def _existing_history_ids(history_path: Path) -> set[str]:
     return {entry.ref_id for entry in parse_history(history_path.read_text(encoding="utf-8"))}
 
 
-def _find_project_id(client: PlaneLike, key: str) -> str:
-    for proj in client.list_projects():
-        if proj.get("identifier") == key:
-            return str(proj["id"])
-    raise FlowError(f"Plane 프로젝트 없음: {key}")
-
-
 def default_project(repo: Repo, tracker: WorkTracker) -> ProjectInfo:
     """설정된 기본 프로젝트를 작업 관리 도구에서 찾는다."""
     cfg = _load_repo_config(repo)
@@ -155,15 +148,10 @@ def default_project_id(repo: Repo, client: PlaneLike) -> str:
         key = cfg.default_project().key
     except LookupError as exc:
         raise FlowError("기본 프로젝트가 설정되지 않음") from exc
-    return _find_project_id(client, key)
-
-
-def _find_container_item(client: PlaneLike, project_id: str, container: str) -> dict[str, Any]:
-    expected_name = UNIT_ITEMS[container]
-    for item in client.list_items(project_id):
-        if item.get("name") == expected_name:
-            return item
-    raise FlowError(f"계획서 항목 없음: {expected_name}")
+    for project in client.list_projects():
+        if project.get("identifier") == key:
+            return str(project["id"])
+    raise FlowError(f"Plane 프로젝트 없음: {key}")
 
 
 def _copy_ledger_templates(templates: Path, ledger_dir: Path) -> None:
@@ -367,11 +355,8 @@ def plan_put(repo: Repo, docs: DocumentStore, key: str, code: str, body_html: st
     return updated.revision
 
 
-def decision_item(repo: Repo, client: PlaneLike, projects: str) -> tuple[str, str, str, dict[str, Any]]:
-    """결정이 들어갈 '[계획서] 결정' 항목을 읽는다. `*`는 기본 프로젝트다.
-
-    (프로젝트 키, 프로젝트 id, 항목 id, 방금 읽은 항목)을 돌려준다.
-    """
+def decision_item(repo: Repo, docs: DocumentStore, projects: str) -> tuple[str, PlanDoc]:
+    """결정이 들어갈 문서와 프로젝트 키를 읽는다."""
     cfg = _load_repo_config(repo)
     if projects == "*":
         try:
@@ -381,49 +366,27 @@ def decision_item(repo: Repo, client: PlaneLike, projects: str) -> tuple[str, st
     else:
         _require_registered_key(cfg, projects)
         target_key = projects
-
-    project_id = _find_project_id(client, target_key)
-    listed = _find_container_item(client, project_id, "DECISION")
-    item_id = str(listed["id"])
-    return target_key, project_id, item_id, client.get_item(project_id, item_id)
+    return target_key, docs.require_container(target_key, "DECISION")
 
 
-def plane_ref(project_key: str, item: dict[str, Any]) -> str:
-    """이력의 상세 칸에 남기는 Plane 참조."""
-    return f"plane:{project_key}-{item['sequence_id']}@{item['updated_at']}"
+def record_decision(repo: Repo, docs: DocumentStore, entry: HistoryEntry, body: str) -> HistoryEntry:
+    return append_decision(repo, docs, entry, body)[0]
 
 
-def record_decision(repo: Repo, client: PlaneLike, entry: HistoryEntry, body_html: str) -> HistoryEntry:
-    """`entry`의 결정 절을 Plane에 덧붙이고 history.md에 한 줄을 남긴다.
-
-    남긴 줄(상세 칸 뒤에 Plane 참조를 붙인 것)을 돌려준다.
-    """
-    return append_decision(repo, client, entry, body_html)[0]
-
-
-def append_decision(repo: Repo, client: PlaneLike, entry: HistoryEntry, body_html: str) -> tuple[HistoryEntry, str]:
-    """`record_decision`과 같이 쓰고, Plane이 저장 응답으로 돌려준 항목 HTML도 함께 낸다."""
-    _check_secrets(entry.title, entry.detail, body_html)
-    format_entry(entry)  # 이력 한 줄로 쓸 수 없는 값은 Plane에 쓰기 전에 거른다.
-
-    target_key, project_id, item_id, item = decision_item(repo, client, entry.projects)
-    new_html = append_html_section(str(item.get("description_html", "")), f"{entry.ref_id} {entry.title}", body_html)
-    updated = client.update_item_description(
-        project_id,
-        item_id,
-        new_html,
-        expected_updated_at=str(item["updated_at"]),
-    )
-
-    detail = " · ".join(part for part in (entry.detail, plane_ref(target_key, updated)) if part)
+def append_decision(repo: Repo, docs: DocumentStore, entry: HistoryEntry, body: str) -> tuple[HistoryEntry, PlanDoc]:
+    _check_secrets(entry.title, entry.detail, body)
+    format_entry(entry)
+    target_key, doc = decision_item(repo, docs, entry.projects)
+    updated = docs.append_section(doc, f"{entry.ref_id} {entry.title}", body)
+    detail = " · ".join(part for part in (entry.detail, docs.history_ref(target_key, updated)) if part)
     recorded = replace(entry, detail=detail)
     append_entry(_ledger_dir(repo) / "history.md", recorded)
-    return recorded, str(updated.get("description_html") or new_html)
+    return recorded, updated
 
 
 def decide(
     repo: Repo,
-    client: PlaneLike,
+    docs: DocumentStore,
     title: str,
     project: str,
     body_html: str,
@@ -445,4 +408,4 @@ def decide(
         title=title,
         detail="",
     )
-    return record_decision(repo, client, entry, body_html)
+    return record_decision(repo, docs, entry, body_html)

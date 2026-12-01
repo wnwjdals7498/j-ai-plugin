@@ -608,7 +608,9 @@ class ConflictTest(_PlaneCase):
         # 수정 시각이 같다고 내용까지 같은 것은 아니다. 관리 필드를 먼저 비교한다.
         self.by_key(_I1)["description_html"] = "<p>시각은 그대로인데 달라진 설명</p>"
         manifest = load_manifest(self.manifest_file())
-        planned = plan_apply(manifest, self.repo, self.plane, self.pid, AppliedState.load(self.state_path))
+        planned = plan_apply(
+            manifest, self.repo, self.docs, self.codec, self.plane, self.pid, AppliedState.load(self.state_path)
+        )
         self.assertIn(_I1, planned.update)
         self.plane.calls.clear()
         self.assert_all_same(**{_I1: "updated"})
@@ -880,7 +882,9 @@ class LinkToTest(_PlaneCase):
 
     def plan(self) -> ApplyPlan:
         manifest = load_manifest(self.manifest_file())
-        return plan_apply(manifest, self.repo, self.plane, self.pid, AppliedState.load(self.state_path))
+        return plan_apply(
+            manifest, self.repo, self.docs, self.codec, self.plane, self.pid, AppliedState.load(self.state_path)
+        )
 
 
 class CommentMarkerTest(_PlaneCase):
@@ -971,7 +975,9 @@ class CommentTimeOrderTest(_PlaneCase):
 class PlanApplyTest(_PlaneCase):
     def plan(self) -> ApplyPlan:
         manifest = load_manifest(self.manifest_file())
-        return plan_apply(manifest, self.repo, self.plane, self.pid, AppliedState.load(self.state_path))
+        return plan_apply(
+            manifest, self.repo, self.docs, self.codec, self.plane, self.pid, AppliedState.load(self.state_path)
+        )
 
     def everything(self) -> tuple[str, dict[str, bytes], bytes]:
         state = self.state_path.read_bytes() if self.state_path.exists() else b""
@@ -980,7 +986,9 @@ class PlanApplyTest(_PlaneCase):
     def apply_all(self) -> list[Outcome]:
         manifest = load_manifest(self.manifest_file())
         state = AppliedState.load(self.state_path)
-        return apply_git(manifest, self.repo, self.plane, state) + apply_plane(manifest, self.plane, self.pid, state)
+        return apply_git(manifest, self.repo, self.docs, self.codec, state) + apply_plane(
+            manifest, self.plane, self.pid, state
+        )
 
     def test_fresh_plan_lists_every_record_as_create_and_writes_nothing(self) -> None:
         self.git("checkout", "-q", "-B", "elsewhere")  # 미리 보기는 어느 브랜치에서도 된다
@@ -1135,7 +1143,7 @@ class CliTest(_PlaneCase):
         source.write_text("다른 홈의 파일\n", encoding="utf-8")
         self.assertNotEqual(os.environ["HOME"], env["HOME"])
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(run_apply(self.manifest_file(), self.repo, self.plane, env), 0)
+            self.assertEqual(run_apply(self.manifest_file(), self.repo, self.docs, self.codec, self.plane, env), 0)
         self.assertEqual(self.ledger("resources/pmt/derived/a.txt").read_text(encoding="utf-8"), "다른 홈의 파일\n")
         self.assertRaises(Exception, self.git, "rev-parse", "--verify", "HEAD")
 
