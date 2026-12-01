@@ -54,6 +54,7 @@ class RunInfo:
     pull_numbers는 속한 열린 PR·MR 번호이며 PullInfo.number와 같은 체계다.
     run_number가 클수록 새 실행이다.
     """
+
     run_id: int
     run_number: int
     event: str

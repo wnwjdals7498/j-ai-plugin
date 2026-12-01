@@ -924,8 +924,15 @@ class WorkTrackerTest(unittest.TestCase):
         self.assertEqual(
             _members(WorkTracker),
             {
-                "current_user_id", "find_item", "reload", "find_project", "list_active_items",
-                "list_comments", "add_comment", "resolve_state", "apply_change",
+                "current_user_id",
+                "find_item",
+                "reload",
+                "find_project",
+                "list_active_items",
+                "list_comments",
+                "add_comment",
+                "resolve_state",
+                "apply_change",
             },
         )
         self.assertEqual(
