@@ -94,7 +94,8 @@ class RecordedRequest:
 class FakePlaneServer:
     """127.0.0.1 임의 포트에서 도는 테스트용 Plane HTTP 서버."""
 
-    def __init__(self) -> None:
+    def __init__(self, stable_ids: bool = False) -> None:
+        self.stable_ids = stable_ids
         self.requests: list[RecordedRequest] = []
         self.pages: list[dict[str, Any]] = []
         self.item: Optional[dict[str, Any]] = None
@@ -250,7 +251,11 @@ class FakePlaneServer:
                     return
 
                 if method == "POST":
-                    seq = len(owner.requests)
+                    seq = (
+                        sum(request.method != "GET" for request in owner.requests)
+                        if owner.stable_ids
+                        else len(owner.requests)
+                    )
                     if clean_path.endswith("/projects/"):
                         if isinstance(parsed_json, dict) and (
                             _FORBIDDEN_NAME_RE.search(str(parsed_json.get("name", "")))
