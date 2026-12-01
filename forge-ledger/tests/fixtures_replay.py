@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from typing import Optional
 
-FIXTURES = Path(__file__).parent / "fixtures" / "stage1"
+FIXTURES = Path(__file__).parent / "fixtures" / "plane_real"
 
 
 def load_snapshot(directory: Path) -> Optional[tuple[dict, dict]]:

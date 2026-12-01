@@ -1,6 +1,4 @@
-from pathlib import Path
 import unittest
-from unittest.mock import patch
 
 from ledger.plane_tracker import PlaneTracker, pick_state
 from ledger.adapters import Blocker, ItemChange, ItemRef, MIGRATION_SOURCE, ProjectInfo
@@ -112,10 +110,14 @@ class PlaneTrackerTest(unittest.TestCase):
         self.tracker.apply_change(again, ItemChange(cancelled, (), (), ("user-1",)))
         self.assertEqual(list(self.updates()[-1]), ["state", "assignees"])
 
+    def test_apply_change_state_only(self):
+        ref = self.tracker.find_item(self.code(self.make("대상")))
+        completed = self.tracker.resolve_state(self.pid, "completed")
+        self.tracker.apply_change(ref, ItemChange(completed))
+        self.assertEqual(self.updates(), [{"state": completed.id}])
+
     def test_real_fixture_work_comments(self):
-        path = Path(__file__).parent / "fixtures" / "plane_real"
-        with patch("tests.fixtures_replay.FIXTURES", path):
-            snapshot, expected = require_fixture(self, "work_comments")
+        snapshot, expected = require_fixture(self, "work_comments")
         tracker, records = PlaneTracker(ReplayPlane(snapshot)), 0
         for item_id in snapshot["comments"]:
             for comment in tracker.list_comments(ref_for(item_id)):
@@ -126,8 +128,7 @@ class PlaneTrackerTest(unittest.TestCase):
         self.assertGreaterEqual(records, 1)
 
     def test_real_fixture_blocked_items(self):
-        with patch("tests.fixtures_replay.FIXTURES", Path(__file__).parent / "fixtures" / "plane_real"):
-            snapshot, expected = require_fixture(self, "blocked_items")
+        snapshot, expected = require_fixture(self, "blocked_items")
         tracker = PlaneTracker(ReplayPlane(snapshot))
         count = sum(
             1
