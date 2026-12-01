@@ -29,6 +29,14 @@ def require_fixture(case: unittest.TestCase, kind: str) -> tuple[dict, dict]:
     return data
 
 
+def require_synthetic_fixture(kind: str) -> tuple[dict, dict]:
+    data = load_snapshot(Path(__file__).parent / "fixtures" / "plane_synthetic")
+    assert data is not None, "합성 자료 없음"
+    assert data[0]["source"] == "synthetic"
+    assert data[1]["counts"][kind] > 0
+    return data
+
+
 class ReplayPlane:
     def __init__(self, snapshot: dict) -> None:
         self.snapshot = snapshot

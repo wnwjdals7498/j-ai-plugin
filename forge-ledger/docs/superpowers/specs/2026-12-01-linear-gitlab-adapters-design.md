@@ -238,7 +238,7 @@ class WorkTracker(Protocol):
     def current_user_id(self) -> str
     def find_item(self, code: str) -> ItemRef              # 없으면 ServiceError("항목 없음: <코드>")
     def reload(self, item: ItemRef) -> ItemRef
-    def find_project(self, key: str) -> ProjectInfo
+    def find_project(self, key: str) -> Optional[ProjectInfo]
     def list_active_items(self, project: ProjectInfo) -> list[ActiveItem]   # 도구가 준 순서 유지. `next`에 보일 범위는 어댑터가 정한다(8.1절)
     def list_comments(self, item: ItemRef) -> list[Comment]
     def add_comment(self, item: ItemRef, lines: Sequence[str]) -> str       # 새 댓글 id. 실패해도 다시 보내지 않는다

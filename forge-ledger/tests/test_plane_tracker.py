@@ -4,7 +4,7 @@ from ledger.plane_tracker import PlaneTracker, pick_state
 from ledger.adapters import Blocker, ItemChange, ItemRef, MIGRATION_SOURCE, ProjectInfo
 from ledger.errors import ServiceError
 from tests.fakes import FakePlane
-from tests.fixtures_replay import ReplayPlane, require_fixture
+from tests.fixtures_replay import ReplayPlane, require_fixture, require_synthetic_fixture
 
 
 def ref_for(item_id):
@@ -117,6 +117,15 @@ class PlaneTrackerTest(unittest.TestCase):
             (Blocker("", None), Blocker("dup", None), Blocker("unknown", None), Blocker("123", "completed")),
         )
 
+    def test_zero_numeric_key_is_not_string_zero(self):
+        numeric = self.make("숫자", state="completed")
+        self.store(numeric).update(external_source=MIGRATION_SOURCE, external_id=0)
+        active = self.make("대상", description="<p>차단: 0</p>")
+        self.assertEqual(self.active(active).blockers, (Blocker("0", None),))
+        textual = self.make("문자열", state="completed")
+        self.store(textual).update(external_source=MIGRATION_SOURCE, external_id="0")
+        self.assertEqual(self.active(active).blockers, (Blocker("0", "completed"),))
+
     def test_null_and_unknown_fields(self):
         item = self.make("빈 값")
         self.store(item).update(labels=None, assignees=None)
@@ -164,8 +173,8 @@ class PlaneTrackerTest(unittest.TestCase):
         self.assertEqual(records, expected["counts"]["work_comments"])
         self.assertGreaterEqual(records, 1)
 
-    def test_real_fixture_blocked_items(self):
-        snapshot, expected = require_fixture(self, "blocked_items")
+    def test_synthetic_fixture_blocked_items(self):
+        snapshot, expected = require_synthetic_fixture("blocked_items")
         tracker = PlaneTracker(ReplayPlane(snapshot))
         count = sum(
             1

@@ -20,7 +20,7 @@ from ledger.flows import SecretFound
 from ledger.plane import PlaneUnavailable
 from ledger.plane_tracker import PlaneTracker
 from tests.fakes import FakePlane, FakePlaneServer
-from tests.fixtures_replay import ReplayPlane, require_fixture
+from tests.fixtures_replay import ReplayPlane, require_fixture, require_synthetic_fixture
 
 NOW = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
 HEAD = "a" * 40
@@ -703,7 +703,9 @@ class WorkCliTest(unittest.TestCase):
     def test_nested_invalid_config_is_not_skipped_for_parent(self) -> None:
         parent = self.repo / ".ledger" / "ledger.yml"
         parent.parent.mkdir()
-        parent.write_text("invalid parent", encoding="utf-8")
+        from ledger.config import LedgerConfig, PlaneProject, save_config
+
+        save_config(LedgerConfig(1, "forge", [PlaneProject("FL", "프로젝트", True)]), parent)
         child = self.repo / "child"
         (child / ".ledger").mkdir(parents=True)
         (child / ".ledger" / "ledger.yml").symlink_to(child / "missing")
@@ -712,7 +714,35 @@ class WorkCliTest(unittest.TestCase):
             code = main(["work", "note", "FL-1", "--did", "a", "--next", "b", "--repo", str(child)], env=self.env)
         self.assertEqual(code, 1)
         self.assertEqual(self.server.requests, [])
-        self.assertNotIn("invalid parent", err.getvalue())
+        self.assertFalse((child / ".ledger" / "facts.md").exists())
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            fact_code = main(["fact", "add", "내용", "--repo", str(child)], env=self.env)
+        self.assertEqual(fact_code, 0, err.getvalue())
+        self.assertTrue((self.repo / ".ledger" / "facts.md").is_file())
+        self.assertFalse((child / ".ledger" / "facts.md").exists())
+
+    def test_work_rejects_fifo_before_open(self) -> None:
+        path = self.repo / ".ledger" / "ledger.yml"
+        path.parent.mkdir()
+        os.mkfifo(path)
+        with patch("ledger.cli.load_config", side_effect=AssertionError("FIFO opened")) as load:
+            code, _, err = self._run("note", "FL-1", "--did", "a", "--next", "b")
+        self.assertEqual(code, 1, err)
+        load.assert_not_called()
+        self.assertEqual(self.server.requests, [])
+
+    def test_work_accepts_symlink_to_regular_config(self) -> None:
+        from ledger.config import LedgerConfig, PlaneProject, save_config
+
+        path = self.repo / ".ledger" / "ledger.yml"
+        path.parent.mkdir()
+        target = path.parent / "actual.yml"
+        save_config(LedgerConfig(1, "forge", [PlaneProject("FL", "프로젝트", True)]), target)
+        path.symlink_to(target.name)
+        code, _, err = self._run("note", "FL-1", "--did", "a", "--next", "b")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.server.requests)
 
     def test_work_without_config_sends_requests(self) -> None:
         code, _, err = self._run("note", "FL-1", "--did", "a", "--next", "b")
@@ -817,10 +847,10 @@ class NextTest(unittest.TestCase):
                 work.render_next(tracker, project, Repo.at(Path(tmp)), NOW, limit=100000), expected["next_text"]
             )
 
-    def test_real_fixture_blocked_next(self) -> None:
+    def test_synthetic_fixture_blocked_next(self) -> None:
         from ledger.flows import Repo
 
-        snapshot, expected = require_fixture(self, "blocked_items")
+        snapshot, expected = require_synthetic_fixture("blocked_items")
         tracker = PlaneTracker(ReplayPlane(snapshot))
         project = tracker.find_project(snapshot["projects"][0]["identifier"])
         blocked = [a for a in tracker.list_active_items(project) if a.kind == "unstarted" and a.blockers is not None]

@@ -6,7 +6,7 @@ from ledger.plane_documents import plane_doc
 from ledger.adapters import Marker, StateRef
 from ledger.plane_migration import PlaneDecisionCodec, PlaneMigration, plane_target_item
 from tests.fakes import FakePlane
-from tests.fixtures_replay import ReplayPlane, require_fixture
+from tests.fixtures_replay import ReplayPlane, require_fixture, require_synthetic_fixture
 
 
 class PlaneDecisionCodecTest(unittest.TestCase):
@@ -28,8 +28,8 @@ class PlaneMigrationTest(unittest.TestCase):
         target.snapshot(snapshot["projects"][0]["id"])
         return [c for item_id in snapshot["comments"] for c in target.list_comments(item_id)]
 
-    def check_markers(self, kind):
-        snapshot, expected = require_fixture(self, kind)
+    def check_markers(self, kind, synthetic=False):
+        snapshot, expected = require_synthetic_fixture(kind) if synthetic else require_fixture(self, kind)
         comments = self.fixture_comments(snapshot)
         for comment in comments:
             self.assertEqual(sorted(comment.markers), expected["marker_keys"][comment.id])
@@ -41,8 +41,8 @@ class PlaneMigrationTest(unittest.TestCase):
     def test_real_fixture_attribute_markers(self):
         self.check_markers("attribute_markers")
 
-    def test_real_fixture_visible_markers(self):
-        self.check_markers("visible_markers")
+    def test_synthetic_fixture_visible_markers(self):
+        self.check_markers("visible_markers", synthetic=True)
 
     def test_fingerprints_keep_the_old_input_bytes(self):
         item = {

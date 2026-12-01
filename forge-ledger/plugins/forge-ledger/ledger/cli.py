@@ -274,13 +274,17 @@ def main(
         if args.command == "init" and args.repo:
             repo = flows.Repo.at(Path(args.repo))  # `.ledger/`를 새로 만들 곳이라 위로 찾지 않는다
         else:
-            repo = flows.Repo.discover(Path(args.repo) if args.repo else Path.cwd())
+            repo = flows.Repo.discover(
+                Path(args.repo) if args.repo else Path.cwd(), strict_config=args.command == "work"
+            )
         if args.command == "fact":
             print(work.fact_add(repo, args.text, args.ref, date.today()))
             return 0
         if args.command == "work":
             cfg_path = repo.root / ".ledger" / "ledger.yml"
             if cfg_path.exists() or cfg_path.is_symlink():
+                if not cfg_path.is_file():
+                    raise flows.FlowError("설정 파일을 읽을 수 없습니다: .ledger/ledger.yml")
                 load_config(cfg_path)
         bundle = make_tracker("plane", effective_env, templates=_TEMPLATES_DIR, check_workspace=True)
         today = date.today()

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from ledger.plane_documents import PlaneDocuments, plane_project_name
 
+import io
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from ledger.check import SourceUnavailable, run_check
@@ -24,7 +27,7 @@ from ledger.flows import (
     record_decision,
 )
 from ledger.history import HistoryEntry, parse_history
-from ledger.plane import PlaneAuthError, PlaneConflict, PlaneUnavailable
+from ledger.plane import PlaneAuthError, PlaneConflict, PlaneError, PlaneUnavailable
 from ledger.sections import split_html_sections
 from ledger.spec import UNIT_ITEMS
 from tests.fakes import FakePlane
@@ -58,7 +61,7 @@ class FlowsTest(unittest.TestCase):
             return result
 
         with patch.object(self.plane, "create_item", side_effect=incomplete):
-            with self.assertRaises((ValueError, FlowError)):
+            with self.assertRaises(PlaneError):
                 plan_new(self.repo, self.docs, "앱", "APP", TEMPLATES, date(2026, 11, 23))
         self.assertEqual(history.read_bytes(), before)
         self.assertNotIn("APP", [p.key for p in load_config(self.repo.root / ".ledger/ledger.yml").projects])
@@ -77,11 +80,95 @@ class FlowsTest(unittest.TestCase):
             return result
 
         with patch.object(self.plane, "update_item_description", side_effect=incomplete):
-            with self.assertRaises((ValueError, FlowError)):
+            with self.assertRaises(PlaneError):
                 decide(self.repo, self.docs, "결정", "APP", "<p>본문</p>", date(2026, 11, 24))
-            with self.assertRaises((ValueError, FlowError)):
+            with self.assertRaises(PlaneError):
                 plan_put(self.repo, self.docs, "APP", "PRD9", "<p>본문</p>")
         self.assertEqual(history.read_bytes(), before)
+
+    def test_missing_update_revision_cli_exits_two(self) -> None:
+        from ledger.cli import main
+
+        init_repo(self.repo, self.docs, "forge", TEMPLATES, date(2026, 11, 23))
+        plan_new(self.repo, self.docs, "앱", "APP", TEMPLATES, date(2026, 11, 23))
+        body = self.repo.root / "body.html"
+        body.write_text("<p>본문</p>", encoding="utf-8")
+        update = self.plane.update_item_description
+
+        def incomplete(*args, **kwargs):
+            result = update(*args, **kwargs)
+            result.pop("updated_at", None)
+            return result
+
+        output, errors = io.StringIO(), io.StringIO()
+        with patch("ledger.cli.make_tracker", return_value=SimpleNamespace(documents=self.docs)):
+            with patch.object(self.plane, "update_item_description", side_effect=incomplete):
+                with redirect_stdout(output), redirect_stderr(errors):
+                    code = main(
+                        ["plan", "put", "APP", "PRD9", "--from", str(body), "--repo", str(self.repo.root)], env={}
+                    )
+        self.assertEqual(code, 2, errors.getvalue())
+        self.assertEqual(output.getvalue(), "")
+
+    def test_missing_create_reference_cli_rolls_back_with_exit_two(self) -> None:
+        from ledger.cli import main
+
+        init_repo(self.repo, self.docs, "forge", TEMPLATES, date(2026, 11, 23))
+        history = self.repo.root / ".ledger/history.md"
+        config = self.repo.root / ".ledger/ledger.yml"
+        before = (history.read_bytes(), config.read_bytes())
+        create = self.plane.create_item
+
+        for field in ("sequence_id", "updated_at"):
+            with self.subTest(field=field):
+
+                def incomplete(*args, **kwargs):
+                    result = create(*args, **kwargs)
+                    result.pop(field, None)
+                    return result
+
+                output, errors = io.StringIO(), io.StringIO()
+                with patch("ledger.cli.make_tracker", return_value=SimpleNamespace(documents=self.docs)):
+                    with patch.object(self.plane, "create_item", side_effect=incomplete):
+                        with redirect_stdout(output), redirect_stderr(errors):
+                            code = main(["plan", "new", "앱", "--key", "APP", "--repo", str(self.repo.root)], env={})
+                self.assertEqual(code, 2, errors.getvalue())
+                self.assertEqual(output.getvalue(), "")
+                self.assertEqual((history.read_bytes(), config.read_bytes()), before)
+                self.assertNotIn("APP", [p["identifier"] for p in self.plane.list_projects()])
+
+    def test_missing_decide_revision_cli_preserves_history_with_exit_two(self) -> None:
+        from ledger.cli import main
+
+        init_repo(self.repo, self.docs, "forge", TEMPLATES, date(2026, 11, 23))
+        history = self.repo.root / ".ledger/history.md"
+        before = history.read_bytes()
+        body = self.repo.root / "body.html"
+        body.write_text("<p>본문</p>", encoding="utf-8")
+        update = self.plane.update_item_description
+
+        def incomplete(*args, **kwargs):
+            result = update(*args, **kwargs)
+            result.pop("updated_at", None)
+            return result
+
+        output, errors = io.StringIO(), io.StringIO()
+        with patch("ledger.cli.make_tracker", return_value=SimpleNamespace(documents=self.docs)):
+            with patch.object(self.plane, "update_item_description", side_effect=incomplete):
+                with redirect_stdout(output), redirect_stderr(errors):
+                    code = main(
+                        ["decide", "결정", "--project", "*", "--body-file", str(body), "--repo", str(self.repo.root)],
+                        env={},
+                    )
+        self.assertEqual(code, 2, errors.getvalue())
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(history.read_bytes(), before)
+
+    def test_design_find_project_documents_optional_result(self) -> None:
+        design = ROOT / "docs/superpowers/specs/2026-12-01-linear-gitlab-adapters-design.md"
+        text = design.read_text(encoding="utf-8")
+        signatures = [line.strip() for line in text.splitlines() if "def find_project(" in line]
+        self.assertEqual(signatures, ["def find_project(self, key: str) -> Optional[ProjectInfo]"])
 
     def test_missing_template_creates_nothing_remote(self) -> None:
         with self.assertRaises(OSError):

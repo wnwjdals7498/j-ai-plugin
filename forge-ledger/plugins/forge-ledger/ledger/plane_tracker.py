@@ -102,7 +102,7 @@ class PlaneTracker:
         by_source: dict[str, list[Mapping[str, Any]]] = {}
         for item in items:
             source_key = item.get("external_id")
-            if item.get("external_source") == MIGRATION_SOURCE and source_key is not None:
+            if item.get("external_source") == MIGRATION_SOURCE and source_key:
                 by_source.setdefault(str(source_key), []).append(item)
         result = []
         for item in items:

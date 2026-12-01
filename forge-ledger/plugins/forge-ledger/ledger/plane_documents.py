@@ -9,7 +9,7 @@ from ledger.adapters import ProjectInfo
 from ledger.check import SourceUnavailable
 from ledger.documents import PlanDoc, Section, Table
 from ledger.errors import AuthError, UnavailableError
-from ledger.plane import PlaneLike
+from ledger.plane import PlaneError, PlaneLike
 from ledger.sections import (
     _H2_RE,
     _heading_key,
@@ -168,7 +168,7 @@ class PlaneDocuments:
     def _update(self, doc: PlanDoc, html: str) -> PlanDoc:
         item = self._client.update_item_description(doc.project_id, doc.item_id, html, expected_updated_at=doc.revision)
         if not item.get("updated_at"):
-            raise ValueError("Plane 응답에 수정 시각이 없음")
+            raise PlaneError("Plane 응답에 수정 시각이 없음")
         return plane_doc(
             doc.project_id,
             {
@@ -187,7 +187,7 @@ class PlaneDocuments:
 
     def history_ref(self, project_key: str, doc: PlanDoc) -> str:
         if not doc.number or not doc.revision:
-            raise ValueError("Plane 응답에 이력 참조 정보가 없음")
+            raise PlaneError("Plane 응답에 이력 참조 정보가 없음")
         return f"plane:{project_key}-{doc.number}@{doc.revision}"
 
     def get_container(self, project_key: str, container: str) -> Optional[PlanDoc]:

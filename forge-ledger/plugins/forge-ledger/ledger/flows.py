@@ -41,7 +41,7 @@ class Repo:
         return cls(root=resolved, name=resolved.name)
 
     @classmethod
-    def discover(cls, start: Path) -> Repo:
+    def discover(cls, start: Path, *, strict_config: bool = False) -> Repo:
         """`start`에서 git 최상위까지 올라가며 `.ledger/ledger.yml`이 있는 가장 가까운 폴더를 루트로 쓴다.
 
         큰 저장소의 하위 폴더가 `.ledger/`를 가질 수 있다. 없으면 git 최상위이고, git 저장소가 아니면 `start`다.
@@ -51,7 +51,8 @@ class Repo:
         if top is None:
             return cls.at(current)
         for folder in (current, *current.parents):
-            if (folder / ".ledger" / "ledger.yml").exists() or (folder / ".ledger" / "ledger.yml").is_symlink():
+            config = folder / ".ledger" / "ledger.yml"
+            if config.is_file() or (strict_config and (config.exists() or config.is_symlink())):
                 return cls.at(folder)
             if folder == top:
                 break
