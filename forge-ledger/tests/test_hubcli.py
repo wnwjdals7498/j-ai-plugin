@@ -153,11 +153,15 @@ class HubCliTest(unittest.TestCase):
         profile = self._profiles([(good, "memory")])
         env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
         self.assertEqual(self._cli("sync", "--repo", str(good), env=env)[0], 0)
-        for kind in ("future", "rule"):
+        for kind in ("future", "rule", "conflict"):
             if kind == "future":
                 self._profiles([(good, "memory"), (bad, "future")])
             else:
                 self._profiles([(good, "memory")], rule=bad)
+                if kind == "conflict":
+                    profile.write_text(
+                        profile.read_text().replace("repos:\n", f"  - path: {bad}\n    profile: future\nrepos:\n")
+                    )
             self.gitea.requests.clear()
             self.plane.requests.clear()
             rc, out, _ = self._cli("sync", env=env, cwd=bad)
@@ -345,6 +349,14 @@ repos:
         original = HubStore(self.state_dir).repos()[0]
         shutil.rmtree(self.repo)
         moved = self._git_repo("moved", "git@host:o/n.git")
+        for key in ("FORGE_LEDGER_GITEA_URL", "FORGE_LEDGER_PLANE_URL"):
+            env = {**self.env, key: self.env[key] + "/other"}
+            with self.subTest(key=key):
+                rc, _, err = self._cli("sync", "--repo", str(moved), env=env)
+                self.assertEqual(rc, 1, err)
+                self.assertIn("충돌", err)
+                self.assertEqual(HubStore(self.state_dir).repos(), [original])
+                self.assertEqual(load_registry(self.state_dir), [str(self.repo)])
         rc, out, err = self._cli("sync", "--repo", str(moved))
         self.assertEqual(rc, 0, err)
         self.assertIn("o/n gitea: ok", out)
@@ -353,6 +365,16 @@ repos:
         self.assertEqual(rows[0].id, original.id)
         self.assertEqual(rows[0].local_paths, tuple(sorted((str(self.repo), str(moved)))))
         self.assertEqual(load_registry(self.state_dir), sorted((str(self.repo), str(moved))))
+
+    def test_move_without_sync_history_reuses_existing_row(self) -> None:
+        from ledger.hubstore import HubStore
+
+        store = HubStore(self.state_dir)
+        missing = str(self.tmp / "missing")
+        old_id = store.upsert_repo("o", "n", missing, "")
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
+        [row] = store.repos()
+        self.assertEqual((row.id, set(row.local_paths)), (old_id, {missing, str(self.repo)}))
 
     def test_collision_is_rechecked_after_lock(self) -> None:
         from ledger.hubstore import HubStore, REGISTRY_NAME, save_registry
@@ -404,6 +426,69 @@ repos:
             self.assertNotIn(token, out + err + text)
             for content in stored:
                 self.assertNotIn(token.encode(), content)
+
+    def test_default_hub_clients_use_each_repo_workspace(self) -> None:
+        other = self._git_repo("other-workspace", "git@host:o/other.git")
+        save_config(LedgerConfig(1, "other", []), other / ".ledger" / "ledger.yml")
+        for repo in (self.repo, other):
+            self.assertEqual(self._cli("sync", "--repo", str(repo))[0], 0)
+        env = {**self.env, "FORGE_LEDGER_PLANE_WORKSPACE": "standard"}
+        for profile in (self.tmp / "absent.yml", self._profiles([])):
+            with patch("ledger.hubcli.make_pm", return_value=(None, self.plane.base_url)) as make_pm:
+                self.assertEqual(self._cli("sync", env={**env, "FORGE_LEDGER_PROFILES_FILE": str(profile)})[0], 0)
+            self.assertCountEqual([call.args[2] for call in make_pm.call_args_list], ["forge", "other"])
+
+    def test_unrelated_broken_remote_does_not_block_registration(self) -> None:
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
+        subprocess.run(["git", "remote", "remove", "origin"], cwd=self.repo, check=True)
+        good = self._git_repo("healthy", "git@host:o/healthy.git")
+        self.assertEqual(self._cli("sync", "--repo", str(good))[0], 0)
+        rc, out, _ = self._cli("sync", cwd=good)
+        self.assertEqual(rc, 2)
+        self.assertIn("o/healthy gitea: ok", out)
+        self.assertIn(f"{self.repo} -: failed", out)
+
+    def test_registered_sibling_with_broken_remote_only_fails_its_own_path(self) -> None:
+        sibling = self._git_repo("sibling", "git@host:o/n.git")
+        for repo in (self.repo, sibling):
+            self.assertEqual(self._cli("sync", "--repo", str(repo))[0], 0)
+        subprocess.run(["git", "remote", "remove", "origin"], cwd=sibling, check=True)
+        rc, out, _ = self._cli("sync", cwd=self.repo)
+        self.assertEqual(rc, 2)
+        self.assertIn("o/n gitea: ok", out)
+        self.assertIn(f"{sibling} -: failed", out)
+
+    def test_invalid_named_connection_does_not_stop_other_registered_paths(self) -> None:
+        bad = self._git_repo("bad-connection", "git@host:o/bad.git")
+        good = self._git_repo("good-connection", "git@host:o/good.git")
+        for repo in (bad, good):
+            self.assertEqual(self._cli("sync", "--repo", str(repo))[0], 0)
+        profile = self._profiles([(bad, "memory")])
+        profile.write_text(
+            profile.read_text().replace(
+                "      kind: gitea", "      kind: gitea\n      url: invalid\n      token_env: FORGE_LEDGER_GITEA_TOKEN"
+            )
+        )
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        self.assertEqual(self._cli("sync", "--repo", str(bad), env=env)[0], 1)
+        rc, out, _ = self._cli("sync", env=env)
+        self.assertEqual(rc, 2)
+        self.assertIn("o/good gitea: ok", out)
+        self.assertIn(f"{bad} -: failed", out)
+
+    def test_unmatched_profile_path_restores_stored_roles(self) -> None:
+        from ledger.hubstore import HubStore
+
+        repo = self._git_repo("stored", "git@host:o/stored.git")
+        store = HubStore(self.state_dir)
+        store.upsert_repo("o", "stored", str(repo), "", forge="gitlab", tracker="linear")
+        env = {**self.env, "HOME": str(self.tmp)}
+        for path in (self.tmp / "absent.yml", self._profiles([])):
+            with self.subTest(path=path):
+                rc, _, err = self._cli(
+                    "sync", "--repo", str(repo), env={**env, "FORGE_LEDGER_PROFILES_FILE": str(path)}
+                )
+                self.assertEqual((rc, err.strip()), (1, "지원하지 않는 저장소 역할"))
 
     def test_sync_cache_separates_credentials(self) -> None:
         from dataclasses import replace
@@ -657,7 +742,8 @@ repos:
         self.assertEqual(code, 2, err)
         self.assertIn("o/n gitea: failed (auth)", out)
         event = json.loads(err.splitlines()[0])
-        self.assertEqual((event["source"], event["error_kind"]), ("gitea", "auth"))
+        self.assertEqual(event["source"], "gitea")
+        self.assertNotIn("error_kind", event)
         self.assertNotIn(self.gitea.base_url, err)
         self.assertNotIn(self.gitea_token, err)
         self.assertEqual(self._status()["o/n"]["sources"]["gitea"]["state"], "failed")
@@ -727,11 +813,41 @@ repos:
         self.assertIn("o/n gitea: ok", out)
         self.assertEqual(load_registry(self.state_dir), [str(self.repo)])
 
+    def test_skipped_stderr_matches_stage_one_for_default_and_unmatched(self) -> None:
+        from datetime import datetime, timezone
+
+        profiles = self._profiles([])
+        env = {k: v for k, v in self.env.items() if not k.endswith("_TOKEN")}
+        for profile in (self.tmp / "absent.yml", profiles):
+            with self.subTest(profile=profile):
+                env["FORGE_LEDGER_PROFILES_FILE"] = str(profile)
+                env["FORGE_LEDGER_STATE_DIR"] = str(self.tmp / (profile.stem + "-state"))
+                with patch("ledger.hubcli.datetime") as clock, patch("ledger.hubsync.time") as timer:
+                    clock.now.return_value = datetime(2026, 11, 25, tzinfo=timezone.utc)
+                    timer.monotonic.return_value = 0.0
+                    rc, _, err = self._cli("sync", "--repo", str(self.repo), env=env)
+                expected = [
+                    {
+                        "ts": "2026-11-25T00:00:00Z",
+                        "level": "warning",
+                        "component": "sync",
+                        "source": source,
+                        "action": "sync",
+                        "result": "skipped",
+                        "duration_ms": 0,
+                        "correlation_id": f"run-{number}",
+                        "api_calls": 0,
+                    }
+                    for number, source in enumerate(("gitea", "plane"), 1)
+                ]
+                self.assertEqual((rc, err), (0, "".join(json.dumps(event) + "\n" for event in expected)))
+
     def test_sync_skips_source_without_token(self) -> None:
         env = {key: value for key, value in self.env.items() if key != "FORGE_LEDGER_GITEA_TOKEN"}
         code, out, err = self._cli("sync", "--repo", str(self.repo), env=env)
         self.assertEqual(code, 0, err)
         self.assertIn("o/n gitea: skipped (no_token)", out)
+        self.assertNotIn("error_kind", json.loads(err.splitlines()[0]))
         self.assertEqual(self.gitea.requests, [])
 
     def test_sync_bad_url_exit_one(self) -> None:

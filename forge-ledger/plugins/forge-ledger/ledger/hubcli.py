@@ -22,6 +22,7 @@ from ledger.hubsync import (
     MissingRepoEntryError,
     SyncOutcome,
     json_logger,
+    path_failure,
     mark_worklog_full,
     sync_worklog,
     worklog_full_due,
@@ -81,7 +82,9 @@ def _outcome_line(outcome: SyncOutcome) -> str:
     return f"{line} ({outcome.error_kind})" if outcome.error_kind else line
 
 
-def _sync(store: HubStore, paths: list[str], env: Mapping[str, str], now: _Now, err: TextIO) -> list[SyncOutcome]:
+def _sync(
+    store: HubStore, paths: list[str], env: Mapping[str, str], now: _Now, err: TextIO, *, explicit: bool = False
+) -> list[SyncOutcome]:
     cache: dict[tuple[str, str, str, str], Any] = {}
 
     def adapters_for(settings: RepoSettings) -> Any:
@@ -91,7 +94,9 @@ def _sync(store: HubStore, paths: list[str], env: Mapping[str, str], now: _Now, 
         forge_token = forge_env.get("FORGE_LEDGER_GITEA_TOKEN", "").strip()
         pm_url = tracker_env.get("FORGE_LEDGER_PLANE_URL", "").strip()
         pm_token = tracker_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip()
-        workspace = settings.tracker_conn.workspace or settings.hub_workspace
+        workspace = settings.hub_workspace
+        if settings.profile != "default":
+            workspace = settings.tracker_conn.workspace or workspace
         forge_key = (settings.forge, forge_url, "", bucket_name(forge_url, forge_token))
         pm_key = (settings.tracker, pm_url, workspace, bucket_name(pm_url, pm_token))
         if forge_key not in cache:
@@ -109,6 +114,7 @@ def _sync(store: HubStore, paths: list[str], env: Mapping[str, str], now: _Now, 
         json_logger(err),
         env=env,
         adapters_for=adapters_for,
+        explicit=explicit,
     )
     pm = make_worklog_store(env)
     if pm is not None:
@@ -133,27 +139,39 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
     if target is not None:
         try:
             settings = hub_settings(target, env)
-        except (MissingRepoEntryError, UnsupportedError):
+        except (MissingRepoEntryError, UnsupportedError, ValueError):
             if args.repo:
                 raise
         else:
-            ref = repo_ref(settings, _git_remote_url(target))
+            try:
+                ref = repo_ref(settings, _git_remote_url(target))
+            except RepoResolveError:
+                if args.repo or settings.profile == "default":
+                    raise
     state_dir = default_state_dir(env)
     with sync_lock(state_dir) as acquired:
         if not acquired:
             say(_BUSY_TEXT)
             return 0
         store = HubStore(state_dir)
+        registry = load_registry(state_dir)
         if target is not None and ref is not None:
-            registry = load_registry(state_dir)
-            ref = registration_ref(store, ref, env, settings=settings, registry=registry)
-            guard_repo_roles(ref)
-            register_repo(store, ref, env, settings=settings)
-            save_registry(state_dir, [*registry, str(target)])
+            try:
+                ref = registration_ref(store, ref, env, settings=settings, registry=registry)
+                guard_repo_roles(ref)
+                register_repo(store, ref, env, settings=settings)
+            except RepoResolveError:
+                if args.repo:
+                    raise
+                ref = None
+            else:
+                save_registry(state_dir, [*registry, str(target)])
         paths = [str(target)] if args.repo else load_registry(state_dir)
-        if not args.repo and target is not None and ref is None and str(target) not in paths:
-            paths.append(str(target))
-        outcomes = _sync(store, paths, env, now, err)
+        outcomes = []
+        if target is not None and ref is None:
+            paths = [path for path in paths if path != str(target)]
+            outcomes.append(path_failure(str(target), now, json_logger(err)))
+        outcomes.extend(_sync(store, paths, env, now, err, explicit=bool(args.repo)))
     say("\n".join(map(_outcome_line, outcomes)) if outcomes else render_text({"repos": []}))
     return 2 if any(outcome.result == "failed" for outcome in outcomes) else 0
 

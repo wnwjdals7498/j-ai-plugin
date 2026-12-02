@@ -580,7 +580,7 @@ class SyncPathsTest(_SyncCase):
             conn.close()
         self.assertEqual(sources, 2)  # 첫 대조와 같은 주소의 source를 쓴다
 
-    def test_missing_default_uses_current_standard_addresses(self) -> None:
+    def test_missing_default_prefers_previous_sources(self) -> None:
         from ledger.hubstore import url_digest
 
         for mode in ("absent", "empty_selectors"):
@@ -617,12 +617,21 @@ class SyncPathsTest(_SyncCase):
                 self.assertEqual(
                     rows,
                     [
-                        ("forge", url_digest(env["FORGE_LEDGER_GITEA_URL"])),
-                        ("tracker", url_digest(env["FORGE_LEDGER_PLANE_URL"])),
+                        ("forge", url_digest(FORGE_URL)),
+                        ("tracker", url_digest(PM_URL)),
                     ],
                 )
                 self.assertEqual(requests, [])
                 self.assertEqual([outcome.result for outcome in outcomes], ["skipped", "skipped"])
+
+    def test_missing_uses_standard_address_only_for_role_without_history(self) -> None:
+        gone = str(self.tmp / "missing")
+        repo_id = self.store.upsert_repo("o", "missing", gone, "ws")
+        old = self.store.source_id("forge", FORGE_URL + "/previous")
+        self.store.start_run(old, repo_id, "2026-11-24T00:00:00Z")
+        self._sync_paths([gone])
+        self.assertEqual(self.store.last_source_id(repo_id, "forge"), old)
+        self.assertEqual(self.store.last_source_id(repo_id, "tracker"), self.store.source_id("tracker", PM_URL))
 
     def test_missing_with_rules_uses_history_without_new_source(self) -> None:
         gone = self._synced_then_removed("rules", ("HUB",))
@@ -787,6 +796,7 @@ class SyncPathsTest(_SyncCase):
         good = _git_repo(self.tmp / "good", "git@host:o/n.git")
         outcomes = self._sync_paths([str(plain), str(good)])
         self.assertEqual(outcomes[0], SyncOutcome(str(plain), "", "failed", 0, "error"))
+        self.assertEqual(set(self.events[0]), LOG_KEYS)
         self.assertEqual([o.result for o in outcomes[1:]], ["ok"])
 
     def test_broken_git_config_does_not_stop_next_path(self) -> None:
@@ -944,8 +954,7 @@ class LogTest(_SyncCase):
         lines = [json.loads(line) for line in text.splitlines()]
         self.assertEqual(len(lines), 2)
         for line in lines:
-            self.assertEqual(set(line), LOG_KEYS | {"error_kind"})
-            self.assertIn(line["error_kind"], ("unavailable", "auth"))
+            self.assertEqual(set(line), LOG_KEYS)
             self.assertIsInstance(line["duration_ms"], int)
             self.assertEqual((line["ts"], line["component"], line["action"]), ("2026-11-25T01:02:03Z", "sync", "sync"))
         self.assertEqual(
