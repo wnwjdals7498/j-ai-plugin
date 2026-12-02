@@ -921,14 +921,22 @@ class HooksTest(unittest.TestCase):
             if re.fullmatch(registration["matcher"], name) is None:
                 return subprocess.CompletedProcess([], 0, "", "")
             return subprocess.run(
-                shlex.split(command), input=json.dumps({"tool_name": name, "tool_input": data}), text=True,
-                capture_output=True, env={"PATH": os.environ.get("PATH", ""), **hook_env}, check=False,
+                shlex.split(command),
+                input=json.dumps({"tool_name": name, "tool_input": data}),
+                text=True,
+                capture_output=True,
+                env={"PATH": os.environ.get("PATH", ""), **hook_env},
+                check=False,
             )
 
         listed = invoke("mcp__prefix_EXAMPLE-MEMORY_suffix__save", {"nested": {"text": token}}, env)
         unlisted = invoke("mcp__other__save", {"text": token}, env)
         tool_only = invoke("mcp__other__example-memory", {"text": token}, env)
-        listed_in_other_profile, not_listed, match_only_tool = listed.returncode, unlisted.returncode, tool_only.returncode
+        listed_in_other_profile, not_listed, match_only_tool = (
+            listed.returncode,
+            unlisted.returncode,
+            tool_only.returncode,
+        )
         self.assertEqual((listed_in_other_profile, not_listed, match_only_tool), (2, 0, 0))
         self.assertIn("github_token", listed.stderr)
         self.assertNotIn(token, listed.stderr)
