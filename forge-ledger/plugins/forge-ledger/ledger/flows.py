@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from ledger.adapters import ProjectInfo, WorkTracker
+from ledger.errors import FlowError as FlowError, SecretFound as SecretFound
 from ledger.documents import DocumentStore, PlanDoc, PlanStore
 from ledger.config import LedgerConfig, PlaneProject, load_config, save_config
 from ledger.history import HistoryEntry, append_entry, empty_history, format_entry, new_decision_id, parse_history
@@ -17,14 +18,6 @@ from ledger.sections import split_md_sections
 from ledger.spec import DOC_BY_CODE, METHOD_VERSION, TEMPLATE_FOR
 
 _MAX_KEY_LEN = 12
-
-
-class FlowError(Exception):
-    """작업 흐름 규칙 위반 또는 상태 오류."""
-
-
-class SecretFound(FlowError):
-    """문서 본문에서 비밀값 패턴이 감지되었을 때 발생한다."""
 
 
 @dataclass

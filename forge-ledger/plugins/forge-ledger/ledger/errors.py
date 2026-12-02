@@ -69,3 +69,15 @@ class UnsupportedError(ServiceError):
 
 class WorklogProjectMissing(ServiceError):
     """작업 일지 프로젝트가 없음."""
+
+
+class FlowError(Exception):
+    """작업 흐름 규칙 위반 또는 상태 오류."""
+
+
+class SecretFound(FlowError):
+    """문서 본문에서 비밀값 패턴이 감지되었을 때 발생한다."""
+
+
+class WorkError(Exception):
+    """작업 명령의 규칙 위반."""

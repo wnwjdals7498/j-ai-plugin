@@ -990,6 +990,24 @@ class NextTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(out.getvalue(), "F1\n")
 
+    def test_empty_fact_and_multiline_ref_compatibility(self) -> None:
+        from ledger.facts import Fact, upsert_fact
+        from ledger.flows import Repo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = Repo.at(root / "actual")
+            with self.assertRaisesRegex(work.WorkError, "^값이 필요함: 내용$"):
+                work.fact_add(repo, "", "", NOW.date())
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(["fact", "add", "", "--ref", "", "--repo", str(repo.root)], env={})
+            self.assertEqual((rc, out.getvalue(), err.getvalue()), (1, "", "값이 필요함: 내용\n"))
+            self.assertEqual(work.fact_add(repo, "첫째\n둘째", "근거1\n근거2", NOW.date()), "F1")
+            legacy = root / "legacy" / ".ledger" / "facts.md"
+            upsert_fact(legacy, Fact("F1", "Active", NOW.date().isoformat(), "첫째 둘째", "근거1\n근거2"))
+            self.assertEqual((repo.root / ".ledger/facts.md").read_bytes(), legacy.read_bytes())
+
     def test_fact_add_next_id_and_exposure(self) -> None:
         from ledger.facts import Fact, parse_facts, upsert_fact
         from ledger.flows import Repo

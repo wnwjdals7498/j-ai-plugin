@@ -12,12 +12,10 @@ from datetime import date, datetime, timedelta
 from typing import Optional, cast
 
 from ledger.adapters import ItemChange, ItemRef, ProjectInfo, StateKind, WorkTracker
-from ledger.facts import Fact, next_fact_id, parse_facts, upsert_fact
-from ledger.flows import Repo, SecretFound
-from ledger.history import parse_history
+from ledger.flows import Repo
 from ledger.migrate import parse_comment_time
-from ledger.errors import ServiceError
-from ledger.secrets import find_exposures
+from ledger.errors import ServiceError, WorkError as WorkError
+from ledger.records import RepoLedgerStore, _line as _line, require_clean as require_clean
 from ledger.statusmap import STATUS_MAP
 
 CLAIM_STALE_MINUTES = 30
@@ -35,10 +33,6 @@ _RECORD_RE = re.compile(r"\[(착수 취소|착수|인계|검증|종료)\] (.*)")
 _VERIFY_HEAD_RE = re.compile(r"head=([0-9a-f]+) ")
 # `[착수 취소]`와 `[종료]` 첫 줄 끝에 붙는, 대상 착수 댓글의 id
 _REF_RE = re.compile(r" ref=(\S+)$")
-
-
-class WorkError(Exception):
-    """작업 명령의 규칙 위반."""
 
 
 @dataclass(frozen=True)
@@ -116,13 +110,6 @@ def _active(records: list[_Record]) -> list[_Record]:
     return active
 
 
-def require_clean(*texts: str) -> None:
-    """노출 패턴이 있으면 `SecretFound`다. 메시지에는 패턴 이름만 담는다."""
-    found = dict.fromkeys(name for text in texts for name in find_exposures(text))
-    if found:
-        raise SecretFound(f"비밀값 감지: {', '.join(found)}")
-
-
 def _post(t: WorkTracker, item: ItemRef, *lines: str) -> str:
     """줄마다 문단 하나인 댓글을 남기고 id를 돌려준다."""
     require_clean("\n".join(lines))
@@ -132,14 +119,6 @@ def _post(t: WorkTracker, item: ItemRef, *lines: str) -> str:
 def short_host() -> str:
     """이 컴퓨터의 짧은 이름. `.local` 같은 전체 이름은 내부 호스트 이름이라 기록에 남기지 않는다."""
     return socket.gethostname().split(".")[0]
-
-
-def _line(name: str, value: Optional[str]) -> str:
-    """기록 한 줄에 넣을 값. 줄바꿈은 공백이 된다."""
-    text = " ".join((value or "").splitlines()).strip()
-    if not text:
-        raise WorkError(f"값이 필요함: {name}")
-    return text
 
 
 # --- 착수 ---
@@ -364,13 +343,7 @@ def end(
 
 def fact_add(repo: Repo, text: str, ref: str, today: date) -> str:
     """노출 검사를 통과한 사실을 다음 ID로 기록한다."""
-    text = _line("내용", text)
-    require_clean(text, ref)
-    path = repo.root / ".ledger" / "facts.md"
-    facts = parse_facts(path.read_text(encoding="utf-8")) if path.exists() else []
-    fact_id = next_fact_id(facts)
-    upsert_fact(path, Fact(fact_id, "Active", today.isoformat(), text, ref))
-    return fact_id
+    return RepoLedgerStore(repo.root).add_fact(text, ref, today)
 
 
 def render_next(t: WorkTracker, project: ProjectInfo, repo: Repo, now: datetime, *, limit: int = 1500) -> str:
@@ -400,19 +373,9 @@ def render_next(t: WorkTracker, project: ProjectInfo, repo: Repo, now: datetime,
             if "paused" in item.labels or blocked or item.has_children:
                 continue
             sections[1].append(f"- {title}")
-    history = repo.root / ".ledger" / "history.md"
-    if history.is_file():
-        decisions = [e for e in parse_history(history.read_text(encoding="utf-8")) if e.kind == "decision"]
-        sections[2] = [
-            f"- {e.ref_id} {e.title}" for e in sorted(reversed(decisions), key=lambda e: e.date, reverse=True)[:3]
-        ]
-    facts_path = repo.root / ".ledger" / "facts.md"
-    if facts_path.is_file():
-        facts = parse_facts(facts_path.read_text(encoding="utf-8"))
-        sections[3] = [
-            f"- {f.fact_id} {' '.join(f.text.splitlines())}"
-            for f in sorted(reversed(facts), key=lambda f: f.created, reverse=True)[:3]
-        ]
+    store = RepoLedgerStore(repo.root)
+    sections[2] = store.recent_decisions(3) or []
+    sections[3] = store.recent_facts(3) or []
     headings = ("점유 중", "착수 가능", "최근 결정", "최근 사실")
     totals = [len(section) for section in sections]
 
