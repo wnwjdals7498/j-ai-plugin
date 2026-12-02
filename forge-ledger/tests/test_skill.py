@@ -36,8 +36,9 @@ class SkillTest(unittest.TestCase):
         self.assertEqual(profile.secret_check_mcp, ("example-memory",))
         self.assertEqual((profiles.rules[0].path, profiles.rules[0].profile), ("~/profile-test", "sample"))
         repo = profiles.repos[0]
-        self.assertEqual((repo.path, repo.profile, repo.tracker, repo.forge),
-                         ("~/profile-test/sample", "sample", "plane", "gitea"))
+        self.assertEqual(
+            (repo.path, repo.profile, repo.tracker, repo.forge), ("~/profile-test/sample", "sample", "plane", "gitea")
+        )
         self.assertEqual((repo.projects[0].title, repo.projects[0].default), ("계획", True))
 
     def test_skill_frontmatter(self) -> None:
