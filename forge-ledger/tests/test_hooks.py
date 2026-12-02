@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -898,6 +900,55 @@ class HooksTest(unittest.TestCase):
             "tool_input": {"description_html": "plane_api_" + "b" * 32},
         }
         self.assertIsNotNone(should_block(p))
+
+    def test_mcp_union_matches_only_server_with_broken_file_fallback(self) -> None:
+        profile = self.tmp_path / "profiles.yml"
+        profile.write_text(
+            "profiles:\n  selected:\n    storage: repo-ledger\n    worklog: plane\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            "  other:\n    storage: repo-ledger\n    worklog: plane\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            "    secret_check_mcp: [example-memory]\n"
+            f"rules:\n  - path: {self.repo}\n    profile: selected\n",
+            encoding="utf-8",
+        )
+        env = {**self.state_env, "FORGE_LEDGER_PROFILES_FILE": str(profile), "CLAUDE_PROJECT_DIR": str(self.repo)}
+        registration = json.loads((HOOKS_DIR / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]
+        command = registration["hooks"][0]["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN_ROOT))
+        token = "ghp_" + "x" * 24
+
+        def invoke(name: str, data: dict[str, object], hook_env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+            if re.fullmatch(registration["matcher"], name) is None:
+                return subprocess.CompletedProcess([], 0, "", "")
+            return subprocess.run(
+                shlex.split(command), input=json.dumps({"tool_name": name, "tool_input": data}), text=True,
+                capture_output=True, env={"PATH": os.environ.get("PATH", ""), **hook_env}, check=False,
+            )
+
+        listed = invoke("mcp__prefix_EXAMPLE-MEMORY_suffix__save", {"nested": {"text": token}}, env)
+        unlisted = invoke("mcp__other__save", {"text": token}, env)
+        tool_only = invoke("mcp__other__example-memory", {"text": token}, env)
+        listed_in_other_profile, not_listed, match_only_tool = listed.returncode, unlisted.returncode, tool_only.returncode
+        self.assertEqual((listed_in_other_profile, not_listed, match_only_tool), (2, 0, 0))
+        self.assertIn("github_token", listed.stderr)
+        self.assertNotIn(token, listed.stderr)
+        self.assertEqual((unlisted.stderr, tool_only.stderr), ("", ""))
+        self.assertEqual(invoke("mcp__example-memory__save", {"text": "clean"}, env).returncode, 0)
+        other_env = {**env, "CLAUDE_PROJECT_DIR": str(self.tmp_path / "elsewhere")}
+        self.assertEqual(invoke("mcp__example-memory__save", {"text": token}, other_env).returncode, 2)
+
+        for invalid in ("profiles: [broken", profile.read_text(encoding="utf-8").replace("[example-memory]", '[""]')):
+            profile.write_text(invalid, encoding="utf-8")
+            write = invoke("MultiEdit", {"file_path": r"C:\\r\\.ledger\\x", "edits": [{"new_string": token}]}, env)
+            builtin = invoke("mcp__plugin_forge-ledger_plane__save", {"text": token}, env)
+            extra = invoke("mcp__example-memory__save", {"text": token}, env)
+            broken_file_write, broken_builtin, broken_extra = write.returncode, builtin.returncode, extra.returncode
+            self.assertEqual((broken_file_write, broken_builtin, broken_extra), (2, 2, 0))
+            self.assertNotIn(token, write.stderr + builtin.stderr)
+            self.assertEqual(extra.stderr, "")
+        profile.unlink()
+        self.assertEqual(invoke("mcp__example-memory__save", {"text": token}, env).returncode, 0)
+        self.assertEqual(invoke("mcp__plugin_forge-ledger_plane__save", {"text": token}, env).returncode, 2)
 
     def test_pre_tool_use_fail_open_on_bad_json(self) -> None:
         r = run_hook("pre_tool_use.py", raw_stdin="not json")
