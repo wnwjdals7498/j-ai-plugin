@@ -10,12 +10,14 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from unittest.mock import patch
 
 from ledger.adapters import CycleInfo, IssueInfo, ProjectInfo, PullInfo, RepoInfo, RunInfo
 from ledger.config import LedgerConfig, PlaneProject, save_config
 from ledger.gitea import GiteaAuthError, GiteaError, GiteaUnavailable
 from ledger.hubstore import HubStore, save_registry
 from ledger.hubsync import (
+    _git_remote_url,
     RepoRef,
     RepoResolveError,
     SyncOutcome,
@@ -224,6 +226,21 @@ class ResolveRepoTest(unittest.TestCase):
         subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True, capture_output=True)
         with self.assertRaises(RepoResolveError):
             resolve_repo(repo)
+
+    def test_remote_failure_messages(self) -> None:
+        repo = _git_repo(self.root / "clone", "git@host:o/n.git")
+        with patch("ledger.settings.subprocess.run", side_effect=OSError("private")):
+            with self.assertRaisesRegex(RepoResolveError, "^git 원격 조회 실패$"):
+                _git_remote_url(repo)
+        with patch("ledger.settings._git", side_effect=[(1, "", ""), (0, "origin", ""), (128, "", "")]):
+            with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못했다$"):
+                _git_remote_url(repo)
+        subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True, capture_output=True)
+        with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못했다$"):
+            _git_remote_url(repo)
+        (repo / ".git" / "config").write_text("[broken\n", encoding="utf-8")
+        with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못했다$"):
+            _git_remote_url(repo)
 
     def test_resolve_repo_uses_configured_remote(self) -> None:
         repo = _git_repo(self.root / "clone", "git@host:mirror/other.git")
@@ -574,6 +591,14 @@ class SyncPathsTest(_SyncCase):
         outcomes = self._sync_paths([str(plain), str(good)])
         self.assertEqual(outcomes[0], SyncOutcome(str(plain), "", "failed", 0, "error"))
         self.assertEqual([o.result for o in outcomes[1:]], ["ok"])
+
+    def test_broken_git_config_does_not_stop_next_path(self) -> None:
+        broken = _git_repo(self.tmp / "broken", "git@host:o/broken.git")
+        (broken / ".git" / "config").write_text("[broken\n", encoding="utf-8")
+        good = _git_repo(self.tmp / "good", "git@host:o/n.git")
+        outcomes = self._sync_paths([str(broken), str(good)])
+        self.assertEqual(outcomes[0].result, "failed")
+        self.assertEqual([outcome.result for outcome in outcomes[1:]], ["ok"])
 
     def test_adapters_are_made_once_per_workspace(self) -> None:
         paths = [str(_git_repo(self.tmp / name, f"git@host:o/{name}.git")) for name in ("a", "b", "c")]

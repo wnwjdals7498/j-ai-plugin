@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess  # nosec B404 # git 원격 주소 조회용(shell=False)
 import time
 import urllib.parse
 from contextlib import contextmanager
@@ -23,11 +22,11 @@ from ledger.config import LedgerConfig, load_config
 from ledger.flows import Repo
 from ledger.errors import AuthError, UnavailableError
 from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, url_digest
+from ledger.settings import GitExecutionError, GitQueryError, selected_remote
 
 HUB_FULL_EVERY_HOURS = 24
 HUB_RECENT_MONTHS = 2
 
-_GIT_TIMEOUT_SECONDS = 30
 _SCP_RE = re.compile(r"^(?:[^/@:]+@)?[^/@:]+:(?P<path>[^:]*)$")  # git@host:owner/name
 _LOG_LEVELS = {"ok": "info", "partial": "warning", "skipped": "warning", "failed": "error"}
 
@@ -91,31 +90,15 @@ def parse_remote(url: str) -> tuple[str, str]:
     raise RepoResolveError("원격 주소에서 owner/name을 읽지 못했다")
 
 
-def _git(path: Path, *args: str) -> tuple[int, str]:
-    """git 명령의 (종료 코드, 앞뒤 공백을 뺀 stdout)."""
-    try:
-        proc = subprocess.run(  # nosec B603 B607 # git 원격 조회 명령 실행(shell=False)
-            ["git", *args],
-            cwd=path,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_GIT_TIMEOUT_SECONDS,
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
-        raise RepoResolveError("git 원격 조회 실패") from None
-    return proc.returncode, proc.stdout.strip()
-
-
 def _git_remote_url(path: Path) -> str:
-    """`git config forge-ledger.remote`가 가리키는 원격(없으면 `origin`)의 주소.
-
-    origin이 Gitea가 아닌 저장소에서 Gitea 원격을 고르는 설정이다.
-    """
-    code, configured = _git(path, "config", "--get", "forge-ledger.remote")
-    remote = configured if code == 0 and configured else "origin"
-    code, url = _git(path, "remote", "get-url", "--", remote)
-    if code != 0:
+    """선택된 원격 주소를 읽고 허브의 오류로 변환한다."""
+    try:
+        url = selected_remote(path)
+    except GitExecutionError:
+        raise RepoResolveError("git 원격 조회 실패") from None
+    except GitQueryError:
+        raise RepoResolveError("git 원격 주소를 읽지 못했다") from None
+    if url is None:
         raise RepoResolveError("git 원격 주소를 읽지 못했다")
     return url
 

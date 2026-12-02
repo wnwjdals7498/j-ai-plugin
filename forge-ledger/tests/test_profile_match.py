@@ -1,0 +1,75 @@
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from ledger.flows import Repo
+from ledger.profiles import Match, ProfileFile, RepoEntry
+from ledger.settings import normalize_remote, select_profile, selected_remote
+
+
+class ProfileMatchTests(unittest.TestCase):
+    def test_remote_equivalence_and_path_boundaries(self):
+        variants = ["https://USER@HOST:443/Group/Sub/Repo.git/", "ssh://git@host:22/group/sub/repo",
+                    "git@HOST:group/sub/repo.git"]
+        self.assertEqual({normalize_remote(s) for s in variants}, {"host/group/sub/repo"})
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home = root / "real"
+            home.mkdir()
+            (root / "linked").symlink_to(home, target_is_directory=True)
+            team = home / "team"
+            team.mkdir()
+            repo_path = team / "repo"
+            repo_path.mkdir()
+            sibling_path = home / "team-old"
+            sibling_path.mkdir()
+            env = {"HOME": str(root / "linked")}
+            rules = (Match("", "~/team", "work"),)
+            entries = (RepoEntry("", "~/team/repo", "specific"),)
+            profiles = ProfileFile({}, rules, entries, ())
+            selected = select_profile(Repo.at(repo_path), profiles, env)
+            sibling = select_profile(Repo.at(sibling_path), profiles, env)
+            linked_rule = select_profile(Repo.at(team), profiles, env)
+            linked_entry = selected
+            self.assertEqual(selected.reason, "repo")
+            self.assertEqual(sibling.name, "default")
+            self.assertEqual((linked_rule.reason, linked_entry.reason), ("rule", "repo"))
+            conflicting = ProfileFile({}, rules + (Match("", "~/team", "other"),), (), ())
+            with self.assertRaises(ValueError):
+                select_profile(Repo.at(repo_path), conflicting, env)
+            duplicate = ProfileFile({}, rules + rules, (), ())
+            self.assertEqual(select_profile(Repo.at(repo_path), duplicate, env).name, "work")
+            duplicate_entries = ProfileFile({}, (), entries + entries, ())
+            with self.assertRaises(ValueError):
+                select_profile(Repo.at(repo_path), duplicate_entries, env)
+
+    def test_git_remote_selection_and_failures(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+            git("remote", "add", "origin", "https://host/group/sub/repo.git")
+            git("remote", "add", "other", "git@host:other/repo.git")
+            file = ProfileFile({}, (Match("host/group/*", "", "one"),), (), ())
+            self.assertEqual(select_profile(Repo.at(root), file, {}).name, "one")
+            git("config", "forge-ledger.remote", "other")
+            self.assertEqual(selected_remote(root), "git@host:other/repo.git")
+            self.assertEqual(select_profile(Repo.at(root), file, {}).name, "default")
+            git("config", "forge-ledger.remote", "missing")
+            self.assertIsNone(selected_remote(root))
+            (root / ".git" / "config").write_text("[broken\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                select_profile(Repo.at(root), file, {})
+            with patch("ledger.settings.subprocess.run", side_effect=OSError("secret")):
+                with self.assertRaises(ValueError) as caught:
+                    select_profile(Repo.at(root), file, {})
+                self.assertNotIn("secret", str(caught.exception))
+            with patch("ledger.settings.subprocess.run", side_effect=AssertionError("unneeded")):
+                self.assertEqual(select_profile(Repo.at(root), ProfileFile({}, (), (), ()), {}).name, "default")
+
+
+if __name__ == "__main__":
+    unittest.main()
