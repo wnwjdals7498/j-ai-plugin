@@ -204,11 +204,11 @@ def run_log(
             entry = new_entry(
                 args.text, source="auto" if args.auto else "manual", env=env, now=moment, repo=repo, item=args.item
             )
-            fields = [("본문", entry.text), ("항목", entry.item)]
+            fields = [("항목", entry.item)]
             if args.at:
                 fields.append(("시각", moment.isoformat(timespec="seconds")))
             try:
-                notice = record_notice(settings.instructions, "작업 일지", repo, fields)
+                notice = record_notice(settings.instructions, "작업 일지", repo, fields, body=entry.text)
             except SecretFound as exc:
                 raise WorklogError("비밀값 감지") from exc
             print(notice, file=out)

@@ -14,9 +14,13 @@ from .config import PlaneProject
 def profiles_path(env: Mapping[str, str]) -> Optional[Path]:
     explicit = env.get("FORGE_LEDGER_PROFILES_FILE")
     if explicit:
+        if not Path(explicit).is_absolute():
+            raise ValueError("profile file path must be absolute")
         return Path(explicit)
     xdg = env.get("XDG_CONFIG_HOME")
     if xdg:
+        if not Path(xdg).is_absolute():
+            raise ValueError("XDG_CONFIG_HOME must be absolute")
         return Path(xdg) / "forge-ledger" / "profiles.yml"
     home = env.get("HOME")
     if home:
@@ -29,9 +33,18 @@ def read_profile_mapping(env: Mapping[str, str]) -> Optional[dict[str, Any]]:
     if path is None:
         return None
     try:
-        path.lstat()
-    except FileNotFoundError:
-        return None
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            for parent in path.parents:
+                try:
+                    parent.lstat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISDIR(parent.stat().st_mode):
+                    return None
+                break
+            raise ValueError("cannot inspect profile directory") from None
     except OSError:
         raise ValueError("cannot inspect profile file") from None
     try:
@@ -216,7 +229,7 @@ def _profile(value: Any) -> Profile:
     patterns = _list(data.get("secret_check_mcp", []), "secret_check_mcp")
     if not all(isinstance(item, str) and item.strip() for item in patterns):
         raise ValueError("invalid secret_check_mcp")
-    return Profile(storage, worklog, tracker, forge, hooks, instructions, tuple(patterns))
+    return Profile(storage, worklog, tracker, forge, hooks, instructions, tuple(item.strip() for item in patterns))
 
 
 def _match(data: dict[str, Any], profiles: dict[str, Profile]) -> Match:

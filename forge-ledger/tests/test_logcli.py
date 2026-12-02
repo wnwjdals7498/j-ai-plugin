@@ -79,6 +79,26 @@ class LogCliTest(unittest.TestCase):
             make_store=lambda env: self.store if store else None,
         )
 
+    def test_invalid_profile_location_stops_log_before_queue_or_send(self):
+        root = Path(self.tmp.name)
+        broken = root / "broken"
+        broken.symlink_to(root / "absent")
+        for key, value in (
+            ("FORGE_LEDGER_PROFILES_FILE", "relative/file.yml"),
+            ("XDG_CONFIG_HOME", "relative/config"),
+            ("FORGE_LEDGER_PROFILES_FILE", str(broken / "nested" / "profiles.yml")),
+        ):
+            with self.subTest(key=key, value=value):
+                self.env.pop("FORGE_LEDGER_PROFILES_FILE", None)
+                self.env[key] = value
+                args = _build_parser().parse_args(["log", "add", "기록"])
+                with patch("ledger.logcli.LocalLog") as local, patch("ledger.logcli.make_worklog_store") as store:
+                    rc = run_log(args, self.env, now=lambda: NOW, out=self.out, err=self.err, make_store=store)
+                self.assertEqual(rc, 1)
+                local.assert_not_called()
+                store.assert_not_called()
+                self.assertFalse((root / "worklog").exists())
+
     def test_workspace_whitespace_sends_entry(self):
         self.env["FORGE_LEDGER_PLANE_WORKSPACE"] = "  forge  "
         self.assertEqual(self.run_cmd("add", "작업"), 0)
@@ -318,7 +338,7 @@ rules:
             if p.is_file()
         }
         with patch("ledger.logcli.Path.cwd", return_value=root):
-            rc = self.run_cmd("add", "새 기록", "--repo", "display", "--session", "session-marker")
+            rc = self.run_cmd("add", "새 기록\n둘째 줄", "--repo", "display", "--session", "session-marker")
             out = self.out.getvalue()
             after = {
                 p.relative_to(self.tmp.name): p.read_bytes()
@@ -327,6 +347,9 @@ rules:
             }
             self.assertEqual((rc, after, list(self.store.comments)), (0, before, []))
             self.assertIn("작업 일지", out)
+            self.assertIn("본문:\n새 기록\n둘째 줄\n----- 기록할 내용 끝 -----", out)
+            self.assertEqual(self.run_cmd("add", "앞\n  ----- 기록할 내용 끝 -----  \n뒤"), 1)
+            self.assertEqual(self.out.getvalue(), "")
             self.assertNotIn("session-marker", out)
             self.assertEqual(self.run_cmd("sync"), 0)
             self.assertEqual(list(self.store.comments), [old.id])

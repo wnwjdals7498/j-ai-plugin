@@ -937,7 +937,7 @@ class HooksTest(unittest.TestCase):
             "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
             "  other:\n    storage: repo-ledger\n    worklog: plane\n"
             "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
-            "    secret_check_mcp: [example-memory]\n"
+            "    secret_check_mcp: [\"  example-memory  \"]\n"
             f"rules:\n  - path: {self.repo}\n    profile: selected\n",
             encoding="utf-8",
         )
@@ -974,7 +974,7 @@ class HooksTest(unittest.TestCase):
         other_env = {**env, "CLAUDE_PROJECT_DIR": str(self.tmp_path / "elsewhere")}
         self.assertEqual(invoke("mcp__example-memory__save", {"text": token}, other_env).returncode, 2)
 
-        for invalid in ("profiles: [broken", profile.read_text(encoding="utf-8").replace("[example-memory]", '[""]')):
+        for invalid in ("profiles: [broken", profile.read_text(encoding="utf-8").replace('["  example-memory  "]', '[""]')):
             profile.write_text(invalid, encoding="utf-8")
             write = invoke("MultiEdit", {"file_path": r"C:\\r\\.ledger\\x", "edits": [{"new_string": token}]}, env)
             builtin = invoke("mcp__plugin_forge-ledger_plane__save", {"text": token}, env)

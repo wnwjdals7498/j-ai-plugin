@@ -90,7 +90,17 @@ def _safe_field(value: str) -> None:
         raise ValueError("기록 필드는 한 줄이어야 함")
 
 
-def record_notice(instructions: Instructions, kind: str, repo: str, fields: Sequence[tuple[str, str]]) -> str:
+def _validate_body(body: str) -> None:
+    if any(line.strip() in (_START, _END) for line in body.splitlines()):
+        raise ValueError("본문에 기록 경계선을 사용할 수 없음")
+    require_clean(body)
+
+
+def record_notice(
+    instructions: Instructions, kind: str, repo: str, fields: Sequence[tuple[str, str]], *, body: Optional[str] = None
+) -> str:
+    if body is not None:
+        _validate_body(body)
     for value in (kind, repo, *(value for _, value in fields)):
         _safe_field(value)
         require_clean(value)
@@ -102,6 +112,7 @@ def record_notice(instructions: Instructions, kind: str, repo: str, fields: Sequ
             f"종류: {kind}",
             f"저장소: {repo}",
             *(f"{key}: {value}" for key, value in fields),
+            *(["본문:", body] if body is not None else []),
             _END,
         ]
     )
@@ -115,9 +126,7 @@ class AgentMemoryStore:
         require_clean(repo_name)
         self.repo_name = repo_name
         self.instructions = instructions
-        if any(line.strip() in (_START, _END) for line in decision_body.splitlines()):
-            raise ValueError("본문에 기록 경계선을 사용할 수 없음")
-        require_clean(decision_body)
+        _validate_body(decision_body)
         self.decision_body = decision_body
         self._search_line = search_line if search_line is not None else render_search_hint(instructions, repo_name)
 
@@ -140,7 +149,7 @@ class AgentMemoryStore:
                 else next((name for name in fields if any(c in getattr(entry, name) for c in "|\n\r")), "entry")
             )
             raise ValueError(f"유효하지 않은 이력 필드: {field}") from None
-        notice = record_notice(
+        return record_notice(
             self.instructions,
             "이력",
             self.repo_name,
@@ -152,10 +161,8 @@ class AgentMemoryStore:
                 ("제목", entry.title),
                 ("상세", entry.detail),
             ],
+            body=self.decision_body if entry.kind == "decision" else None,
         )
-        if entry.kind == "decision":
-            notice = notice[: -len(_END)] + "본문:\n" + self.decision_body + "\n" + _END
-        return notice
 
     def recent_decisions(self, limit: int) -> Optional[list[str]]:
         return None
