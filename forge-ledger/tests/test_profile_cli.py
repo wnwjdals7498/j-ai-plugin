@@ -510,12 +510,15 @@ class RecordRoutingTests(unittest.TestCase):
 
     def test_memory_next_configured_and_unsupported(self):
         from ledger.plane_tracker import PlaneTracker
+        from ledger.settings import resolve_settings
 
+        search_line = resolve_settings(self.repo, self.env).search_line
         out, err = io.StringIO(), io.StringIO()
         with patch("ledger.cli.make_tracker", return_value=SimpleNamespace(tracker=PlaneTracker(self.plane))):
             with redirect_stdout(out), redirect_stderr(err):
                 configured_plane_rc = cli.main(["next", "--repo", str(self.repo)], self.env)
-        self.assertIn("find", out.getvalue())
+        self.assertEqual(out.getvalue().splitlines().count(search_line), 1)
+        self.assertEqual(err.getvalue(), "")
         self.memory_profile(tracker="linear", entry=False)
         out, err = io.StringIO(), io.StringIO()
         with patch("ledger.cli.make_tracker") as tracker_factory, redirect_stdout(out), redirect_stderr(err):
