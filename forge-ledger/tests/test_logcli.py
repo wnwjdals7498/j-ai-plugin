@@ -8,17 +8,19 @@ import json
 import tempfile
 import unittest
 import uuid
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from http.client import IncompleteRead
 from unittest.mock import patch
 from pathlib import Path
 
-from ledger.cli import _build_parser
+from ledger.cli import _build_parser, main
 from ledger.logcli import make_worklog_store, run_log
 from ledger.plane import PlaneAuthError, PlaneError, PlaneUnavailable
 from ledger.worklog import LocalLog, RemoteEntry, new_entry
 from ledger.worklog_plane import PlaneWorklog, PlaneWorklogMissing
 from tests.fakes import FakePlane as SharedFakePlane
+from tests.fakes import FakePlaneServer
 
 NOW = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
 
@@ -487,3 +489,122 @@ rules:
             self.assertEqual(self.run_cmd("init"), 1)
         self.assertNotIn(sample_value, self.err.getvalue())
         self.assertIn("[REDACTED]", self.err.getvalue())
+
+    def test_memory_log_sync_uses_only_standard_plane_server(self):
+        def strings(value):
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    yield from strings(key)
+                    yield from strings(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    yield from strings(item)
+
+        def contains(value, needle):
+            return any(needle in part for part in strings(value))
+
+        self.assertTrue(contains({"outer": [{"inner": "before needle after"}]}, "needle"))
+        with FakePlaneServer() as personal, FakePlaneServer() as tracker:
+            for has_pending in (True, False):
+                with self.subTest(has_pending=has_pending), tempfile.TemporaryDirectory() as tmp:
+                    base = Path(tmp)
+                    repo = base / "repo"
+                    repo.mkdir()
+                    state = base / "state"
+                    profile = base / "profiles.yml"
+                    profile.write_text(
+                        f"""profiles:
+  memory:
+    storage: agent-memory
+    worklog: agent-memory
+    tracker:
+      kind: plane
+      url: "{tracker.base_url}"
+      workspace: tracking
+      token_env: TEST_TRACKER_CREDENTIAL
+    forge:
+      kind: gitea
+    instructions:
+      record:
+        - "{{repo}} {{kind}} 저장"
+      search: "{{repo}} 찾기"
+rules:
+  - path: "{repo}"
+    profile: memory
+""",
+                        encoding="utf-8",
+                    )
+                    sample_value = uuid.uuid4().hex
+                    env = {
+                        "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                        "FORGE_LEDGER_STATE_DIR": str(state),
+                        "FORGE_LEDGER_PLANE_URL": personal.base_url,
+                        "FORGE_LEDGER_PLANE_WORKSPACE": "personal",
+                        "FORGE_LEDGER_PLANE_TOKEN": sample_value,
+                        "TEST_TRACKER_CREDENTIAL": uuid.uuid4().hex,
+                        "FORGE_LEDGER_WORKLOG_HOST": "testhost",
+                    }
+                    previous = None
+                    if has_pending:
+                        previous = new_entry("기존 개인 기록", source="manual", env=env, now=NOW)
+                        LocalLog(state).append(previous)
+
+                    def snapshot():
+                        folder = state / "worklog"
+                        if not folder.exists():
+                            return None
+                        return {
+                            str(p.relative_to(folder)): p.read_bytes() if p.is_file() else None
+                            for p in (folder, *folder.rglob("*"))
+                        }
+
+                    def invoke(*argv):
+                        out, err = io.StringIO(), io.StringIO()
+                        with redirect_stdout(out), redirect_stderr(err):
+                            rc = main(list(argv), env=env)
+                        return rc, out.getvalue(), err.getvalue()
+
+                    body = "업무 본문 " + uuid.uuid4().hex
+                    item = "ITEM-" + uuid.uuid4().hex
+                    session = "SESSION-" + uuid.uuid4().hex
+                    before_add = snapshot()
+                    personal_start, tracker_start = len(personal.requests), len(tracker.requests)
+                    old_cwd = Path.cwd()
+                    try:
+                        os.chdir(repo)
+                        rc, out, err = invoke("log", "add", body, "--item", item, "--session", session)
+                        self.assertEqual((rc, err), (0, ""))
+                        self.assertIn(body, out)
+                        self.assertIn(item, out)
+                        self.assertNotIn(session, out)
+                        self.assertEqual(snapshot(), before_add)
+                        self.assertEqual(personal.requests[personal_start:], [])
+                        self.assertEqual(tracker.requests[tracker_start:], [])
+                        before_sync = snapshot()
+                        sync_personal_start = len(personal.requests)
+                        sync_tracker_start = len(tracker.requests)
+                        rc, out, err = invoke("log", "sync")
+                    finally:
+                        os.chdir(old_cwd)
+                    self.assertEqual((rc, err), (0, ""))
+                    self.assertEqual(tracker.requests[sync_tracker_start:], [])
+                    requests = personal.requests[sync_personal_start:]
+                    comments = [r.json for r in requests if r.method == "POST" and "/comments/" in r.path]
+                    self.assertEqual([c["external_id"] for c in comments], [previous.id] if previous else [])
+                    for request in personal.requests:
+                        for sensitive in (body, item, session):
+                            self.assertFalse(contains(request.json, sensitive))
+                    sent_path = state / "worklog" / "sent.json"
+                    if previous:
+                        self.assertNotIn("sent.json", before_sync)
+                        marked = json.loads(sent_path.read_text(encoding="utf-8"))
+                        self.assertEqual(list(marked), [previous.id])
+                        self.assertTrue(marked[previous.id])
+                        after_sync = snapshot()
+                        for name, contents in before_sync.items():
+                            self.assertEqual(after_sync[name], contents)
+                    else:
+                        self.assertFalse(sent_path.exists())
+                        self.assertEqual(requests, [])
