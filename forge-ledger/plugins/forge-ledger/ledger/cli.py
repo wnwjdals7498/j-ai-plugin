@@ -20,6 +20,7 @@ from ledger.miniyaml import MiniYamlError
 from ledger.factory import make_tracker
 from ledger.plane_documents import PlaneDocuments
 from ledger.secrets import find_secrets
+from ledger.settings import resolve_settings
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "skills" / "ledger-plan" / "templates"
 
@@ -55,6 +56,10 @@ def _build_parser() -> _ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init", parents=[repo_parent], help="저장소와 유지보수 프로젝트 초기화")
+
+    profile_parser = sub.add_parser("profile", parents=[repo_parent], help="프로필 판정 조회")
+    profile_sub = profile_parser.add_subparsers(dest="profile_command", required=True)
+    profile_sub.add_parser("show", parents=[repo_parent], help="적용되는 프로필 표시")
 
     plan_parser = sub.add_parser("plan", parents=[repo_parent], help="계획서 관리 명령")
     plan_sub = plan_parser.add_subparsers(dest="plan_command", required=True)
@@ -271,6 +276,20 @@ def main(
             return 1
 
     try:
+        if args.command == "profile":
+            settings = resolve_settings(Path(args.repo) if args.repo else Path.cwd(), effective_env)
+            reason = {"repo": "저장소 항목", "rule": "규칙", "default": "기본"}[settings.reason]
+            print(f"프로필: {settings.profile} ({reason})")
+            print(f"저장 방식: {settings.storage}")
+            print(f"추적 도구: {settings.tracker}")
+            print(f"저장소 도구: {settings.forge}")
+            print(f"일지 대상: {settings.worklog}")
+            for name in ("session_summary", "auto_sync", "stop_worklog"):
+                print(f"{name}: {'on' if getattr(settings.hooks, name) else 'off'}")
+            print(f"추가 검사 목록: {', '.join(settings.secret_check_mcp) or '없음'}")
+            print(f"설정 파일: {settings.config_path if settings.config_path is not None else '미지정'}")
+            print(f"상태 폴더: {settings.state_dir}")
+            return 0
         if args.command == "init" and args.repo:
             repo = flows.Repo.at(Path(args.repo))  # `.ledger/`를 새로 만들 곳이라 위로 찾지 않는다
         else:
