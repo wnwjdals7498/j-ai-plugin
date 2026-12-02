@@ -46,12 +46,14 @@ def _git(path: Path, *args: str) -> tuple[int, str, str]:
 
 
 def selected_remote(root: Path) -> Optional[str]:
+    """origin이 Gitea가 아닐 때 forge-ledger.remote로 선택한 원격을 조회한다."""
     code, configured, _ = _git(root, "config", "--get", "forge-ledger.remote")
     if code not in (0, 1):
         raise GitQueryError("git 설정 조회 실패")
     remote = configured if code == 0 and configured else "origin"
     code, names, error = _git(root, "remote")
     if code:
+        # 비저장소 판별은 LC_ALL=C로 고정한 git 오류 문구의 접두에 의존한다.
         if error.startswith("fatal: not a git repository"):
             return None
         raise GitQueryError("git 원격 목록 조회 실패")
@@ -60,10 +62,11 @@ def selected_remote(root: Path) -> Optional[str]:
     code, url, _ = _git(root, "remote", "get-url", "--", remote)
     if code:
         raise GitQueryError("git 원격 주소 조회 실패")
-    return url or None
+    return url
 
 
 def normalize_remote(raw: str) -> str:
+    """원격 주소를 대소문자를 무시하는 호스트와 경로로 정규화한다."""
     value = raw.strip()
     if "://" in value:
         try:
@@ -90,6 +93,7 @@ def _path(value: str, env: Mapping[str, str]) -> Path:
 
 
 def select_profile(repo: Repo, file: ProfileFile, env: Mapping[str, str]) -> Selection:
+    """저장소 항목과 규칙의 우선순위에 따라 프로필을 선택한다."""
     root = repo.root.resolve(strict=False)
     needs_remote = any(item.remote for item in file.repos) or any(rule.remote for rule in file.rules)
     raw = selected_remote(root) if needs_remote else None

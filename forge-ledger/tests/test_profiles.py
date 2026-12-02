@@ -19,6 +19,26 @@ from ledger.profiles import (
 
 
 class ProfilesTests(unittest.TestCase):
+    def test_selector_paths_must_be_absolute_or_home_relative(self) -> None:
+        profile = "profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "profiles.yml"
+            env = {"FORGE_LEDGER_PROFILES_FILE": str(file)}
+            for section in ("rules", "repos"):
+                for value in ("relative/path", "../outside", "~user/path", "~"):
+                    with self.subTest(section=section, value=value):
+                        file.write_text(
+                            profile + f'{section}:\n  - path: "{value}"\n    profile: sample\n', encoding="utf-8"
+                        )
+                        with self.assertRaises(ValueError) as caught:
+                            load_profiles(env)
+                        self.assertNotIn(value, str(caught.exception))
+                for value in ("/absolute/path", "~/path"):
+                    file.write_text(
+                        profile + f'{section}:\n  - path: "{value}"\n    profile: sample\n', encoding="utf-8"
+                    )
+                    load_profiles(env)
+
     def test_profile_file_errors_and_duplicates(self) -> None:
         self.assertIsNone(profiles_path({}))
         self.assertIsNone(read_profile_mapping({}))

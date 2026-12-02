@@ -224,6 +224,8 @@ def _match(data: dict[str, Any], profiles: dict[str, Profile]) -> Match:
     path = _string(data, "path", "selector")
     if ("remote" in data) == ("path" in data) or not (remote.strip() or path.strip()):
         raise ValueError("invalid selector")
+    if path and not (Path(path).is_absolute() or path.startswith("~/")):
+        raise ValueError("invalid selector path")
     profile = _string(data, "profile", "selector", True)
     if profile not in profiles:
         raise ValueError("unknown profile: selector")

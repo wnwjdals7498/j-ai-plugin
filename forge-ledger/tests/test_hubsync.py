@@ -235,6 +235,9 @@ class ResolveRepoTest(unittest.TestCase):
         with patch("ledger.settings._git", side_effect=[(1, "", ""), (0, "origin", ""), (128, "", "")]):
             with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못했다$"):
                 _git_remote_url(repo)
+        with patch("ledger.settings._git", side_effect=[(1, "", ""), (0, "origin", ""), (0, "", "")]):
+            with self.assertRaisesRegex(RepoResolveError, "^원격 주소에서 owner/name을 읽지 못했다$"):
+                resolve_repo(repo)
         subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True, capture_output=True)
         with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못했다$"):
             _git_remote_url(repo)

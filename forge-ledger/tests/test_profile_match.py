@@ -48,6 +48,20 @@ class ProfileMatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 select_profile(Repo.at(repo_path), duplicate_entries, env)
 
+    def test_remote_repo_entries_and_missing_home(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "remote", "add", "origin", "https://host/group/sub/repo.git"], cwd=root, check=True)
+            entry = RepoEntry("HOST/Group/Sub/Repo", "", "work")
+            file = ProfileFile({}, (), (entry,), ())
+            selected = select_profile(Repo.at(root), file, {})
+            self.assertEqual((selected.name, selected.reason, selected.entry), ("work", "repo", entry))
+            with self.assertRaises(ValueError):
+                select_profile(Repo.at(root), ProfileFile({}, (), (entry, entry), ()), {})
+            with self.assertRaisesRegex(ValueError, "^HOME 설정 없음$"):
+                select_profile(Repo.at(root), ProfileFile({}, (Match("", "~/team", "work"),), (), ()), {})
+
     def test_remote_rules_and_non_repository(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
