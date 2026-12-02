@@ -42,13 +42,18 @@ class ProfileCliTests(unittest.TestCase):
             ]
             for args in commands:
                 out, err = io.StringIO(), io.StringIO()
-                with patch("ledger.cli.make_tracker") as client, patch("urllib.request.urlopen") as requests:
+                with (
+                    patch("ledger.cli.make_tracker") as client,
+                    patch("urllib.request.urlopen") as requests,
+                    patch("fcntl.flock") as lock,
+                ):
                     with redirect_stdout(out), redirect_stderr(err):
                         rc = cli.main(args + ["--repo", str(repo)], env)
                 self.assertEqual((rc, out.getvalue(), snapshot()), (5, "", before))
                 self.assertIn("지원하지 않음: Linear", err.getvalue())
                 client.assert_not_called()
                 requests.assert_not_called()
+                lock.assert_not_called()
 
     def test_guard_precedes_credentials_input_and_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -92,11 +97,19 @@ rules:
             ]
             for args in commands:
                 out, err = io.StringIO(), io.StringIO()
-                with patch("ledger.cli.make_tracker") as client, redirect_stdout(out), redirect_stderr(err):
+                with (
+                    patch("ledger.cli.make_tracker") as client,
+                    patch("fcntl.flock") as lock,
+                    patch("urllib.request.urlopen") as requests,
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
                     rc = cli.main(args + ["--repo", str(repo)], env)
                 self.assertEqual((rc, out.getvalue()), (5, ""))
                 self.assertIn("지원하지 않음: agent-memory 저장 방식에서는", err.getvalue())
                 client.assert_not_called()
+                lock.assert_not_called()
+                requests.assert_not_called()
             for args in (
                 ["fact", "add", "fact"],
                 ["decide", "title", "--project", "*", "--body-file", "missing"],
