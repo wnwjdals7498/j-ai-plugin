@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -333,6 +334,23 @@ repos:
         self.assertEqual(collision_rc, 1)
         self.assertIn("충돌", collision_err)
         self.assertEqual((registry_after, rows_after, collision_requests), (registry_before, rows_before, []))
+
+    def test_register_after_previous_path_disappears(self) -> None:
+        from ledger.hubstore import HubStore
+
+        rc, _, err = self._cli("sync", "--repo", str(self.repo))
+        self.assertEqual(rc, 0, err)
+        original = HubStore(self.state_dir).repos()[0]
+        shutil.rmtree(self.repo)
+        moved = self._git_repo("moved", "git@host:o/n.git")
+        rc, out, err = self._cli("sync", "--repo", str(moved))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("o/n gitea: ok", out)
+        rows = HubStore(self.state_dir).repos()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].id, original.id)
+        self.assertEqual(rows[0].local_paths, tuple(sorted((str(self.repo), str(moved)))))
+        self.assertEqual(load_registry(self.state_dir), sorted((str(self.repo), str(moved))))
 
     def test_collision_is_rechecked_after_lock(self) -> None:
         from ledger.hubstore import HubStore, REGISTRY_NAME, save_registry

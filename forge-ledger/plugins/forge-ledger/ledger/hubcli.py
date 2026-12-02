@@ -28,6 +28,7 @@ from ledger.hubsync import (
     project_root,
     register_repo,
     registration_ref,
+    guard_repo_roles,
     repo_ref,
     hub_settings,
     _git_remote_url,
@@ -144,8 +145,7 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
         if target is not None and ref is not None:
             registry = load_registry(state_dir)
             ref = registration_ref(store, ref, env, settings=settings, registry=registry)
-            if ref.forge != "gitea" or ref.tracker != "plane":
-                raise RepoResolveError("지원하지 않는 저장소 역할")
+            guard_repo_roles(ref)
             register_repo(store, ref, env, settings=settings)
             save_registry(state_dir, [*registry, str(target)])
         paths = [str(target)] if args.repo else load_registry(state_dir)

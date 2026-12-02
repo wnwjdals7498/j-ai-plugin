@@ -397,8 +397,6 @@ def registration_ref(
         target_remote = normalize_remote(_git_remote_url(Path(ref.path)))
         for path in other_paths:
             if not Path(path).is_dir():
-                if not path_rows and any(path in row.local_paths for row in matches):
-                    raise RepoResolveError("저장소 등록 충돌: 기존 연결을 확인할 수 없습니다")
                 continue
             try:
                 remote = _git_remote_url(Path(path))
@@ -416,6 +414,12 @@ def registration_ref(
             except (OSError, ValueError, UnsupportedError):
                 raise RepoResolveError("저장소 등록 충돌: 기존 연결을 확인할 수 없습니다") from None
     return ref
+
+
+def guard_repo_roles(ref: RepoRef) -> None:
+    """현재 허브에서 사용할 수 없는 저장소 역할을 거부한다."""
+    if ref.forge != "gitea" or ref.tracker != "plane":
+        raise RepoResolveError("지원하지 않는 저장소 역할")
 
 
 def register_repo(
@@ -549,8 +553,7 @@ def sync_paths(
         if ref is not None:
             try:
                 ref = registration_ref(store, ref, env, settings=settings)
-                if ref.forge != "gitea" or ref.tracker != "plane":
-                    raise RepoResolveError("지원하지 않는 저장소 역할")
+                guard_repo_roles(ref)
             except RepoResolveError:
                 _emit(log, now, "", "failed", 0, "", 0)
                 outcomes.append(SyncOutcome(path, "", "failed", 0, "error"))

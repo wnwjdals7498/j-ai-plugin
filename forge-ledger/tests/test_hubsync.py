@@ -495,7 +495,7 @@ class SyncPathsTest(_SyncCase):
         collision_writes: list[str] = []
         missing_path_requests: list[str] = []
         with patch.object(self.store, "upsert_repo", side_effect=lambda *a, **k: collision_writes.append("write")):
-            sync_paths(
+            outcomes = sync_paths(
                 self.store,
                 [str(root)],
                 lambda: (missing_path_requests.append("forge"), ""),
@@ -504,6 +504,17 @@ class SyncPathsTest(_SyncCase):
                 self.events.append,
                 env={},
             )
+        self.assertEqual(outcomes, [SyncOutcome(str(root), "", "failed", 0, "error")])
+        registered = _git_repo(self.tmp / "registered", "git@host:o/other.git")
+        self.store.upsert_repo("o", "other", str(registered), "")
+        collision = _git_repo(self.tmp / "collision", "git@other-host:o/other.git")
+        before_collision = self.store.repos()
+        with self.assertRaisesRegex(RepoResolveError, "충돌"):
+            register_repo(self.store, RepoRef(str(collision), "o", "other", "", ()), {})
+        collision_outcomes = self._sync_paths([str(collision)])
+        self.assertEqual(self.store.repos(), before_collision)
+        self.assertEqual(collision_outcomes, [SyncOutcome(str(collision), "", "failed", 0, "error")])
+        self.assertEqual((self.forge.calls, self.pm.calls), (0, 0))
         shutil.rmtree(root)
         sync_paths(
             self.store,
