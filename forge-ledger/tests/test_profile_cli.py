@@ -20,9 +20,12 @@ class ProfileCliTests(unittest.TestCase):
             config = root / "profiles.yml"
             state_dir = root / "state"
             (token,) = (secrets.token_hex(16),)
-            env = {"FORGE_LEDGER_PROFILES_FILE": str(config), "FORGE_LEDGER_STATE_DIR": str(state_dir),
-                   "SAMPLE_TOKEN": token}
-            profile = f'''profiles:
+            env = {
+                "FORGE_LEDGER_PROFILES_FILE": str(config),
+                "FORGE_LEDGER_STATE_DIR": str(state_dir),
+                "SAMPLE_TOKEN": token,
+            }
+            profile = f"""profiles:
   future:
     storage: repo-ledger
     worklog: off
@@ -51,7 +54,7 @@ class ProfileCliTests(unittest.TestCase):
 rules:
   - path: {repo}
     profile: future
-'''
+"""
             config.write_text(profile, encoding="utf-8")
             requests = []
 
@@ -70,8 +73,17 @@ rules:
                 self.assertIn("gitlab", out)
                 self.assertIn("future", out)
                 self.assertIn("규칙", out)
-                for expected in ("repo-ledger", "off", "session_summary", "auto_sync", "stop_worklog",
-                                 "example-memory", "example-extra", str(config), str(state_dir)):
+                for expected in (
+                    "repo-ledger",
+                    "off",
+                    "session_summary",
+                    "auto_sync",
+                    "stop_worklog",
+                    "example-memory",
+                    "example-extra",
+                    str(config),
+                    str(state_dir),
+                ):
                     self.assertIn(expected, out)
                 self.assertNotIn(token, out)
                 self.assertNotIn("private-instruction", out)
@@ -92,8 +104,7 @@ rules:
                 rc, out, _ = run(["profile", "show", "--repo", str(repo)])
                 self.assertEqual(rc, 0)
                 self.assertIn("저장소 항목", out)
-                rc, out, _ = run(["profile", "show", "--repo", str(repo)],
-                                 {"FORGE_LEDGER_STATE_DIR": str(state_dir)})
+                rc, out, _ = run(["profile", "show", "--repo", str(repo)], {"FORGE_LEDGER_STATE_DIR": str(state_dir)})
                 self.assertEqual(rc, 0)
                 self.assertIn("미지정", out)
 
