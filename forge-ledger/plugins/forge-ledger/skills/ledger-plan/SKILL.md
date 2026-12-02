@@ -13,7 +13,9 @@ description: 신규 착수·큰 기능의 작업 계획서(PRD·구현 문서)�
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show
 ```
 
-판정에 실패하거나 저장 방식이 `agent-memory`이면 스킬을 중단한다. 판정 실패 시 안전한 오류를 알리고, `agent-memory`이면 이 스킬이 지원되지 않음을 알린다. 성공하고 저장 방식이 `repo-ledger`일 때만 계속한다.
+종료 코드가 0이 아니거나 저장 방식이 `agent-memory`이면 스킬을 중단한다. 종료 코드가 0이 아니면 안전한 오류를 알리고, `agent-memory`이면 이 스킬이 지원되지 않음을 알린다. 성공하고 저장 방식이 `repo-ledger`일 때만 계속한다.
+
+`agent-memory`에서도 `ledger decide`·`ledger fact add`는 계속 사용할 수 있다.
 
 프로필 설정 안내는 `${CLAUDE_PLUGIN_ROOT}/docs/profiles.md`를 참고한다.
 

@@ -30,12 +30,14 @@ class SkillTest(unittest.TestCase):
             self.assertIn('${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" ' + verb + " $ARGUMENTS", command)
             self.assertIn("저장하지 못", command)
         self.assertIn("저장하지 못", decide_command)
-        stop_on_failure = "판정에 실패하거나 저장 방식이 `agent-memory`이면"
+        stop_on_failure = "종료 코드가 0이 아니거나 저장 방식이 `agent-memory`이면"
         for command, skill_step in (
             (plan_command, "`ledger-plan` 스킬을 실행한다"),
             (migrate_command, "`ledger-migrate` 스킬을 실행한다"),
         ):
-            self.assertLess(command.index("profile show"), command.index(stop_on_failure))
+            self.assertLess(
+                command.index('${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show'), command.index(stop_on_failure)
+            )
             self.assertLess(command.index(stop_on_failure), command.index(skill_step))
         self.assertNotIn("`ledger-plan` 스킬의 절차와 규칙을 따른다", decide_command)
         for command in (fact_command, log_command, decide_command):

@@ -9,7 +9,7 @@ argument-hint: "new <제목> --key KEY | check [--project KEY] | get KEY DOC | p
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show
 ```
 
-판정에 실패하거나 저장 방식이 `agent-memory`이면 스킬을 중단한다. 판정 실패 시 안전한 오류를 알리고, `agent-memory`이면 이 스킬이 지원되지 않음을 알린다. 성공하고 저장 방식이 `repo-ledger`일 때만 계속한다.
+종료 코드가 0이 아니거나 저장 방식이 `agent-memory`이면 스킬을 중단한다. 종료 코드가 0이 아니면 안전한 오류를 알리고, `agent-memory`이면 이 스킬이 지원되지 않음을 알린다. 성공하고 저장 방식이 `repo-ledger`일 때만 계속한다.
 
 `ledger-plan` 스킬을 실행한다. 그 절차와 규칙을 따른다.
 
