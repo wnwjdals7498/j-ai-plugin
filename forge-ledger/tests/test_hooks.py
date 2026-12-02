@@ -835,6 +835,20 @@ class HooksTest(unittest.TestCase):
         )
         self.assertTrue(self._refresh({**env, "FORGE_LEDGER_PROFILES_FILE": str(profile)})[0])
 
+    def test_refresh_registered_memory_entry_without_plane_projects(self) -> None:
+        (self.repo / ".ledger" / "ledger.yml").unlink()
+        save_registry(self.state_dir, [str(self.repo)])
+        profile = self.tmp_path / "profiles.yml"
+        profile.write_text(
+            "profiles:\n  sample:\n    storage: agent-memory\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            "    instructions:\n      record: [save]\n      search: find\n"
+            f"repos:\n  - path: {self.repo}\n    profile: sample\n    tracker: plane\n    forge: gitea\n"
+            "    plane:\n      projects: []\n"
+        )
+        env = {"FORGE_LEDGER_GITEA_TOKEN": "sample", "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        self.assertTrue(self._refresh(env)[0])
+
     def test_session_summary_for_plane_with_gitlab(self) -> None:
         config = self.repo / ".ledger" / "ledger.yml"
         config.write_text(config.read_text() + "forge: gitlab\n")

@@ -145,7 +145,7 @@ def _refresh_prepared(
     if (
         settings.tracker != "plane"
         or settings.forge != "gitea"
-        or (settings.storage == "agent-memory" and (not settings.has_repo_entry or not settings.projects))
+        or (settings.storage == "agent-memory" and not settings.has_repo_entry)
     ):
         return False
     tracker_env = connection_env(settings.tracker_conn, child_env)
