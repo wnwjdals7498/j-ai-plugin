@@ -16,9 +16,7 @@ if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
 from ledger.ratelimit import default_state_dir  # noqa: E402
-from ledger.flows import Repo  # noqa: E402
 from ledger.profiles import load_profiles  # noqa: E402
-from ledger.settings import select_profile  # noqa: E402
 from ledger.worklog import LocalLog  # noqa: E402
 
 AUTO_INTERVAL_MINUTES = 60
@@ -76,6 +74,9 @@ def main() -> int:
         if project_dir:
             profiles = load_profiles(env)
             if profiles.rules or profiles.repos:
+                from ledger.flows import Repo
+                from ledger.settings import select_profile
+
                 repo = Repo.discover(Path(project_dir))
                 selection = select_profile(repo, profiles, env)
                 profile = profiles.profiles[selection.name]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import builtins
 import json
 import os
 import subprocess
@@ -205,8 +206,10 @@ class StopHookTest(unittest.TestCase):
             tracker.assert_not_called()
             forge.assert_not_called()
             missing_project_dir_env = {k: v for k, v in env.items() if k != "CLAUDE_PROJECT_DIR"}
-            run(missing_project_dir_env)
-            missing_project_dir_git_calls = git.call_args_list
+            git.reset_mock()
+            with patch("ledger.flows.git_toplevel") as top:
+                run(missing_project_dir_env)
+                missing_project_dir_git_calls = git.call_args_list + top.call_args_list
         self.assertEqual((future_off_rc, missing_project_dir_git_calls), (0, []))
         disabled_direct_decision = stop.decide(self.payload, {"FORGE_LEDGER_WORKLOG_AUTO": "off"}, NOW, self.log_store)
         with patch.object(stop, "LocalLog") as local_factory:
@@ -217,9 +220,10 @@ class StopHookTest(unittest.TestCase):
 
         for worklog in ("off", "agent-memory"):
             write_profile(worklog, "off")
-            with patch.object(stop, "LocalLog") as local_factory:
+            with patch.object(stop, "LocalLog") as local_factory, patch.object(Path, "open") as opened:
                 self.assertEqual(run(env), (0, ""))
                 local_factory.assert_not_called()
+                opened.assert_not_called()
         profile.write_text("invalid: [", encoding="utf-8")
         with patch.object(stop, "LocalLog") as local_factory:
             self.assertEqual(run(env), (0, ""))
@@ -240,3 +244,31 @@ class StopHookTest(unittest.TestCase):
             with patch.object(stop, "LocalLog") as local_factory:
                 self.assertEqual(run({**env, key: "off"}), (0, ""))
                 local_factory.assert_not_called()
+
+        write_profile("off", "off")
+        unmatched_rc, unmatched_err = run({**env, "CLAUDE_PROJECT_DIR": str(other)})
+        self.assertEqual(unmatched_rc, 2)
+        self.assertIn("log add --auto --session session-one", unmatched_err)
+
+        content = profile.read_text(encoding="utf-8")
+        profile.write_text(content.replace("rules:\n", "repos:\n"), encoding="utf-8")
+        self.assertEqual(run(env), (0, ""))
+        self.assertEqual(run({**env, "CLAUDE_PROJECT_DIR": str(other)})[0], 2)
+
+        stderr = io.StringIO()
+        original_import = builtins.__import__
+
+        def fail_flows(name, *args, **kwargs):
+            if name == "ledger.flows":
+                raise ImportError("unavailable")
+            return original_import(name, *args, **kwargs)
+
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(self.payload))),
+            patch.dict("os.environ", env, clear=True),
+            redirect_stderr(stderr),
+            patch("builtins.__import__", side_effect=fail_flows) as importer,
+        ):
+            self.assertEqual(stop.main(), 0)
+            self.assertIn("ledger.flows", [call.args[0] for call in importer.call_args_list])
+        self.assertEqual(stderr.getvalue(), "")
