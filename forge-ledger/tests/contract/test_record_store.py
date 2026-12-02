@@ -11,8 +11,7 @@ from ledger.flows import SecretFound
 
 def snapshot(root: Path) -> dict[str, tuple[str, bytes]]:
     return {
-        str(p.relative_to(root)): ("file", p.read_bytes()) if p.is_file() else ("dir", b"")
-        for p in root.rglob("*")
+        str(p.relative_to(root)): ("file", p.read_bytes()) if p.is_file() else ("dir", b"") for p in root.rglob("*")
     }
 
 
