@@ -7,6 +7,7 @@ import stat
 import json
 import tempfile
 import unittest
+import uuid
 from datetime import datetime, timezone
 from http.client import IncompleteRead
 from unittest.mock import patch
@@ -57,6 +58,7 @@ class LogCliTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.env = {
             "FORGE_LEDGER_STATE_DIR": self.tmp.name,
+            "FORGE_LEDGER_PROFILES_FILE": str(Path(self.tmp.name) / "absent.yml"),
             "FORGE_LEDGER_PLANE_WORKSPACE": "forge",
             "FORGE_LEDGER_WORKLOG_HOST": "machine",
         }
@@ -279,3 +281,209 @@ class LogCliTest(unittest.TestCase):
         with patch.object(self.store, "ensure_project", side_effect=PlaneError("서버 거부")):
             self.assertEqual(self.run_cmd("init"), 1)
         self.assertEqual(self.err.getvalue(), "Plane 작업 실패: 서버 거부\n")
+
+    def test_log_destination_uses_cwd_and_sync_only_sends_old_plane_entry(self):
+        root = Path(self.tmp.name) / "repo"
+        root.mkdir()
+        profiles = Path(self.tmp.name) / "profiles.yml"
+        profiles.write_text(
+            f"""profiles:
+  memory:
+    storage: repo-ledger
+    worklog: agent-memory
+    tracker:
+      kind: linear
+      workspace: sample
+    forge:
+      kind: gitlab
+    instructions:
+      record:
+        - "{{repo}} {{kind}} 저장"
+      search: "{{repo}} 기록 찾기"
+rules:
+  - path: "{root}"
+    profile: memory
+""",
+            encoding="utf-8",
+        )
+        self.env["FORGE_LEDGER_PROFILES_FILE"] = str(profiles)
+        old = new_entry("기존 개인 기록", source="manual", env=self.env, now=NOW)
+        local = LocalLog(Path(self.tmp.name))
+        local.append(old)
+        before = {
+            p.relative_to(self.tmp.name): p.read_bytes()
+            for p in (Path(self.tmp.name) / "worklog").rglob("*")
+            if p.is_file()
+        }
+        with patch("ledger.logcli.Path.cwd", return_value=root):
+            rc = self.run_cmd("add", "새 기록", "--repo", "display", "--session", "session-marker")
+            out = self.out.getvalue()
+            after = {
+                p.relative_to(self.tmp.name): p.read_bytes()
+                for p in (Path(self.tmp.name) / "worklog").rglob("*")
+                if p.is_file()
+            }
+            self.assertEqual((rc, after, list(self.store.comments)), (0, before, []))
+            self.assertIn("작업 일지", out)
+            self.assertNotIn("session-marker", out)
+            self.assertEqual(self.run_cmd("sync"), 0)
+            self.assertEqual(list(self.store.comments), [old.id])
+            marked = json.loads((Path(self.tmp.name) / "worklog" / "sent.json").read_text())
+            self.assertEqual(list(marked), [old.id])
+            self.assertNotIn("새 기록", repr(self.store.comments))
+
+    def test_profile_worklog_matrix_and_standard_environment(self):
+        root = Path(self.tmp.name) / "repo"
+        root.mkdir()
+        path = Path(self.tmp.name) / "profiles.yml"
+        self.env["FORGE_LEDGER_PROFILES_FILE"] = str(path)
+        for storage in ("repo-ledger", "agent-memory"):
+            for destination in ("plane", "agent-memory", "off"):
+                with self.subTest(storage=storage, destination=destination):
+                    path.write_text(
+                        f"""profiles:
+  example:
+    storage: {storage}
+    worklog: {destination}
+    tracker:
+      kind: linear
+      workspace: sample
+    forge:
+      kind: gitlab
+    instructions:
+      record:
+        - "{{repo}} {{kind}} 저장"
+      search: "{{repo}} 검색"
+rules:
+  - path: "{root}"
+    profile: example
+""",
+                        encoding="utf-8",
+                    )
+                    seen = []
+
+                    def snapshot():
+                        roots = (root, Path(self.tmp.name) / "worklog")
+                        return {
+                            (str(base), str(p.relative_to(base))): p.read_bytes() if p.is_file() else None
+                            for base in roots
+                            if base.exists()
+                            for p in (base, *base.rglob("*"))
+                        }
+
+                    before = snapshot()
+                    args_list = [
+                        ("add", "기록", "--repo", "표시", "--item", "ITEM", "--at", "2026-11-26T10:00:00+03:00"),
+                        ("show",),
+                        ("init",),
+                    ]
+                    with patch("ledger.logcli.Path.cwd", return_value=root):
+                        for argv in args_list:
+                            out, err = io.StringIO(), io.StringIO()
+                            args = _build_parser().parse_args(["log", *argv])
+                            rc = run_log(
+                                args,
+                                self.env,
+                                now=lambda: NOW,
+                                out=out,
+                                err=err,
+                                make_store=lambda env: seen.append(dict(env)) or self.store,
+                            )
+                            self.assertEqual((rc, err.getvalue()), (0, ""))
+                            if destination == "agent-memory" and argv[0] == "add":
+                                for value in ("기록", "표시", "ITEM", "2026-11-26T10:00:00+03:00"):
+                                    self.assertIn(value, out.getvalue())
+                            if destination == "agent-memory" and argv[0] == "show":
+                                self.assertIn("검색", out.getvalue())
+                            if destination == "off" and argv[0] != "init":
+                                self.assertIn("일지를 쓰지 않습니다", out.getvalue())
+                    if destination == "plane":
+                        self.assertEqual(seen, [self.env] * 3)
+                    else:
+                        self.assertEqual(seen, [])
+                        self.assertEqual(snapshot(), before)
+
+    def test_memory_notice_secret_and_broken_profile_do_not_write(self):
+        from ledger.errors import SecretFound
+
+        root = Path(self.tmp.name) / "repo"
+        root.mkdir()
+        path = Path(self.tmp.name) / "profiles.yml"
+        self.env["FORGE_LEDGER_PROFILES_FILE"] = str(path)
+        path.write_text(
+            f"""profiles:
+  example:
+    storage: agent-memory
+    worklog: agent-memory
+    tracker:
+      kind: linear
+      workspace: sample
+    forge:
+      kind: gitlab
+    instructions:
+      record:
+        - "저장"
+      search: "찾기"
+rules:
+  - path: "{root}"
+    profile: example
+""",
+            encoding="utf-8",
+        )
+        with patch("ledger.logcli.Path.cwd", return_value=root):
+            with patch("ledger.logcli.record_notice", side_effect=SecretFound("raw-sensitive-value")):
+                self.assertEqual(self.run_cmd("add", "정상 기록"), 1)
+                self.assertEqual(self.out.getvalue(), "")
+                self.assertTrue(self.err.getvalue().startswith("기록 거부:"))
+                self.assertNotIn("raw-sensitive-value", self.err.getvalue())
+            self.assertFalse((Path(self.tmp.name) / "worklog").exists())
+            path.write_text("profiles: [broken", encoding="utf-8")
+            for command in ("sync", "show", "init"):
+                self.assertEqual(self.run_cmd(command), 1)
+                self.assertNotIn("broken", self.err.getvalue())
+            self.assertFalse((Path(self.tmp.name) / "worklog").exists())
+            self.assertEqual(self.store.comments, {})
+
+    def test_memory_search_length_and_newline_validation(self):
+        root = Path(self.tmp.name) / "repo"
+        root.mkdir()
+        path = Path(self.tmp.name) / "profiles.yml"
+        self.env["FORGE_LEDGER_PROFILES_FILE"] = str(path)
+        for search, rc in (("x" * 512, 0), ("x" * 513, 1), ("{repo}", 1)):
+            actual_root = root if search != "{repo}" else Path(self.tmp.name) / "newline\nname"
+            actual_root.mkdir(exist_ok=True)
+            path.write_text(
+                f"""profiles:
+  example:
+    storage: repo-ledger
+    worklog: agent-memory
+    tracker:
+      kind: plane
+    forge:
+      kind: gitea
+    instructions:
+      record:
+        - "저장"
+      search: "{search}"
+rules:
+  - path: "{self.tmp.name}"
+    profile: example
+""",
+                encoding="utf-8",
+            )
+            with patch("ledger.logcli.Path.cwd", return_value=actual_root):
+                self.assertEqual(self.run_cmd("show"), rc)
+                if rc == 0:
+                    self.assertEqual(self.out.getvalue(), search + "\n")
+
+    def test_service_errors_redact_standard_connection_values(self):
+        sample_value = uuid.uuid4().hex
+        self.env["FORGE_LEDGER_PLANE_TOKEN"] = sample_value
+        with patch.object(self.store, "post_entry", side_effect=PlaneError("rejected " + sample_value)):
+            self.assertEqual(self.run_cmd("add", "작업"), 0)
+        self.assertNotIn(sample_value, self.err.getvalue())
+        self.assertIn("[REDACTED]", self.err.getvalue())
+        with patch.object(self.store, "ensure_project", side_effect=PlaneError("rejected " + sample_value)):
+            self.assertEqual(self.run_cmd("init"), 1)
+        self.assertNotIn(sample_value, self.err.getvalue())
+        self.assertIn("[REDACTED]", self.err.getvalue())
