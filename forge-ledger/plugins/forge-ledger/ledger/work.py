@@ -381,7 +381,7 @@ def render_next(
     hint = store.search_hint() if decisions is None and facts is None else None
     sections[2] = decisions or []
     sections[3] = facts or []
-    headings = ("점유 중", "착수 가능", "최근 결정", "최근 사실")
+    headings: tuple[str, ...] = ("점유 중", "착수 가능", "최근 결정", "최근 사실")
     if hint is not None:
         sections = sections[:2]
         headings = headings[:2]
