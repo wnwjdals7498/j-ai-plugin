@@ -1,6 +1,8 @@
 """서비스 종류와 무관한 오류 계층."""
 
+import re
 from typing import Mapping, Sequence
+from urllib.parse import urlsplit
 
 from ledger.profiles import Connection
 from ledger.secrets import find_secrets
@@ -10,16 +12,30 @@ def redact_connection_error(message: str, env: Mapping[str, str], connections: S
     values = {
         env.get("FORGE_LEDGER_PLANE_TOKEN", ""),
         env.get("FORGE_LEDGER_GITEA_TOKEN", ""),
-        env.get("FORGE_LEDGER_PLANE_URL", ""),
-        env.get("FORGE_LEDGER_GITEA_URL", ""),
     }
+    urls = {env.get("FORGE_LEDGER_PLANE_URL", ""), env.get("FORGE_LEDGER_GITEA_URL", "")}
     for conn in connections:
-        values.add(conn.url)
+        urls.add(conn.url)
         if conn.token_env:
             values.add(env.get(conn.token_env, ""))
+    hosts = set()
+    for url in urls:
+        url = url.strip()
+        if url:
+            values.update((url, url.rstrip("/")))
+            try:
+                hosts.add(urlsplit(url).netloc)
+            except ValueError:
+                pass
     single = " ".join(message.splitlines()).strip()
-    for value in sorted((v.strip() for v in values if v.strip()), key=len, reverse=True):
-        single = single.replace(value, "[REDACTED]")
+    alternatives = [(v.strip(), False) for v in values if v.strip()]
+    alternatives.extend((host, True) for host in hosts if host and host not in values)
+    alternatives.sort(key=lambda item: len(item[0]), reverse=True)
+    patterns = [
+        rf"(?<![\w.-]){re.escape(value)}(?![\w.-])" if is_host else re.escape(value) for value, is_host in alternatives
+    ]
+    if patterns:
+        single = re.sub("|".join(patterns), "[REDACTED]", single)
     if find_secrets(single):
         return "오류 메시지에 민감 정보가 포함되어 생략함"
     return single or "알 수 없는 오류"

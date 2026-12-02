@@ -36,10 +36,29 @@ class ErrorTest(unittest.TestCase):
         message = str(ServiceError(custom_value + "\n" + fake_server.base_url))
         safe_message = redact_connection_error(message, env, [conn])
         self.assertNotIn(custom_value, safe_message)
+        self.assertNotIn("-long", safe_message)
         self.assertNotIn(fake_server.base_url, safe_message)
         self.assertNotIn("\n", safe_message)
         self.assertEqual(env, before_env)
         self.assertEqual(redact_connection_error("안전한 오류", {}, []), "안전한 오류")
+
+    def test_redacts_url_variants_without_masking_unrelated_text(self):
+        url = "https://" + "h.example:8443/"
+        address = url.rstrip("/")
+        host = "h.example:8443"
+        for env, connections in (
+            ({}, [Connection("plane", url)]),
+            ({"FORGE_LEDGER_PLANE_URL": url}, []),
+            ({"FORGE_LEDGER_GITEA_URL": url}, []),
+        ):
+            with self.subTest(env=env, connections=connections):
+                safe = redact_connection_error(f"{url} {address} {host}", env, connections)
+                self.assertEqual(safe, "[REDACTED] [REDACTED] [REDACTED]")
+        self.assertEqual(redact_connection_error("안전한 오류", {}, [Connection("plane")]), "안전한 오류")
+        self.assertEqual(redact_connection_error("safe cat", {}, [Connection("plane", "https://a/")]), "safe cat")
+        self.assertEqual(
+            redact_connection_error("host a failed", {}, [Connection("plane", "https://a/")]), "host [REDACTED] failed"
+        )
 
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()

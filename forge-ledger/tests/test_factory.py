@@ -18,6 +18,32 @@ PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger"
 
 
 class FactoryTest(unittest.TestCase):
+    def test_make_pm_uses_selected_connection_and_workspace_fallback(self) -> None:
+        other = FakePlaneServer()
+        self.addCleanup(other.close)
+        env = {**self.env, "CUSTOM_TOKEN": "-".join(("selected", "token"))}
+        before = dict(env)
+        conn = Connection("plane", other.base_url, "selected-workspace", "CUSTOM_TOKEN")
+        settings = replace(resolve_settings(Path(env["FORGE_LEDGER_STATE_DIR"]), env), tracker_conn=conn)
+        client, url = make_pm(settings, env, "fallback-ws")
+        self.assertEqual(url, other.base_url)
+        assert client is not None
+        client.list_projects()
+        self.assertIn("selected-workspace", other.requests[-1].path)
+        self.assertEqual(other.requests[-1].headers.get("X-API-Key"), env["CUSTOM_TOKEN"])
+        settings = replace(settings, tracker_conn=replace(conn, workspace=""))
+        client, url = make_pm(settings, env, "fallback-ws")
+        self.assertEqual(url, other.base_url)
+        assert client is not None
+        client.list_projects()
+        self.assertIn("fallback-ws", other.requests[-1].path)
+        self.assertEqual(other.requests[-1].headers.get("X-API-Key"), env["CUSTOM_TOKEN"])
+        missing = {key: value for key, value in env.items() if key != "CUSTOM_TOKEN"}
+        self.assertEqual(make_pm(settings, missing, "fallback-ws"), (None, other.base_url))
+        self.assertEqual(self.server.requests, [])
+        self.assertEqual(len(other.requests), 2)
+        self.assertEqual(env, before)
+
     def test_custom_token_never_falls_back_to_standard(self) -> None:
         conn = Connection("plane", url=self.server.base_url, token_env="CUSTOM_TOKEN")
         before_env = dict(self.env)
