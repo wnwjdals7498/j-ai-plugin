@@ -1,0 +1,119 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from ledger.settings import resolve_settings
+
+
+class RepoSettingsTests(unittest.TestCase):
+    def test_storage_authority_and_future_kinds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {"HOME": tmp, "FORGE_LEDGER_PLANE_WORKSPACE": "standard"}
+            default = root / "default"
+            default.mkdir()
+            s = resolve_settings(default, env)
+            self.assertEqual((s.profile, s.storage, s.worklog), ("default", "repo-ledger", "plane"))
+            memory_repo = root / "memory"
+            memory_repo.mkdir()
+            future_repo = root / "future"
+            future_repo.mkdir()
+            file_repo = root / "file"
+            file_repo.mkdir()
+            manual_repo = root / "manual"
+            manual_repo.mkdir()
+            rules_repo = root / "rules"
+            rules_repo.mkdir()
+            path = root / "profiles.yml"
+            env["FORGE_LEDGER_PROFILES_FILE"] = str(path)
+            path.write_text(f'''profiles:
+  mem:
+    storage: agent-memory
+    worklog: agent-memory
+    tracker:
+      kind: plane
+    forge:
+      kind: gitea
+    instructions:
+      record: ["record {{repo}}"]
+      search: "find {{repo}}"
+  future:
+    storage: agent-memory
+    worklog: off
+    tracker:
+      kind: linear
+      workspace: future
+    forge:
+      kind: gitlab
+    instructions:
+      record: ["record {{repo}}"]
+      search: "find {{repo}}"
+  file:
+    storage: repo-ledger
+    worklog: plane
+    tracker:
+      kind: plane
+      workspace: profile
+    forge:
+      kind: gitea
+rules:
+  - path: {rules_repo}
+    profile: mem
+  - path: {future_repo}
+    profile: future
+repos:
+  - path: {memory_repo}
+    profile: mem
+    tracker: plane
+    forge: gitea
+    plane:
+      projects:
+        - key: APP
+          title: App
+  - path: {manual_repo}
+    profile: mem
+    tracker: plane
+    forge: gitea
+    plane:
+      projects:
+        - key: APP
+          title: App
+  - path: {file_repo}
+    profile: file
+''', encoding="utf-8")
+            (file_repo / ".ledger").mkdir()
+            (file_repo / ".ledger" / "ledger.yml").write_text(
+                "method_version: 1\nplane:\n  workspace: ledger\n  projects:\n    - key: APP\n      title: App\n", encoding="utf-8"
+            )
+            memory = resolve_settings(memory_repo, env)
+            self.assertEqual(tuple(p.key for p in memory.projects), ("APP",))
+            rule_only = resolve_settings(rules_repo, env)
+            self.assertFalse(rule_only.has_repo_entry)
+            self.assertEqual(rule_only.projects, ())
+            future = resolve_settings(future_repo, env)
+            self.assertEqual((future.tracker, future.forge), ("linear", "gitlab"))
+            self.assertEqual((future.storage, future.worklog), ("agent-memory", "off"))
+            file_settings = resolve_settings(file_repo, env)
+            self.assertEqual((file_settings.tracker_conn.workspace, file_settings.hub_workspace), ("profile", "ledger"))
+            manual = resolve_settings(manual_repo, env)
+            self.assertEqual((manual.hub_workspace, manual.search_line), ("standard", "find manual"))
+
+    def test_config_errors_and_exact_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {"HOME": tmp}
+            ledger = root / ".ledger"
+            ledger.mkdir()
+            config = ledger / "ledger.yml"
+            config.symlink_to(root / "missing")
+            with self.assertRaises(ValueError):
+                resolve_settings(root, env, exact_root=True)
+            config.unlink()
+            config.write_text("method_version: 1\ntracker: nonsense\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                resolve_settings(root, env, exact_root=True)
+            config.write_text("method_version: 1\ntracker: linear\nforge: gitlab\nlinear:\n"
+                              "  workspace: file\n  team: APP\n  projects:\n"
+                              "    - key: id\n      title: App\n", encoding="utf-8")
+            result = resolve_settings(root, env, exact_root=True)
+            self.assertEqual((result.tracker, result.forge, result.hub_workspace), ("linear", "gitlab", "file"))

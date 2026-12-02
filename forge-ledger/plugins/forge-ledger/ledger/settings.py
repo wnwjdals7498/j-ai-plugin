@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess  # nosec B404 # 로컬 git 조회
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
 from ledger.flows import Repo
-from ledger.profiles import ProfileFile, RepoEntry
+from ledger.config import PlaneProject, load_settings_config_text
+from ledger.profiles import (Connection, HookPolicy, Instructions, ProfileFile, RepoEntry, load_profiles,
+                             profiles_path, render_search_hint)
+from ledger.ratelimit import default_state_dir
 
 
 @dataclass(frozen=True)
@@ -121,3 +125,82 @@ def select_profile(repo: Repo, file: ProfileFile, env: Mapping[str, str]) -> Sel
     if names:
         return Selection(next(iter(names)), "rule")
     return Selection("default", "default")
+
+
+@dataclass(frozen=True)
+class RepoSettings:
+    repo: Repo
+    profile: str
+    reason: str
+    storage: str
+    tracker: str
+    tracker_conn: Connection
+    forge: str
+    forge_conn: Connection
+    hub_workspace: str
+    projects: tuple[PlaneProject, ...]
+    worklog: str
+    hooks: HookPolicy
+    instructions: Instructions
+    search_line: Optional[str]
+    secret_check_mcp: tuple[str, ...]
+    config_path: Optional[Path]
+    state_dir: Path
+    has_repo_entry: bool
+
+
+def _read_config(path: Path) -> Optional[str]:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("repository config is not a regular file")
+            return stream.read().decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("cannot read repository config") from exc
+
+
+def resolve_settings(
+    start: Path, env: Mapping[str, str], *, exact_root: bool = False, strict_config: bool = False
+) -> RepoSettings:
+    repo = Repo.at(start) if exact_root else Repo.discover(start, strict_config=strict_config)
+    profiles = load_profiles(env)
+    selection = select_profile(repo, profiles, env)
+    profile = profiles.profiles[selection.name]
+    path = repo.root / ".ledger" / "ledger.yml"
+    tracker = profile.tracker_conn.kind
+    forge = profile.forge_conn.kind
+    projects: tuple[PlaneProject, ...] = ()
+    workspace = ""
+    tracker_conn = profile.tracker_conn
+    if tracker == "plane" and not tracker_conn.workspace:
+        tracker_conn = replace(tracker_conn, workspace=env.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip())
+    if profile.storage == "agent-memory":
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("repository config conflicts with agent-memory")
+        if selection.entry is not None:
+            projects = selection.entry.projects
+            workspace = tracker_conn.workspace
+    else:
+        text = _read_config(path)
+        if text is not None:
+            config = load_settings_config_text(text)
+            tracker, forge = config.tracker, config.forge
+            if selection.name != "default" and (tracker != profile.tracker_conn.kind or forge != profile.forge_conn.kind):
+                raise ValueError("repository config conflicts with profile")
+            projects = tuple(config.projects)
+            workspace = config.workspace
+    search = render_search_hint(profile.instructions, repo.name) if profile.instructions.search else None
+    return RepoSettings(
+        repo, selection.name, selection.reason, profile.storage, tracker, tracker_conn, forge, profile.forge_conn,
+        workspace, projects, profile.worklog, profile.hooks, profile.instructions, search,
+        profiles.secret_check_mcp, profiles_path(env), default_state_dir(env), selection.entry is not None,
+    )

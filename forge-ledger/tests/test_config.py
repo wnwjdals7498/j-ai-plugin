@@ -10,6 +10,7 @@ from ledger.config import (
     PlaneProject,
     load_config,
     load_config_text,
+    load_settings_config_text,
     render_config,
     save_config,
 )
@@ -52,6 +53,16 @@ class ConfigTest(unittest.TestCase):
         ):
             with self.subTest(line=line), self.assertRaisesRegex(MiniYamlError, re.escape(message)):
                 load_config_text(base + line + "\n")
+
+    def test_future_settings_and_invalid_blocks(self) -> None:
+        text = ("method_version: 1\ntracker: linear\nforge: gitlab\nlinear:\n"
+                "  workspace: future\n  team: APP\n  projects:\n    - key: id\n      title: App\n")
+        cfg = load_settings_config_text(text)
+        self.assertEqual((cfg.tracker, cfg.forge, cfg.workspace), ("linear", "gitlab", "future"))
+        for broken in (text + "plane:\n  workspace: x\n", text.replace("tracker: linear", "tracker: unknown"),
+                       text.replace("    - key: id\n      title: App\n", "")):
+            with self.subTest(broken=broken), self.assertRaises(MiniYamlError):
+                load_settings_config_text(broken)
 
     def test_load_sample(self) -> None:
         cfg = load_config_text(SAMPLE)

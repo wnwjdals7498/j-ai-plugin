@@ -7,6 +7,7 @@ from typing import Any
 from ledger.miniyaml import MiniYamlError, loads
 
 _TOP_KEYS = {"method_version", "plane", "screens", "hub", "tracker", "forge"}
+_SETTINGS_TOP_KEYS = _TOP_KEYS | {"linear"}
 _PLANE_KEYS = {"workspace", "projects"}
 _PROJECT_KEYS = {"key", "title", "default"}
 _SCREENS_KEYS = {"tool", "team", "files"}
@@ -70,8 +71,17 @@ def _optional_str(mapping: dict[str, Any], key: str, default: str, dotted: str) 
 
 def load_config_text(text: str) -> LedgerConfig:
     """Parse and validate a `ledger.yml` string."""
+    return _load_config_text(text, future=False)
+
+
+def load_settings_config_text(text: str) -> LedgerConfig:
+    """Parse repository settings, including known future adapters."""
+    return _load_config_text(text, future=True)
+
+
+def _load_config_text(text: str, *, future: bool) -> LedgerConfig:
     raw = loads(text)
-    _check_allowed_keys(raw, _TOP_KEYS, "")
+    _check_allowed_keys(raw, _SETTINGS_TOP_KEYS if future else _TOP_KEYS, "")
 
     if "method_version" not in raw:
         raise MiniYamlError("missing required key: method_version")
@@ -79,12 +89,23 @@ def load_config_text(text: str) -> LedgerConfig:
     if isinstance(mv, bool) or not isinstance(mv, int):
         raise MiniYamlError("expected integer for method_version")
 
-    raw_plane = raw.get("plane")
+    tracker = _optional_str(raw, "tracker", "plane", "tracker") if future else "plane"
+    forge = _optional_str(raw, "forge", "gitea", "forge") if future else "gitea"
+    if future:
+        for key, value, allowed in (("tracker", tracker, ("plane", "linear")), ("forge", forge, ("gitea", "gitlab"))):
+            if value not in allowed:
+                raise MiniYamlError(f"알 수 없는 값: {key}: {value}")
+        if ("linear" if tracker == "plane" else "plane") in raw:
+            raise MiniYamlError("conflicting tracker blocks")
+    block_name = tracker if future else "plane"
+    raw_plane = raw.get(block_name)
     if not isinstance(raw_plane, dict):
         raise MiniYamlError("missing or invalid mapping for plane")
-    _check_allowed_keys(raw_plane, _PLANE_KEYS, "plane")
+    _check_allowed_keys(raw_plane, _PLANE_KEYS | ({"team"} if block_name == "linear" else set()), block_name)
 
-    workspace = _require_str(raw_plane, "workspace", "plane.workspace")
+    workspace = _require_str(raw_plane, "workspace", f"{block_name}.workspace")
+    if block_name == "linear":
+        _require_str(raw_plane, "team", "linear.team")
 
     raw_projects = raw_plane.get("projects", [])
     if raw_projects == {}:
@@ -104,6 +125,9 @@ def load_config_text(text: str) -> LedgerConfig:
             raise MiniYamlError("expected boolean for plane.projects[].default")
         projects.append(PlaneProject(key=p_key, title=p_title, default=p_default))
 
+    if block_name == "linear" and len(projects) != 1:
+        raise MiniYamlError("linear.projects must contain exactly one project")
+
     raw_screens = raw.get("screens", {})
     if not isinstance(raw_screens, dict):
         raise MiniYamlError("expected mapping for screens")
@@ -120,13 +144,13 @@ def load_config_text(text: str) -> LedgerConfig:
     hub = _optional_str(raw, "hub", "", "hub")
     tracker = _optional_str(raw, "tracker", "plane", "tracker")
     forge = _optional_str(raw, "forge", "gitea", "forge")
-    for key, value, supported, future in (
+    for key, value, supported, future_kind in (
         ("tracker", tracker, "plane", "linear"),
         ("forge", forge, "gitea", "gitlab"),
     ):
-        if value == future:
+        if value == future_kind and not future:
             raise MiniYamlError(f"아직 지원하지 않음: {key}: {value}")
-        if value != supported:
+        if value != supported and not (future and value == future_kind):
             raise MiniYamlError(f"알 수 없는 값: {key}: {value}")
 
     return LedgerConfig(
