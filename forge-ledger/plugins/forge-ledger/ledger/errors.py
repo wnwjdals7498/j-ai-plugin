@@ -1,8 +1,32 @@
 """서비스 종류와 무관한 오류 계층."""
 
+from typing import Mapping, Sequence
+
+from ledger.profiles import Connection
+from ledger.secrets import find_secrets
+
+
+def redact_connection_error(message: str, env: Mapping[str, str], connections: Sequence[Connection]) -> str:
+    values = {
+        env.get("FORGE_LEDGER_PLANE_TOKEN", ""),
+        env.get("FORGE_LEDGER_GITEA_TOKEN", ""),
+        env.get("FORGE_LEDGER_PLANE_URL", ""),
+        env.get("FORGE_LEDGER_GITEA_URL", ""),
+    }
+    for conn in connections:
+        values.add(conn.url)
+        if conn.token_env:
+            values.add(env.get(conn.token_env, ""))
+    single = " ".join(message.splitlines()).strip()
+    for value in sorted((v.strip() for v in values if v.strip()), key=len, reverse=True):
+        single = single.replace(value, "[REDACTED]")
+    if find_secrets(single):
+        return "오류 메시지에 민감 정보가 포함되어 생략함"
+    return single or "알 수 없는 오류"
+
 
 class ServiceError(Exception):
-    """서비스 요청 실패."""
+    """서비스 요청 실패. 문구에 주소·토큰을 넣지 않는다."""
 
 
 class AuthError(ServiceError):
