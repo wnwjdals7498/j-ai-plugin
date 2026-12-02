@@ -366,6 +366,16 @@ repos:
         self.assertEqual(rows[0].local_paths, tuple(sorted((str(self.repo), str(moved)))))
         self.assertEqual(load_registry(self.state_dir), sorted((str(self.repo), str(moved))))
 
+    def test_move_without_current_forge_url_skips_forge(self) -> None:
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
+        shutil.rmtree(self.repo)
+        moved = self._git_repo("moved", "git@host:o/n.git")
+        env = {key: value for key, value in self.env.items() if key != "FORGE_LEDGER_GITEA_URL"}
+        rc, out, err = self._cli("sync", "--repo", str(moved), env=env)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, "o/n gitea: skipped (no_token)\n")
+        self.assertEqual(load_registry(self.state_dir), sorted((str(self.repo), str(moved))))
+
     def test_move_without_sync_history_reuses_existing_row(self) -> None:
         from ledger.hubstore import HubStore
 
@@ -457,6 +467,14 @@ repos:
         self.assertEqual(rc, 2)
         self.assertIn("o/n gitea: ok", out)
         self.assertIn(f"{sibling} -: failed", out)
+
+    def test_full_sync_reports_invalid_standard_connection(self) -> None:
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
+        for profile in (self.tmp / "absent.yml", self._profiles([])):
+            for key in ("FORGE_LEDGER_GITEA_URL", "FORGE_LEDGER_PLANE_URL"):
+                with self.subTest(profile=profile.name, key=key):
+                    env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile), key: "no-scheme"}
+                    self.assertEqual(self._cli("sync", env=env), (1, "", f"설정 오류: {key}\n"))
 
     def test_invalid_named_connection_does_not_stop_other_registered_paths(self) -> None:
         bad = self._git_repo("bad-connection", "git@host:o/bad.git")

@@ -382,8 +382,11 @@ def _check_previous_sources(
         ("forge", settings.forge_conn.url if settings else "", "FORGE_LEDGER_GITEA_URL"),
         ("tracker", settings.tracker_conn.url if settings else "", "FORGE_LEDGER_PLANE_URL"),
     ):
+        url = (override or env.get(key, "")).strip()
+        if not url:
+            continue
         source = store.last_source(repo_id, role)
-        if source is not None and source[1] != url_digest((override or env.get(key, "")).strip()):
+        if source is not None and source[1] != url_digest(url):
             raise RepoResolveError("저장소 등록 충돌: 같은 이름의 다른 연결은 지원하지 않습니다")
 
 
@@ -617,6 +620,12 @@ def sync_paths(
             else:
                 forge, forge_url = make_forge_settings(settings) if make_forge_settings else forge_for()
                 pm, pm_url = make_pm_settings(settings) if make_pm_settings else pm_for(ref.tracker_workspace)
+        except (RepoResolveError, OSError, ValueError, ServiceError):
+            if explicit or settings.profile == "default":
+                raise
+            outcomes.append(path_failure(path, now, log))
+            continue
+        try:
             outcomes.extend(sync_repo(store, ref, forge, forge_url, pm, pm_url, now, log, env, settings=settings))
         except (RepoResolveError, OSError, ValueError, ServiceError):
             if explicit:
