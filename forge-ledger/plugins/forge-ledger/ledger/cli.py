@@ -19,6 +19,7 @@ from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
 from ledger.factory import make_tracker
 from ledger.documents import UnitDocSource
+from ledger.profiles import Connection
 from ledger.secrets import find_secrets
 from ledger.settings import guard_command, resolve_settings
 
@@ -275,7 +276,7 @@ def main(
             _emit_error(str(exc), token)
             return 1
 
-    connections = []
+    connections: list[Connection] = []
 
     def emit(message: str) -> None:
         _emit_error(redact_connection_error(message, effective_env, connections), token)
