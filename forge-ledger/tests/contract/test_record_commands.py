@@ -78,12 +78,20 @@ class DocumentExampleTest(unittest.TestCase):
                 "FORGE_LEDGER_PLANE_WORKSPACE": "forge",
                 "FORGE_LEDGER_PLANE_TOKEN": "fixture",
             }
+            before = snapshot(repo)
             for args, expected in ((["profile", "show"], "sample"), (["fact", "add", "문서 예시"], "문서 예시")):
                 out, err = io.StringIO(), io.StringIO()
                 with redirect_stdout(out), redirect_stderr(err):
                     rc = main(["--repo", str(repo), *args], env)
                 self.assertEqual(rc, 0, err.getvalue())
                 self.assertIn(expected, out.getvalue())
+                lines = out.getvalue().splitlines()
+                if args[0] == "profile":
+                    self.assertIn("프로필: sample (저장소 항목)", lines)
+                    self.assertIn("저장 방식: agent-memory", lines)
+                else:
+                    self.assertEqual(lines[0], "forge-ledger: 파일에 쓰지 않았다. 아직 저장되지 않은 기록이다.")
+                self.assertEqual(snapshot(repo), before)
 
 
 def json_string_fields(value):
@@ -156,6 +164,7 @@ class RecordCommandsTest(unittest.TestCase):
                 offsets = (len(self.plane.requests), len(standard.requests))
                 result = self.run_cli(*args)
                 self.assertEqual((result[0], result[1]), (expected, ""), result)
+                self.assertIn("기록 거부: plane_token" if args[0] == "log" else "비밀값 감지: plane_token", result[2])
                 self.assertEqual((len(self.plane.requests), len(standard.requests)), offsets)
 
         standard = self.plane
@@ -184,17 +193,23 @@ class RecordCommandsTest(unittest.TestCase):
         self.assertIn("계약 결정", (self.repo / ".ledger/history.md").read_text(encoding="utf-8"))
         self.assertIn("기록:", results[2][1])
         self.assertIn("계약 작업", results[3][1])
+        self.assertEqual(file_pending, 0)
         self.assertIn(f"전송 {file_pending}건, 미전송 0건", results[4][1])
         self.assertIn("결정 기록 완료: D-", results[1][1])
         self.assertIn("plane:SAMPM-", (self.repo / ".ledger/history.md").read_text(encoding="utf-8"))
         self.assertEqual(len([r for r in file_requests[1] if r.method == "PATCH"]), 1)
-        self.assertTrue(
-            any(
-                r.method == "POST" and r.json.get("external_source") == "forge-ledger-worklog"
-                for r in file_requests[2]
-                if isinstance(r.json, dict)
-            )
-        )
+        file_comments = [
+            parse_comment(r.json, "forge")
+            for r in file_requests[2]
+            if r.method == "POST" and isinstance(r.json, dict) and "comment_html" in r.json
+        ]
+        self.assertEqual(len(file_comments), 1)
+        self.assertIsNotNone(file_comments[0])
+        self.assertEqual(file_comments[0].text, "계약 일지")
+        sync_comments = [
+            r for r in file_requests[4] if r.method == "POST" and isinstance(r.json, dict) and "comment_html" in r.json
+        ]
+        self.assertEqual(len(sync_comments), file_pending)
         self.assertNotEqual(file_snapshots[0][0], file_snapshots[1][0])
         standard = self.plane
         if split:
@@ -249,6 +264,7 @@ repos:
             rejected = self.run_cli("log", "add", "판정 실패 기록")
             self.assertEqual(rejected[0], 1)
             self.assertEqual(rejected[1], "")
+            self.assertIn("작업 일지 명령 실패: ValueError", rejected[2])
             self.assertEqual(len(standard.requests), count)
             self.assertEqual(snapshot(self.state_dir / "worklog"), before[1])
             config.write_bytes(config_bytes)
@@ -263,8 +279,29 @@ repos:
             memory_results.append(result)
             self.assertEqual(result[0], 0, result)
             self.assertIn(expected, result[1])
-            if command[0] in ("fact", "log"):
-                self.assertEqual(len(self.plane.requests), command_offset)
+            actual_requests = [(r.method, r.path) for r in self.plane.requests[command_offset:]]
+            project_list = "/api/v1/workspaces/forge/projects/?per_page=100"
+            project_path = f"/api/v1/workspaces/forge/projects/{pid}"
+            items = project_path + "/work-items/?per_page=100"
+            decision = next(r.path for r in file_requests[1] if r.method == "PATCH")
+            allowed_requests = {
+                "fact": [],
+                "log": [],
+                "decide": [
+                    ("GET", project_list),
+                    ("GET", items),
+                    ("GET", decision),
+                    ("GET", decision),
+                    ("PATCH", decision),
+                ],
+                "next": [
+                    ("GET", project_list),
+                    ("GET", items),
+                    ("GET", project_path + "/states/?per_page=100"),
+                    ("GET", project_path + "/labels/?per_page=100"),
+                ],
+            }
+            self.assertEqual(actual_requests, allowed_requests[command[0]])
             self.assertEqual((snapshot(memory), snapshot(self.state_dir / "worklog")), before)
             worklog_requests = [
                 r
@@ -288,7 +325,13 @@ repos:
             content = lines[lines.index("----- 기록할 내용 시작 -----") + 1 : lines.index("----- 기록할 내용 끝 -----")]
             self.assertIn(f"종류: {kind}", content)
             self.assertTrue(any(expected in line for line in content))
-        self.assertIn("<p>결정 본문</p>", memory_results[1][1])
+        decision_lines = memory_results[1][1].splitlines()
+        decision_content = decision_lines[
+            decision_lines.index("----- 기록할 내용 시작 -----") + 1 : decision_lines.index(
+                "----- 기록할 내용 끝 -----"
+            )
+        ]
+        self.assertIn("<p>결정 본문</p>", decision_content)
         self.assertIn("찾기 memory", memory_results[3][1].splitlines())
         requests = self.plane.requests[start:]
         updates = [r for r in requests if r.method == "PATCH"]
