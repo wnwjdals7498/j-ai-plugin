@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from http.client import IncompleteRead
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence, TextIO
+from typing import Any, Callable, Mapping, Optional, Sequence, TextIO, cast
 
 from ledger.adapters import WorklogStore
 from ledger.errors import (
@@ -102,6 +102,21 @@ def add_log_parser(sub: argparse._SubParsersAction[Any]) -> None:
     group.add_argument("--all", action="store_true")
 
 
+def _entry_moment(args: argparse.Namespace, now: Callable[[], datetime]) -> datetime:
+    try:
+        moment = datetime.fromisoformat(args.at) if args.at else now().astimezone()
+    except ValueError as exc:
+        raise LogInputError("시각 형식이 올바르지 않습니다") from exc
+    if moment.utcoffset() is None:
+        raise LogInputError("시각에 UTC 오프셋이 필요합니다")
+    return moment
+
+
+def _repo_label(args: argparse.Namespace) -> str:
+    root = git_toplevel(Path.cwd()) if args.repo is None else None
+    return cast(str, args.repo) if args.repo is not None else re.sub(r"\s+", "-", root.name) if root else ""
+
+
 def _dates(args: argparse.Namespace, today: date) -> tuple[date, date]:
     if args.date and (args.from_ or args.to) or bool(args.from_) != bool(args.to):
         raise LogInputError("날짜는 --date 또는 --from과 --to를 함께 지정하세요")
@@ -184,14 +199,8 @@ def run_log(
             if settings.worklog == "off":
                 print("일지를 쓰지 않습니다", file=out)
                 return 0
-            try:
-                moment = datetime.fromisoformat(args.at) if args.at else now().astimezone()
-            except ValueError as exc:
-                raise LogInputError("시각 형식이 올바르지 않습니다") from exc
-            if moment.utcoffset() is None:
-                raise LogInputError("시각에 UTC 오프셋이 필요합니다")
-            root = git_toplevel(Path.cwd()) if args.repo is None else None
-            repo = args.repo if args.repo is not None else re.sub(r"\s+", "-", root.name) if root else ""
+            moment = _entry_moment(args, now)
+            repo = _repo_label(args)
             entry = new_entry(
                 args.text, source="auto" if args.auto else "manual", env=env, now=moment, repo=repo, item=args.item
             )
@@ -214,14 +223,8 @@ def run_log(
             store.ensure_project()
             print("작업 일지 프로젝트: " + (env.get("FORGE_LEDGER_WORKLOG_PROJECT", "").strip() or "WLOG"), file=out)
         elif args.log_command == "add":
-            try:
-                moment = datetime.fromisoformat(args.at) if args.at else now().astimezone()
-            except ValueError as exc:
-                raise LogInputError("시각 형식이 올바르지 않습니다") from exc
-            if moment.utcoffset() is None:
-                raise LogInputError("시각에 UTC 오프셋이 필요합니다")
-            root = git_toplevel(Path.cwd()) if args.repo is None else None
-            repo = args.repo if args.repo is not None else re.sub(r"\s+", "-", root.name) if root else ""
+            moment = _entry_moment(args, now)
+            repo = _repo_label(args)
             entry = new_entry(
                 args.text,
                 source="auto" if args.auto else "manual",

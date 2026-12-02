@@ -608,3 +608,56 @@ rules:
                     else:
                         self.assertFalse(sent_path.exists())
                         self.assertEqual(requests, [])
+
+    def _named_profile_for_redaction(self, endpoint):
+        root = Path(self.tmp.name) / "named-profile-repo"
+        root.mkdir()
+        profile = Path(self.tmp.name) / "named-profile.yml"
+        profile.write_text(
+            f"""profiles:
+  named:
+    storage: repo-ledger
+    worklog: plane
+    tracker:
+      kind: plane
+      url: "{endpoint}"
+      token_env: TEST_PROFILE_CREDENTIAL
+    forge:
+      kind: gitea
+rules:
+  - path: "{root}"
+    profile: named
+""",
+            encoding="utf-8",
+        )
+        value = uuid.uuid4().hex
+        self.env["FORGE_LEDGER_PROFILES_FILE"] = str(profile)
+        self.env["TEST_PROFILE_CREDENTIAL"] = value
+        return root, value
+
+    def test_named_profile_sync_error_redacts_connection_values(self):
+        with FakePlaneServer() as server:
+            root, value = self._named_profile_for_redaction(server.base_url)
+            entry = new_entry("작업", source="manual", env=self.env, now=NOW)
+            LocalLog(Path(self.tmp.name)).append(entry)
+            message = f"오류 {server.base_url} {value}"
+            with patch("ledger.logcli.Path.cwd", return_value=root):
+                with patch.object(self.store, "post_entry", side_effect=PlaneError(message)):
+                    self.assertEqual(self.run_cmd("sync"), 1)
+            self.assertEqual(self.err.getvalue(), "전송 실패: 오류 [REDACTED] [REDACTED]\n")
+            self.assertNotIn(server.base_url, self.err.getvalue())
+            self.assertNotIn(value, self.err.getvalue())
+            self.assertEqual([pending.id for pending in LocalLog(Path(self.tmp.name)).pending("forge")], [entry.id])
+            self.assertEqual(server.requests, [])
+
+    def test_named_profile_auth_error_redacts_connection_values(self):
+        with FakePlaneServer() as server:
+            root, value = self._named_profile_for_redaction(server.base_url)
+            message = f"인증 오류 {server.base_url} {value}"
+            with patch("ledger.logcli.Path.cwd", return_value=root):
+                with patch.object(self.store, "ensure_project", side_effect=PlaneAuthError(message)):
+                    self.assertEqual(self.run_cmd("init"), 1)
+            self.assertEqual(self.err.getvalue(), "Plane 작업 실패: 인증 오류 [REDACTED] [REDACTED]\n")
+            self.assertNotIn(server.base_url, self.err.getvalue())
+            self.assertNotIn(value, self.err.getvalue())
+            self.assertEqual(server.requests, [])
