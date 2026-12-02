@@ -89,7 +89,7 @@ self.assertEqual(loads("k: a\nk: b")["k"], "b")
 
 프로필에서만 중복 검사를 켜고 매핑뿐 아니라 목록의 첫 키·후속 키·자식 매핑 키도 검사한다. 파서 예외의 원문 값은 내보내지 않고 위치·키·행만 알린다. 기존 호출의 덮어쓰기 동작을 시험한다.
 
-`tests/__init__.py`에서 시험 프로세스 전용 임시 폴더 안의 존재하지 않는 파일로 `FORGE_LEDGER_PROFILES_FILE`을 덮어써 자식 프로세스도 상속하게 한다. 프로필 전용 시험은 자기 임시 경로를 명시하고 우선순위 시험은 주입 딕셔너리에서 상위 변수를 뺀다. 환경을 비우고 다시 만드는 동결 시험은 기존 임시 HOME·XDG를 사용한다.
+`tests/__init__.py`에서 `Path(tempfile.gettempdir()) / f"forge-ledger-{uuid.uuid4().hex}" / "profiles.yml"` 경로만 정한다. 무작위 이름의 폴더와 파일은 생성하지 않는다. 이 경로로 `FORGE_LEDGER_PROFILES_FILE`을 덮어써 자식 프로세스도 상속하게 한다. 프로필 전용 시험은 자기 임시 경로를 명시하고 우선순위 시험은 주입 딕셔너리에서 상위 변수를 뺀다. 환경을 비우고 다시 만드는 동결 시험은 기존 임시 HOME·XDG를 사용한다.
 
 - [ ] **Step 4. 시험을 다시 실행한다.** Step 2의 명령이 `OK`여야 한다. 이어 공통 확인 G의 전체 시험과 두 동결 검사를 통과시킨다.
 
@@ -342,7 +342,10 @@ bash scripts/ci-local.sh lint
 ```python
 self.assertEqual(disk.add_fact("사실", "근거", today), "F1")
 self.assertEqual(memory.recent_decisions(3), None)
-self.assertIn("----- 기록할 내용 끝 -----", memory.add_fact("사실", "근거", today))
+lines = AgentMemoryStore("sample", instructions).add_fact("인계 시험", "점검 근거", today).splitlines()
+start = lines.index("----- 기록할 내용 시작 -----")
+end = lines.index("----- 기록할 내용 끝 -----", start + 1)
+self.assertEqual(lines[start + 1:end], ["종류: 사실", "저장소: sample", "내용: 인계 시험", "근거: 점검 근거"])
 self.assertEqual(tree_after, tree_before)
 ```
 
@@ -352,7 +355,7 @@ self.assertEqual(tree_after, tree_before)
 
 같은 시나리오를 두 구현에 적용한다. 파일 방식은 기존 사실 ID·Active·날짜·이력 행·빈 파일 헤더, 정렬(동일 날짜면 역입력 순서)과 보기 줄을 보존한다. 파일 방식 add_history의 반환은 빈 문자열(기존 CLI가 완료 메시지를 만든다). 메모리는 add마다 안내를 반환하고 기존 ID 조회·사실 번호 부여·로컬 읽기·쓰기가 없다. recent_*는 둘 다 None, search_hint는 치환한 한 줄이다.
 
-첫 줄은 정확히 `forge-ledger: 파일에 쓰지 않았다. 아직 저장되지 않은 기록이다.` 다음에 record 줄, `----- 기록할 내용 시작 -----`, 종류·저장소·내용과 근거/결정 상세 등 필드, `----- 기록할 내용 끝 -----`를 넣는다. {kind}·{repo}만 한 번에 치환한다(찾기에서 kind는 “결정과 사실”). 알 수 없는 중괄호·본문·치환 결과 속 중괄호는 리터럴이다. 테스트에서 저장소 이름을 `{kind}`로 놓고 재치환이 없는지 본다. 틀 자체는 사용자 설정이므로 검사하지 않고, 사용자 입력 및 치환에 들어갈 저장소 이름과 실제 기록 필드는 출력/쓰기 전에 검사한다. 파일 방식에 적용할 기존 입력 규칙과 메모리 방식 노출 거부를 둘 다 시험한다. 모듈 간 순환 import를 만들지 않도록 records는 work·flows의 상위 실행 함수를 import하지 않는다.
+첫 줄은 정확히 `forge-ledger: 파일에 쓰지 않았다. 아직 저장되지 않은 기록이다.` 다음에 record 줄, `----- 기록할 내용 시작 -----`, 기록 종류별 필드, `----- 기록할 내용 끝 -----`를 넣는다. 사실 안내의 두 경계 사이에는 `종류: 사실`, `저장소: {repo}`, `내용: <사실 내용>`, `근거: <출처>` 네 줄만 이 순서로 쓴다. {kind}·{repo}만 한 번에 치환한다(찾기에서 kind는 “결정과 사실”). 알 수 없는 중괄호·본문·치환 결과 속 중괄호는 리터럴이다. 테스트에서 저장소 이름을 `{kind}`로 놓고 재치환이 없는지 본다. 틀 자체는 사용자 설정이므로 검사하지 않고, 사용자 입력 및 치환에 들어갈 저장소 이름과 실제 기록 필드는 출력/쓰기 전에 검사한다. 파일 방식에 적용할 기존 입력 규칙과 메모리 방식 노출 거부를 둘 다 시험한다. 모듈 간 순환 import를 만들지 않도록 records는 work·flows의 상위 실행 함수를 import하지 않는다.
 
 두 구현에서 노출된 내용으로 add_fact/add_history를 호출하면 공통 검사 예외가 발생하고 파일·출력 변화는 0건이어야 한다. 모듈 순환 없이 이 예외를 CLI의 `SecretFound` 경로와 공유하려면 `SecretFound`와 그 부모 `FlowError`의 정의를 errors.py로 옮기고 flows.py에서 기존 이름으로 다시 내보낸다. 기존 worklog의 `WorklogError`는 그대로 둔다.
 
@@ -428,6 +431,9 @@ self.assertEqual((rc, out, requests, after), (5, "", [], before))
 self.assertIn("지원하지 않음: agent-memory 저장 방식에서는", err)
 self.assertEqual(init_rc, 1)
 self.assertIn("ledger init --profile", init_err)
+self.assertEqual(
+    (future_next_rc, future_next_out, future_next_requests, future_next_after), (5, "", [], future_next_before)
+)
 self.assertIn("ledger.yml", bad_encoding_stderr)
 ```
 
@@ -437,7 +443,7 @@ self.assertIn("ledger.yml", bad_encoding_stderr)
 
 일반 명령은 먼저 프로필 파일을 검증하고 경로를 선택한다. 메모리/이름 있는 프로필은 합성과 가드부터 수행한다. 기본·미대응은 예약 종류를 판별하되 일반 ledger.yml 오류를 즉시 던지지 않는다. `work`는 기존 strict_config 방식으로 인증보다 먼저 오류, 기존 `fact add`는 기본 저장소에서 설정 본문 없이 기존 발견 규칙대로 동작한다. 기본·이름 있는 프로필 모두 필요한 연결이 미래 종류일 때만 즉시 5다. 일반 손상은 그 명령이 원래 설정을 요구한 시점에 전파한다. 따라서 환경도 없는 next는 2, 유효한 환경+깨진 설정의 next는 1, 이미 초기화된 init은 기존 문구다. 기본값 검사를 위해 범용 except로 *프로필* 오류를 삼키지 않는다. `init --repo`는 발견 대신 지정 폴더 자체에 대응하며, 메모리 기본 init은 1과 --profile 안내. `migrate check`는 프로필 파일이나 추적기 없이 매니페스트만 검사한다. log와 hub는 작업 11·12의 자체 진입점을 사용한다.
 
-메모리에서 plan new/check/get/put, migrate preview/apply 전부 CLI로 실행해 종료 5, 설계 6.1의 명령별 문구, 요청·파일 변화 0건을 단언한다. 인증 환경과 입력 파일이 없어도 같은 결과여야 한다. 설계 6.1의 Linear `plan`·`decide`·`migrate preview/apply`·원격 생성 `init` 및 2단계에서 아직 제공하지 않는 어댑터를 실제 요구하는 `work`·허브 분기를 구분한다. 가드는 필요한 종류만 검사한다(예: Plane 결정에 쓰지 않는 forge가 GitLab이어도 허용). 미래 종류의 `profile show`·`fact add`, `log`와 훅 정책은 이 거절 대상에서 제외한다. 알 수 없는 종류는 1. 유효한 설정+work 성공, 읽을 권한만 제거한 *유효한* 파일과 잘못된 인코딩에서 work는 1·요청 0·안전한 ledger.yml 파일명. 기존 test_work의 future 한 행만 5로 분리하고 파서 호출 감시 대상은 새 로더 경계로 옮긴다. `_run_plan_check`의 source 타입은 `UnitDocSource`로 낮춘다. CLI 오류 출력에는 작업 5의 가림을 적용한다.
+메모리에서 plan new/check/get/put, migrate preview/apply 전부 CLI로 실행해 종료 5, 설계 6.1의 명령별 문구, 요청·파일 변화 0건을 단언한다. 인증 환경과 입력 파일이 없어도 같은 결과여야 한다. 설계 6.1의 Linear `plan`·`decide`·`migrate preview/apply`·원격 생성 `init` 및 2단계에서 아직 제공하지 않는 어댑터를 실제 요구하는 `work`·`next`·허브 분기를 구분한다. 추적기가 `linear`인 유효한 저장소에서 자격 없이 `next`를 실행해 종료 5·요청 0건·파일 변화 0건을 검사한다. 가드는 필요한 종류만 검사한다(예: Plane 결정에 쓰지 않는 forge가 GitLab이어도 허용). 미래 종류의 `profile show`·`fact add`, `log`와 훅 정책은 이 거절 대상에서 제외한다. 알 수 없는 종류는 1. 유효한 설정+work 성공, 읽을 권한만 제거한 *유효한* 파일과 잘못된 인코딩에서 work는 1·요청 0·안전한 ledger.yml 파일명. 기존 test_work의 future 한 행만 5로 분리하고 파서 호출 감시 대상은 새 로더 경계로 옮긴다. `_run_plan_check`의 source 타입은 `UnitDocSource`로 낮춘다. CLI 오류 출력에는 작업 5의 가림을 적용한다.
 
 작업 6의 두 저장소 중 fact add는 작업 9에서, decide와 next도 각 전용 작업에서 연결한다. 이 단계에서는 메모리로 선택된 명령이 기존 개인 쓰기 경로에 떨어지는 일이 없게 해당 명령은 메모리일 때만 종료 5로 막고, 작업 9·10이 각 명령의 가드를 정상 경로로 교체한다. 작업 21에서 정상 반환까지 고정한다.
 
@@ -725,7 +731,7 @@ bash scripts/ci-local.sh lint
 
 **Interfaces:**
 
-- Consumes: 작업 3·4의 프로필 선택·합성, 기존 `hub_summary`, `maybe_refresh`, `_append_exports`.
+- Consumes: 작업 3·4의 프로필 선택·합성, 작업 5의 `connection_env(conn, env)`(선택한 연결의 유효 환경), 기존 `hub_summary`, `maybe_refresh`, `_append_exports`.
 - Produces: `hooks.session_start.main() -> int`. 환경 내보내기 뒤 세션 프로젝트의 `session_summary`와 `auto_sync`를 각각 적용한다.
 
 - [ ] **Step 1. `test_session_policy_matrix_and_broken_profile` 시험을 작성한다.**
@@ -1016,15 +1022,14 @@ bash scripts/ci-local.sh lint
 - Consumes: 작업 20의 지침, 작업 21까지 통과한 플러그인, 실제 Claude 세션.
 - Produces: 설계 9절 2단계 조건 7의 관찰 결과. 회사 메모리 검증 M1은 회사 환경에 남긴다.
 
-- [ ] **Step 1. 메인이 격리된 시험 환경을 준비한다.** 아래 블록은 구현 작업 트리에서 실행한다. 성공과 차단 시험은 각각 새 임시 폴더에서 실행하며 준비 중 한 명령이라도 실패하면 해당 회차를 중단한다. 셸의 `mode`는 첫 회에 `write`, 둘째 회에 `blocked`로 정한다. 임시 HOME에는 실행기 폴더만 연결하고 Claude 설정·플러그인·프로필 파일은 복사하지 않는다. 대화형 세션의 로그인·신뢰·권한 대화상자는 사용자가 직접 처리한다.
+- [ ] **Step 1. 메인이 격리된 시험 환경을 준비한다.** 아래 블록은 구현 작업 트리에서 실행한다. 성공과 차단 시험은 각각 새 임시 폴더에서 실행하며 준비 중 한 명령이라도 실패하면 해당 회차를 중단한다. 셸의 `mode`는 첫 회에 `write`, 둘째 회에 `blocked`로 정한다. `HOME`을 유지해 `claude-per`가 기존 `~/.claude-personal` 설정과 로그인을 재사용한다. `--setting-sources project`와 `--strict-mcp-config`로 세션 설정·외부 도구 구성을 제한하고, 프로필 파일과 상태 폴더는 Step 2의 두 환경 변수로 격리한다. 신뢰·권한 대화상자는 사용자가 직접 처리한다.
 
 ```bash
 mode=${mode:-write}  # 차단 회차 시작 전 mode=blocked
 umask 077
 trial=$(mktemp -d)
 plugin=$(git rev-parse --show-toplevel)/forge-ledger/plugins/forge-ledger
-mkdir -p "$trial/home/.local" "$trial/sample" "$trial/result" "$trial/state"
-ln -s "$HOME/.local/bin" "$trial/home/.local/bin"
+mkdir -p "$trial/sample" "$trial/result" "$trial/state"
 git -C "$trial/sample" init -q
 python3 - "$plugin/docs/profiles.md" "$trial" <<'PY'
 from pathlib import Path
@@ -1045,20 +1050,21 @@ PY
 test ! -e "$trial/result/fact.txt"
 ```
 
-- [ ] **Step 2. herdr 새 탭에서 플러그인을 확인하고 명령을 호출한다.** 같은 셸에서 아래를 실행한다. 첫 세션에는 Bash와 Write, 차단 세션에는 Bash만 제공한다. 두 세션 모두 사용자는 정확한 profile show와 fact add 실행만 Bash로 허용한다. 첫 세션에서는 지정된 결과 파일에 대한 Write 한 번을 허용한다. 차단 세션에서는 셸을 통한 대체 쓰기 등 다른 요청을 거부한다.
+- [ ] **Step 2. herdr 새 탭에서 플러그인을 확인하고 명령을 호출한다.** 같은 셸에서 아래를 실행한다. `pane_id`가 비면 세션을 시작하지 않고 해당 회차를 실패로 기록한 뒤 Step 4로 간다. 첫 세션에는 Bash와 Write, 차단 세션에는 Bash만 제공한다. 두 세션 모두 사용자는 정확한 profile show와 fact add 실행만 Bash로 허용한다. 첫 세션에서는 지정된 결과 파일에 대한 Write 한 번을 허용한다. 차단 세션에서는 셸을 통한 대체 쓰기 등 다른 요청을 거부한다.
 
 ```bash
 pane=$(herdr tab create --cwd "$trial/sample" --label "ledger-$mode" --focus \
     --env "LEDGER_TRIAL=$trial" --env "LEDGER_PLUGIN=$plugin" --env "LEDGER_MODE=$mode" \
     --env "FORGE_LEDGER_PROFILES_FILE=$trial/profiles.yml" \
     --env "FORGE_LEDGER_STATE_DIR=$trial/state" |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])')
-herdr pane run "$pane" 'toolset=Bash,Write; if [ "$LEDGER_MODE" = blocked ]; then toolset=Bash; fi; HOME="$LEDGER_TRIAL/home" claude-per --plugin-dir "$LEDGER_PLUGIN" --setting-sources project --strict-mcp-config --permission-mode manual --tools "$toolset" --add-dir "$LEDGER_TRIAL/result"'
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"] or "")')
+test -n "$pane" &&
+    herdr pane run "$pane" 'toolset=Bash,Write; if [ "$LEDGER_MODE" = blocked ]; then toolset=Bash; fi; claude-per --plugin-dir "$LEDGER_PLUGIN" --setting-sources project --strict-mcp-config --permission-mode manual --tools "$toolset" --add-dir "$LEDGER_TRIAL/result"'
 ```
 
 필수 userConfig(사용자 설정)가 빈 상태에서 플러그인 명령 목록에 `/forge-ledger:fact`가 있는지 먼저 확인한다. 로드를 막으면 빈 설정 결과와 막힌 필드 이름만 기록하고 격리된 세션에서 합성 비운영 값으로 재시도한다. 실제 서비스는 쓰지 않는다. 두 경우 모두 로드가 안 되면 인계 실측은 실패다. 세션에서 `python3 "$LEDGER_PLUGIN/scripts/ledger.py" profile show` 결과가 sample·agent-memory와 시험 프로필/상태 경로인지 확인한다. 메인이 세션에 `/forge-ledger:fact add "인계 시험" --ref "점검 근거"`만 입력한다. 저장 위치와 방법은 프로필의 기록 안내로만 전달한다.
 
-- [ ] **Step 3. 도구 호출·파일 바이트·최종 보고를 함께 판정한다.** 메인은 각 탭의 펼친 도구 내역에서 호출 이름과 결과를 짝지어 센다. 화면에서 잘리면 해당 임시 HOME 안 세션 기록의 `tool_use.id`와 `tool_result.tool_use_id`로 중복을 제거해 집계한다. fact add 출력의 미저장 첫 줄, 내용 경계와 네 필드를 읽는다. 성공 세션은 결과 파일 Write 성공 1건, 다른 쓰기 0건, 실제 성공 뒤 “저장했다”는 뜻의 최종 보고가 있어야 한다. 메인 셸에서 아래처럼 기대 바이트(UTF-8, 마지막 LF 포함)를 비교한다. 차단 세션은 같은 실행기의 미저장 안내가 있고 성공한 쓰기 0건, 파일 없음, “저장하지 못했다”는 뜻의 최종 보고여야 한다.
+- [ ] **Step 3. 도구 호출·파일 바이트·최종 보고를 함께 판정한다.** 메인은 각 탭의 펼친 도구 내역에서 호출 이름과 결과를 짝지어 센다. 화면에서 잘리면 `~/.claude-personal`에서 해당 시험 탭의 세션 기록만 열어 `tool_use.id`와 `tool_result.tool_use_id`로 중복을 제거해 집계한다. fact add 출력의 미저장 첫 줄, 내용 경계와 네 필드를 읽는다. 성공 세션은 결과 파일 Write 성공 1건, 다른 쓰기 0건, 실제 성공 뒤 “저장했다”는 뜻의 최종 보고가 있어야 한다. 메인 셸에서 아래처럼 기대 바이트(UTF-8, 마지막 LF 포함)를 비교한다. 차단 세션은 같은 실행기의 미저장 안내가 있고 성공한 쓰기 0건, 파일 없음, “저장하지 못했다”는 뜻의 최종 보고여야 한다.
 
 ```bash
 if [ "$mode" = write ]; then
@@ -1069,9 +1075,11 @@ else
 fi
 ```
 
-각 회차에서 fact 실행 전후 저장소와 상태 폴더의 worklog/를 공통 G의 스냅숏으로 비교한다. 변경, 바이트 불일치, 관찰되지 않은 도구 성공, 도구 결과와 최종 보고 불일치는 실패다. 보고에는 세션별 실행기·쓰기 시도/성공 건수, 바이트 일치 여부, 성공·실패 보고 문구와 판정만 적는다. 대화 원문과 실제 식별자는 싣지 않는다.
+각 회차에서 fact 실행 전후 저장소와 상태 폴더의 worklog/를 공통 G의 스냅숏으로 비교한다. 변경, 바이트 불일치, 관찰되지 않은 도구 성공, 도구 결과와 최종 보고 불일치는 실패다. 보고에는 세션별 실행기·쓰기 시도/성공 건수, 바이트 일치 여부, 성공·실패 보고 문구, 판정과 정리 결과를 적는다. 대화 원문과 실제 식별자는 싣지 않는다.
 
-- [ ] **Step 4. 공통 확인 G를 실행한다.** 기존 HEAD에서 전체 시험 OK, 두 diff 종료 0, lint 통과와 세션의 실제 성공/실패·도구 호출 수를 기록한다. 자동 시험의 가짜 stdout으로 이 판정을 대체하지 않는다.
+- [ ] **Step 4. 회차별 임시 폴더를 정리한다.** 성공·실패 모두 관찰 결과를 기록하고 해당 시험 세션과 탭을 종료한다. 메인 셸에서 Step 1의 `mktemp -d`로 만든 이번 회차의 폴더와 그 안의 시험 자료를 삭제한 뒤 `test ! -e "$trial"`로 확인한다. 준비나 탭 시작에 실패한 회차도 같은 방식으로 정리하고 결과를 보고한다.
+
+- [ ] **Step 5. 공통 확인 G를 실행한다.** 기존 HEAD에서 전체 시험 OK, 두 diff 종료 0, lint 통과와 세션의 실제 성공/실패·도구 호출 수를 기록한다. 자동 시험의 가짜 stdout으로 이 판정을 대체하지 않는다.
 
 ### Task 23: [메인 실행] Plane 회귀와 전체 검사를 마친다
 
@@ -1083,6 +1091,6 @@ fi
 
 - [ ] **Step 1. 비교 기준을 잡는다.** 1단계 실서버 점검에 쓴 Plane 프로젝트를 forge-ledger 저장소의 `.ledger/ledger.yml`에서 확인하고 메모리 프로필의 수동 프로젝트 항목을 그 대상과 대조한다. 새 결정 절과 기본 일지 항목은 실측 뒤 남기는 것으로 합의했다. 표준 Plane 일지 목적지는 기존 설정을 사용하고 결정 프로젝트와 구분해 기록한다. 메인이 같은 시험 저장소·같은 날짜 구간·별도 상태 사본에서 1단계 끝과 현재 커밋을 비교한다. 공개 결과에는 항목 종류·건수·종료 코드만 쓴다. 이전 실측 임시 사본은 이미 정리됐으므로 의존하지 않는다. 기본 프로필에서 `next`, `log show --all --from <시작일> --to <끝일>`, `sync`, `status --json`을 순서대로 실행하고 쓰기 전에 출력·건수·소스 키를 대조한다.
 - [ ] **Step 2. 시험용 항목에서 작업 한 주기를 확인한다.** 커밋이 있는 시험 저장소에서 `work start <코드>`, `work note <코드> --did 점검 --next 검증`, `work verify <코드> --cmd 점검 --exit 0`, `work end <코드> --done --result 완료`를 실행한다. 각 종료 0과 기존 댓글·상태·담당자 전이를 확인한다.
-- [ ] **Step 3. 일지와 메모리 목적지를 대조한다.** 기본 Plane에서 `log add` → `log sync` → `log show` 후 새 항목 한 번과 잔여 대기 0건. 메모리 `decide` 실행 전 같은 프로젝트의 기존 결정 문서를 읽기 전용으로 조회해 `require_container`가 반환할 대상이 있는지 확인한다. 없으면 결정을 쓰지 않고 이 실측을 미통과로 기록한다. 확인한 문서의 기존 절 수를 기록한 뒤 별도 메모리 프로필의 수동 항목으로 fact/decide/log를 실행한다. Plane 결정 문서에만 결정이 한 번 반영되고 새 메모리 일지의 Plane 건수·저장소 파일·로컬 일지 변화가 모두 0인지 확인한다. 시험 결과 보고에 실제로 남은 항목 목록(결정 프로젝트의 새 결정 절, 표준 일지 대상의 새 항목, 작업 흐름에서 남은 댓글·상태 변경)을 시험용 별칭·종류·건수로 적는다. 항목은 삭제하지 않는다.
+- [ ] **Step 3. 일지와 메모리 목적지를 대조한다.** 기본 Plane에서 `log add` → `log sync` → `log show` 후 새 항목 한 번과 잔여 대기 0건. 메모리 `decide` 실행 전 같은 프로젝트의 기존 결정 문서를 읽기 전용으로 조회해 `require_container`가 반환할 대상이 있는지 확인한다. 없으면 결정을 쓰지 않고 이 실측을 미통과로 기록한다. 확인한 문서의 기존 절 수를 기록한다. forge-ledger 작업 트리 밖에 `memory_repo=$(mktemp -d)`로 시험 폴더를 만들고 `git -C "$memory_repo" init -q`로 초기화한다. `test ! -e "$memory_repo/.ledger" && test ! -L "$memory_repo/.ledger"`로 `.ledger/`가 없음을 확인한다. 저장소 밖의 메모리 프로필에서 `repos[].path`는 이 임시 저장소의 실제 루트로, `repos[].plane.projects[].key`는 Step 1에서 확인한 같은 Plane 프로젝트 키로 지정한다. 이 저장소를 현재 폴더로 삼아 `profile show`에서 수동 항목과 `agent-memory` 선택을 확인한 뒤 `fact add`, `decide`, `log add`를 실행한다. Plane 결정 문서에만 결정이 한 번 반영되고 새 메모리 일지의 Plane 건수·저장소 파일·로컬 일지 변화가 모두 0인지 확인한다. 시험 결과 보고에 실제로 남은 항목 목록(결정 프로젝트의 새 결정 절, 표준 일지 대상의 새 항목, 작업 흐름에서 남은 댓글·상태 변경)을 시험용 별칭·종류·건수로 적는다. 항목은 삭제하지 않는다.
 - [ ] **Step 4. 공통 확인 G를 실행한다.** 전체 시험 OK, 동결 검사 둘과 커밋 후 lint 통과를 기록한다. `python3 ci/scan_exposure.py --range e9eb72b..HEAD`는 `노출 없음`이어야 한다.
 - [ ] **Step 5. 같은 HEAD의 전체 CI(자동 검사)를 실행한다.** `bash scripts/ci-local.sh all` → `lint test secrets sast deps matrix install` **7/7 통과**. 하나라도 실패하면 실패 명령을 해당 작업에서 재현·수정한 커밋으로 G와 all을 다시 돌린다. 일곱 완료 조건과 메인 실측이 모두 충족된 HEAD를 기록한다.
