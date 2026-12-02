@@ -456,6 +456,53 @@ class HooksTest(unittest.TestCase):
                 hook_hint = hint
                 self.assertEqual(hook_hint, settings.search_line)
 
+    def test_long_search_hint_with_real_next_and_pending_worklog(self) -> None:
+        repo = self.tmp_path / "memory-repo"
+        repo.mkdir()
+        template = "가" * (512 - len(repo.name) - len("결정과 사실")) + "{repo}{kind}"
+        hint = "가" * (512 - len(repo.name) - len("결정과 사실")) + repo.name + "결정과 사실"
+        profile = self.tmp_path / "long-search.yml"
+        with FakePlaneServer() as server:
+            server.projects = {"p1": {"id": "p1", "identifier": "CORE", "name": "Core"}}
+            profile.write_text(
+                "profiles:\n  named:\n    storage: agent-memory\n    worklog: plane\n"
+                f"    tracker:\n      kind: plane\n      url: {server.base_url}\n"
+                "      workspace: forge\n      token_env: TRACKER_TOKEN\n"
+                "    forge:\n      kind: gitea\n    hooks:\n      auto_sync: off\n"
+                f"    instructions:\n      record: [save]\n      search: {template}\n"
+                f"rules:\n  - path: {repo}\n    profile: named\n"
+                f"repos:\n  - path: {repo}\n    profile: named\n    tracker: plane\n    forge: gitea\n"
+                "    plane:\n      projects:\n        - key: CORE\n          title: Core\n          default: true\n",
+                encoding="utf-8",
+            )
+            env = {
+                **self.state_env,
+                "CLAUDE_PROJECT_DIR": str(repo),
+                "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                "FORGE_LEDGER_PLANE_WORKSPACE": "forge",
+                "TRACKER_TOKEN": "tracker-token",
+            }
+            self.assertEqual(len(hint), 512)
+            self.assertEqual(resolve_settings(repo, env, exact_root=True).search_line, hint)
+            for pending in (False, True):
+                with self.subTest(pending=pending):
+                    if pending:
+                        LocalLog(self.state_dir).append(new_entry("작업", source="manual", env=env, now=NOW))
+                    out = io.StringIO()
+                    with (
+                        patch.dict(os.environ, env, clear=True),
+                        patch.object(session_start, "hub_summary", return_value="가" * 2000),
+                        patch.object(session_start, "render_next", wraps=session_start.render_next) as render,
+                        redirect_stdout(out),
+                    ):
+                        self.assertEqual(session_start.main(), 0)
+                    render.assert_called_once()
+                    output = out.getvalue()
+                    self.assertEqual(output.splitlines().count(hint), 1)
+                    self.assertLessEqual(len(output.rstrip("\n")), 1499)
+                    self.assertEqual("작업 일지 미전송 1건" in output.splitlines(), pending)
+                    self.assertNotIn("경고: Plane 작업 요약을 가져오지 못했습니다", output)
+
     def test_plugin_json_worklog_options(self) -> None:
         config = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())["userConfig"]
         self.assertEqual(config["worklog_project_key"]["default"], "WLOG")
