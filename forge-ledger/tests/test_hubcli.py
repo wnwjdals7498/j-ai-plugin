@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from unittest.mock import patch
 
-from ledger import hubcli
+from ledger import factory
 from ledger.cli import main
 from ledger.config import LedgerConfig, PlaneProject, save_config
 from ledger.hubstore import load_registry
@@ -234,8 +234,8 @@ class HubCliTest(unittest.TestCase):
             made.append((base_url, token, per_minute))
             return limiters.setdefault(base_url, _CountingLimiter())
 
-        self.assertIs(hubcli.make_shared_limiter, make_shared_limiter)
-        with patch.object(hubcli, "make_shared_limiter", spy):
+        self.assertIs(factory.make_shared_limiter, make_shared_limiter)
+        with patch.object(factory, "make_shared_limiter", spy):
             self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
         self.assertEqual(
             sorted(made),

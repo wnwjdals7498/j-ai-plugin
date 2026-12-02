@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from typing import Any, Optional, Protocol
+from typing import Literal, Optional, Protocol
 
 from ledger.worklog import Entry, RemoteEntry
 
@@ -13,6 +14,9 @@ _FRACTION_RE = re.compile(r"(?<=:\d{2})\.\d+")
 
 
 class WorklogStore(Protocol):
+    @property
+    def calls(self) -> int: ...
+
     def ensure_project(self) -> str: ...
     def ensure_month_item(self, month: str) -> str: ...
     def post_entry(self, entry: Entry) -> str: ...
@@ -45,6 +49,15 @@ class PullInfo:
 
 @dataclass(frozen=True)
 class RunInfo:
+    """실행 정보의 공통 의미.
+
+    status가 completed면 끝난 실행이다. conclusion은 끝났을 때의 결과이며 failure만 실패다.
+    event가 push면 브랜치 push이고, 브랜치 실행의 ref는 refs/heads/<브랜치>다.
+    workflow는 같은 대상의 최신 실행을 고르는 묶음 키다.
+    pull_numbers는 속한 열린 PR·MR 번호이며 PullInfo.number와 같은 체계다.
+    run_number가 클수록 새 실행이다.
+    """
+
     run_id: int
     run_number: int
     event: str
@@ -62,6 +75,65 @@ class ProjectInfo:
     id: str
     identifier: str
     name: str
+
+
+MIGRATION_SOURCE = "forge-ledger-pmt"
+StateKind = Literal["backlog", "unstarted", "started", "completed", "canceled"]
+
+
+@dataclass(frozen=True)
+class Marker:
+    source: str
+    key: str
+
+
+@dataclass(frozen=True)
+class ItemRef:
+    id: str
+    project_id: str
+    code: str
+    title: str
+    state_id: str
+    assignee_ids: tuple[str, ...]
+    revision: str
+    handle: object = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class StateRef:
+    id: str
+    kind: StateKind
+
+
+@dataclass(frozen=True)
+class Blocker:
+    ref: str
+    state: Optional[StateKind]
+
+
+@dataclass(frozen=True)
+class ActiveItem:
+    ref: ItemRef
+    kind: Literal["started", "unstarted"]
+    labels: tuple[str, ...]
+    has_children: bool
+    blockers: Optional[tuple[Blocker, ...]]
+
+
+@dataclass(frozen=True)
+class Comment:
+    id: str
+    author_id: str
+    created_at: str
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ItemChange:
+    state: StateRef
+    add_labels: tuple[str, ...] = ()
+    remove_labels: tuple[str, ...] = ()
+    assignee_ids: Optional[tuple[str, ...]] = None
 
 
 @dataclass(frozen=True)
@@ -103,31 +175,20 @@ class PmAdapter(Protocol):
 
 
 class WorkTracker(Protocol):
-    """작업 항목을 읽고 쓰는 규격. 항목·상태·라벨·댓글은 도구가 준 딕셔너리 그대로다."""
+    """도구 중립 작업 항목 읽기와 쓰기 규격."""
 
-    def whoami(self) -> str: ...
+    display_name: str
+    checks_revision: bool
 
-    def whoami_id(self) -> str:
-        """담당자(`assignees`)와 댓글 작성자(`actor`)에 쓰는 사용자 id."""
-        ...
-
-    def resolve_code(self, code: str) -> tuple[str, dict[str, Any]]: ...
-
-    def update_item(self, project_id: str, item_id: str, fields: dict[str, Any]) -> dict[str, Any]: ...
-
-    def list_comments(self, project_id: str, item_id: str) -> list[dict[str, Any]]: ...
-
-    def create_comment(self, project_id: str, item_id: str, html: str) -> dict[str, Any]: ...
-
-    def list_states(self, project_id: str) -> list[dict[str, Any]]: ...
-
-    def list_items(self, project_id: str) -> list[dict[str, Any]]: ...
-
-    def list_projects(self) -> list[dict[str, Any]]: ...
-
-    def list_labels(self, project_id: str) -> list[dict[str, Any]]: ...
-
-    def create_label(self, project_id: str, name: str, color: str) -> dict[str, Any]: ...
+    def current_user_id(self) -> str: ...
+    def find_item(self, code: str) -> ItemRef: ...
+    def reload(self, item: ItemRef) -> ItemRef: ...
+    def find_project(self, key: str) -> Optional[ProjectInfo]: ...
+    def list_active_items(self, project: ProjectInfo) -> list[ActiveItem]: ...
+    def list_comments(self, item: ItemRef) -> list[Comment]: ...
+    def add_comment(self, item: ItemRef, lines: Sequence[str]) -> str: ...
+    def resolve_state(self, project_id: str, kind: StateKind) -> StateRef: ...
+    def apply_change(self, item: ItemRef, change: ItemChange) -> None: ...
 
 
 def parse_run_path(path: str) -> tuple[str, str]:

@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 
 from ledger.check import (
     SourceUnavailable,
@@ -12,9 +13,12 @@ from ledger.check import (
     _has_md_threat,
     check_repo,
     check_unit,
-    doc_rules,
+    unit_rules,
+    repo_rules,
     run_check,
 )
+from ledger.documents import PlanDoc
+from ledger.plane_documents import parse_section
 from tests.fakes import DictSource, RaisingSource
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,6 +29,12 @@ FILLED: dict[str, str] = {
     name: (FILLED_DIR / f"{name}.html").read_text(encoding="utf-8")
     for name in ("PRD", "IMPL2", "IMPL3", "IMPL5", "IMPL7")
 }
+
+
+def rules_for_test(code: str, body: str, root: Optional[Path]) -> list[str]:
+    if code.startswith("PRD") or code == "IMPL7":
+        return unit_rules(code, parse_section(code, "", body))
+    return repo_rules(code, body, root)
 
 
 class CheckTest(unittest.TestCase):
@@ -57,7 +67,7 @@ class CheckTest(unittest.TestCase):
     def test_rules(self) -> None:
         self.assertIn(
             "확인 방법 빈칸",
-            doc_rules(
+            rules_for_test(
                 "PRD2",
                 "<table><tr><th>목표</th><th>지표</th><th>확인 방법</th></tr><tr><td>G1</td><td>x</td><td></td></tr></table>",
                 None,
@@ -65,14 +75,14 @@ class CheckTest(unittest.TestCase):
         )
         self.assertIn(
             "진행 상태 값",
-            doc_rules(
+            rules_for_test(
                 "PRD1",
                 "<table><tr><td>결정권자</td><td>a</td></tr><tr><td>진행 상태</td><td>모름</td></tr><tr><td>목표 출시일</td><td>미정</td></tr></table>",
                 None,
             ),
         )
-        self.assertIn("제외 항목 없음", doc_rules("PRD9", "<p>없다</p>", None))
-        self.assertIn("고르지 않은 안 없음", doc_rules("PRD4", "<p>A안</p>", None))
+        self.assertIn("제외 항목 없음", rules_for_test("PRD9", "<p>없다</p>", None))
+        self.assertIn("고르지 않은 안 없음", rules_for_test("PRD4", "<p>A안</p>", None))
 
     def test_secret_fails(self) -> None:
         src = DictSource({("APP", "PRD"): FILLED["PRD"].replace("미정", "10.1.2.3")})
@@ -86,7 +96,7 @@ class CheckTest(unittest.TestCase):
     def test_additional_rules(self) -> None:
         self.assertIn(
             "필드 없음: 결정권자",
-            doc_rules(
+            rules_for_test(
                 "PRD1",
                 "<table><tr><td>진행 상태</td><td>초안</td></tr><tr><td>목표 출시일</td><td>미정</td></tr></table>",
                 None,
@@ -94,7 +104,7 @@ class CheckTest(unittest.TestCase):
         )
         self.assertIn(
             "구분 없음: 사업",
-            doc_rules(
+            rules_for_test(
                 "PRD5",
                 "<table><tr><th>구분</th><th>가정</th></tr><tr><td>사용자</td><td>a</td></tr><tr><td>기술</td><td>b</td></tr></table>",
                 None,
@@ -102,29 +112,29 @@ class CheckTest(unittest.TestCase):
         )
         self.assertIn(
             "기본값 빈칸",
-            doc_rules(
+            rules_for_test(
                 "PRD8",
                 "<table><tr><th>ID</th><th>질문</th><th>영향</th><th>기본값</th><th>필요 시점</th></tr><tr><td>Q1</td><td>q</td><td>i</td><td></td><td>P0</td></tr></table>",
                 None,
             ),
         )
-        self.assertEqual(doc_rules("PRD8", "<p>해당 없음: 미결 질문 없음</p>", None), [])
-        self.assertIn("위협 없음", doc_rules("IMPL6", "- **외부 노출**: 사내망", None))
+        self.assertEqual(rules_for_test("PRD8", "<p>해당 없음: 미결 질문 없음</p>", None), [])
+        self.assertIn("위협 없음", rules_for_test("IMPL6", "- **외부 노출**: 사내망", None))
         self.assertIn(
             "완료 기준 빈칸",
-            doc_rules(
+            rules_for_test(
                 "IMPL7",
                 "<table><tr><th>단계</th><th>만드는 것</th><th>완료 기준</th><th>갱신할 구현 문서</th></tr><tr><td>P0</td><td>설치</td><td></td><td>6</td></tr></table>",
                 None,
             ),
         )
-        self.assertIn("결함 흐름 없음", doc_rules("IMPL8", "- **정기 점검**: 주 1회", None))
-        self.assertIn("되돌리기 없음", doc_rules("IMPL9", "- **배포 대상**: 허브", None))
+        self.assertIn("결함 흐름 없음", rules_for_test("IMPL8", "- **정기 점검**: 주 1회", None))
+        self.assertIn("되돌리기 없음", rules_for_test("IMPL9", "- **배포 대상**: 허브", None))
 
     def test_drawio_parse_failure_and_missing_repo_file(self) -> None:
         bad_drawio = self.filled_repo / ".ledger" / "design" / "data-model.drawio"
         bad_drawio.write_text("<broken", encoding="utf-8")
-        self.assertIn("drawio 파싱 실패", doc_rules("IMPL1", "본문", self.filled_repo))
+        self.assertIn("drawio 파싱 실패", rules_for_test("IMPL1", "본문", self.filled_repo))
 
         empty_repo = Path(self._tmp.name) / "empty"
         empty_repo.mkdir()
@@ -205,9 +215,9 @@ class CheckTest(unittest.TestCase):
         self.assertNotIn("10.3.4.5", raw4)
 
     def test_md_threat_table_variants_and_multiple_tables(self) -> None:
-        self.assertIn("위협 없음", doc_rules("IMPL6", "| 위협 | 대응 |\n|--|--|\n", None))
-        self.assertIn("위협 없음", doc_rules("IMPL6", "| 위협 | 대응 |\n|:--|--:|\n", None))
-        self.assertEqual(doc_rules("IMPL6", "| 위협 | 대응 |\n|--|--|\n| 유출 | 차단 |\n", None), [])
+        self.assertIn("위협 없음", rules_for_test("IMPL6", "| 위협 | 대응 |\n|--|--|\n", None))
+        self.assertIn("위협 없음", rules_for_test("IMPL6", "| 위협 | 대응 |\n|:--|--:|\n", None))
+        self.assertEqual(rules_for_test("IMPL6", "| 위협 | 대응 |\n|--|--|\n| 유출 | 차단 |\n", None), [])
 
         multi = (
             "| 접근 경로 | 비고 |\n"
@@ -217,18 +227,18 @@ class CheckTest(unittest.TestCase):
             "|--|--|\n"
             "| 토큰 유출 | 훅 차단 |\n"
         )
-        self.assertEqual(doc_rules("IMPL6", multi, None), [])
+        self.assertEqual(rules_for_test("IMPL6", multi, None), [])
 
         two_threat_tables = (
             "| 위협 | 대응 |\n" "|--|--|\n\n" "| 위협 | 대응 |\n" "| --- | --- |\n" "| 위조 요청 | 서명 검증 |\n"
         )
-        self.assertEqual(doc_rules("IMPL6", two_threat_tables, None), [])
+        self.assertEqual(rules_for_test("IMPL6", two_threat_tables, None), [])
 
     def test_multiline_keyword_values(self) -> None:
-        self.assertEqual(doc_rules("IMPL9", "### 되돌리기\n1. 이전 태그 재기동", None), [])
-        self.assertIn("되돌리기 없음", doc_rules("IMPL9", "### 되돌리기\n\n### 버전 규칙\nSemVer", None))
-        self.assertEqual(doc_rules("IMPL8", "- **결함 흐름**:\n  - 1단계: 로그 확인", None), [])
-        self.assertIn("결함 흐름 없음", doc_rules("IMPL8", "- **결함 흐름**:\n- **정기 점검**: 주 1회", None))
+        self.assertEqual(rules_for_test("IMPL9", "### 되돌리기\n1. 이전 태그 재기동", None), [])
+        self.assertIn("되돌리기 없음", rules_for_test("IMPL9", "### 되돌리기\n\n### 버전 규칙\nSemVer", None))
+        self.assertEqual(rules_for_test("IMPL8", "- **결함 흐름**:\n  - 1단계: 로그 확인", None), [])
+        self.assertIn("결함 흐름 없음", rules_for_test("IMPL8", "- **결함 흐름**:\n- **정기 점검**: 주 1회", None))
 
     def test_html_table_multiple_tables_isolated(self) -> None:
         aux_plus_main = (
@@ -236,7 +246,7 @@ class CheckTest(unittest.TestCase):
             "<table><tr><th>목표</th><th>지표</th><th>확인 방법</th></tr>"
             "<tr><td>G1</td><td>x</td><td>테스트</td></tr></table>"
         )
-        self.assertEqual(doc_rules("PRD2", aux_plus_main, None), [])
+        self.assertEqual(rules_for_test("PRD2", aux_plus_main, None), [])
 
         two_targets_second_empty = (
             "<table><tr><th>목표</th><th>지표</th><th>확인 방법</th></tr>"
@@ -244,14 +254,14 @@ class CheckTest(unittest.TestCase):
             "<table><tr><th>목표</th><th>지표</th><th>확인 방법</th></tr>"
             "<tr><td>G2</td><td>y</td><td></td></tr></table>"
         )
-        self.assertIn("확인 방법 빈칸", doc_rules("PRD2", two_targets_second_empty, None))
+        self.assertIn("확인 방법 빈칸", rules_for_test("PRD2", two_targets_second_empty, None))
 
         header_only = "<table><tr><th>목표</th><th>지표</th><th>확인 방법</th></tr></table>"
-        self.assertIn("확인 방법 빈칸", doc_rules("PRD2", header_only, None))
+        self.assertIn("확인 방법 빈칸", rules_for_test("PRD2", header_only, None))
 
     def test_unavailable_report_error_field(self) -> None:
         class _AuthSource:
-            def get_container_html(self, project_key: str, container: str) -> str:
+            def get_container(self, project_key: str, container: str) -> Optional[PlanDoc]:
                 raise SourceUnavailable("auth failed", kind="auth")
 
         rep_auth = run_check(self.filled_repo, ["APP"], _AuthSource())

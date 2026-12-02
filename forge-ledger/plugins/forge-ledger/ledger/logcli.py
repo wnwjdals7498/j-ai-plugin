@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, TextIO
 
 from ledger.adapters import WorklogStore
+from ledger.errors import AuthError, ServiceError, UnavailableError, WorklogProjectMissing
 from ledger.flows import git_toplevel
-from ledger.plane import PlaneAuthError, PlaneClient, PlaneError, PlaneSettings, PlaneUnavailable
-from ledger.ratelimit import default_state_dir, make_shared_limiter
+from ledger.factory import make_plane_client
+from ledger.ratelimit import default_state_dir
 from ledger.worklog import LocalLog, RemoteEntry, SyncBusy, WorklogError, new_entry
 from ledger.worklog_plane import PlaneWorklog
 
@@ -37,7 +38,7 @@ def make_worklog_store(env: Mapping[str, str]) -> Optional[WorklogStore]:
     workspace = env.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip()
     if not url or not token or not workspace:
         return None
-    client = PlaneClient(PlaneSettings(url, workspace, token), limiter=make_shared_limiter(url, token, env))
+    client = make_plane_client(url, workspace, token, env)
     return PlaneWorklog(client, env.get("FORGE_LEDGER_WORKLOG_PROJECT", "").strip() or "WLOG", workspace)
 
 
@@ -54,13 +55,13 @@ def sync_pending(
         for entry in local.pending(workspace):
             try:
                 comment_id = store.post_entry(entry)
-            except PlaneAuthError:
+            except AuthError:
                 raise
-            except (PlaneUnavailable, OSError, IncompleteRead) as exc:
+            except (UnavailableError, OSError, IncompleteRead) as exc:
                 if on_error:
                     on_error(exc)
                 break
-            except PlaneError as exc:
+            except ServiceError as exc:
                 failed += 1
                 if on_error:
                     on_error(exc)
@@ -113,18 +114,15 @@ def _show(
     offline = False
     try:
         if store is None:
-            raise PlaneUnavailable("")
+            raise UnavailableError("")
         user = store.current_user()
         entries = store.list_entries(start, end, None if args.all else args.user or user)
-    except PlaneError as exc:
-        if str(exc).startswith("작업 일지 프로젝트 없음:"):
-            print(str(exc), file=out)
-            offline = True
-        elif isinstance(exc, PlaneUnavailable):
-            print("Plane 연결 실패: 로컬 기록만 표시", file=out)
-            offline = True
-        else:
-            raise
+    except WorklogProjectMissing as exc:
+        print(str(exc), file=out)
+        offline = True
+    except UnavailableError:
+        print("Plane 연결 실패: 로컬 기록만 표시", file=out)
+        offline = True
     except (OSError, IncompleteRead):
         print("Plane 연결 실패: 로컬 기록만 표시", file=out)
         offline = True
@@ -147,8 +145,8 @@ def _show(
 
 
 def _print_sync_error(exc: Exception, err: TextIO) -> None:
-    cause = str(exc) if isinstance(exc, PlaneError) else type(exc).__name__
-    if isinstance(exc, PlaneAuthError) and not cause:
+    cause = str(exc) if isinstance(exc, ServiceError) else type(exc).__name__
+    if isinstance(exc, AuthError) and not cause:
         cause = "Plane 인증 실패"
     print(f"전송 실패: {cause}", file=err)
 
@@ -237,12 +235,12 @@ def run_log(
         print(f"기록 거부: {exc}", file=err)
     except LogInputError as exc:
         print(str(exc), file=err)
-    except PlaneAuthError as exc:
+    except AuthError as exc:
         if args.log_command == "sync":
             _print_sync_error(exc, err)
         else:
             print(f"Plane 작업 실패: {exc}", file=err)
-    except PlaneError as exc:
+    except ServiceError as exc:
         print(f"Plane 작업 실패: {exc}", file=err)
     except (ValueError, OSError, IncompleteRead) as exc:
         print(f"작업 일지 명령 실패: {type(exc).__name__}", file=err)

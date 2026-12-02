@@ -1,0 +1,18 @@
+[
+  [
+    "ledger",
+    "forge-ledger: Plane 프로젝트 1개(기본 SAMPM), 결정 0건, 마지막 없음\n점유 중\n착수 가능\n- SAMPM-2 이어갈 작업\n최근 결정\n최근 사실\n"
+  ],
+  [
+    "hub",
+    "forge-ledger 허브: o/n (마지막 수집 <N>분 전)\n  열린 결함 (Gitea): 2\n  리뷰 대기 PR: 1 (가장 오래된 <N>일)\n  CI 실패: 1 (최근 실행 50건 기준)\n  Gitea: 정상 (마지막 성공 <TS>)\n  Plane: 정상 (마지막 성공 <TS>)\n  SAMPM sample app 유지보수: 출시 3/8, 게이트 1 예정: -<N>일\n  1차에서 제공: 빠진 문서, Penpot 변경, 열린 알림, 미분류\n점유 중\n착수 가능\n- SAMPM-2 이어갈 작업\n최근 결정\n최근 사실\n작업 일지 미전송 1건\n"
+  ],
+  [
+    "hub stale",
+    "forge-ledger 허브: o/n (마지막 수집 <N>분 전)\n  열린 결함 (Gitea): 2\n  리뷰 대기 PR: 1 (가장 오래된 <N>일)\n  CI 실패: 1 (최근 실행 50건 기준)\n  Gitea: 정상 (마지막 성공 <TS>)\n  Plane: 정상 (마지막 성공 <TS>)\n  SAMPM sample app 유지보수: 출시 3/8, 게이트 1 예정: -<N>일\n  1차에서 제공: 빠진 문서, Penpot 변경, 열린 알림, 미분류\n점유 중\n착수 가능\n- SAMPM-2 이어갈 작업\n최근 결정\n최근 사실\n"
+  ],
+  [
+    "empty",
+    ""
+  ]
+]

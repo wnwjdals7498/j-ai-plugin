@@ -6,7 +6,7 @@ from typing import Any
 
 from ledger.miniyaml import MiniYamlError, loads
 
-_TOP_KEYS = {"method_version", "plane", "screens", "hub"}
+_TOP_KEYS = {"method_version", "plane", "screens", "hub", "tracker", "forge"}
 _PLANE_KEYS = {"workspace", "projects"}
 _PROJECT_KEYS = {"key", "title", "default"}
 _SCREENS_KEYS = {"tool", "team", "files"}
@@ -32,6 +32,8 @@ class LedgerConfig:
     screens_team: str = ""
     screens_files: list[str] = field(default_factory=list)
     hub: str = ""
+    tracker: str = "plane"
+    forge: str = "gitea"
 
     def default_project(self) -> PlaneProject:
         """Return the project marked `default: true`, or raise LookupError."""
@@ -116,6 +118,16 @@ def load_config_text(text: str) -> LedgerConfig:
         raise MiniYamlError("expected list of strings for screens.files")
 
     hub = _optional_str(raw, "hub", "", "hub")
+    tracker = _optional_str(raw, "tracker", "plane", "tracker")
+    forge = _optional_str(raw, "forge", "gitea", "forge")
+    for key, value, supported, future in (
+        ("tracker", tracker, "plane", "linear"),
+        ("forge", forge, "gitea", "gitlab"),
+    ):
+        if value == future:
+            raise MiniYamlError(f"아직 지원하지 않음: {key}: {value}")
+        if value != supported:
+            raise MiniYamlError(f"알 수 없는 값: {key}: {value}")
 
     return LedgerConfig(
         method_version=mv,
@@ -125,6 +137,8 @@ def load_config_text(text: str) -> LedgerConfig:
         screens_team=screens_team,
         screens_files=list(raw_files),
         hub=hub,
+        tracker=tracker,
+        forge=forge,
     )
 
 

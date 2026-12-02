@@ -1,0 +1,91 @@
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/ {"name": "sample app 유지보수", "identifier": "SAMPM", "cycle_view": true, "module_view": true}
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "계획서", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/modules/ {"name": "계획서"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "[계획서] 결정", "labels": ["id-2"], "description_html": "<h1>결정 상세</h1>\n"}
+POST /api/v1/workspaces/forge/projects/id-1/modules/id-3/module-issues/ {"issues": ["id-4"]}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/ {"comment_html": "<p>[착수] basehost <NOW></p>"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-2/ {"state": "st-started", "assignees": ["user-1"]}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/ {"comment_html": "<p>[인계] did: 따옴표 \" ' &lt; &amp; / next: 다음</p>"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/ {"comment_html": "<p>[검증] head=<HEAD> exit=0 cmd=true</p><p>한계: x</p>"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "paused", "color": "#6b7280"}
+PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-2/ {"state": "st-unstarted", "labels": ["label-other", "id-10"]}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/ {"comment_html": "<p>[종료] pause ref=id-6</p>"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/ {"comment_html": "<p>[착수] basehost <NOW></p>"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-2/ {"state": "st-started", "labels": ["label-other"], "assignees": ["user-1"]}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-2/ {"state": "st-completed"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/ {"comment_html": "<p>[종료] done result: 완료 / unverified: y ref=id-13</p>"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-3/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/item-3/comments/ {"comment_html": "<p>[착수] basehost <NOW></p>"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-3/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-3/ {"state": "st-started", "assignees": ["user-1"]}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-3/comments/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "failed", "color": "#6b7280"}
+PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-3/ {"state": "st-cancelled", "labels": ["id-19"]}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/item-3/comments/ {"comment_html": "<p>[종료] fail cause: a / fix: b ref=id-17</p>"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-4/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/work-items/item-4/comments/ {"comment_html": "<p>[착수] basehost <NOW></p>"}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-4/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-4/ {"state": "st-started", "assignees": ["user-1"]}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-4/comments/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "skipped", "color": "#6b7280"}
+PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-4/ {"state": "st-cancelled", "labels": ["id-24"]}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/item-4/comments/ {"comment_html": "<p>[종료] skip reason: c ref=id-22</p>"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-5/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-6/comments/?per_page=100 -
+GET /api/v1/users/me/ -

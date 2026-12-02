@@ -20,7 +20,6 @@ STATE_LABELS = {
 
 _PATH_MISSING_LABEL = "경로 없음"  # `skipped`의 다른 이유(error_kind=path_missing)
 _STALE_GRACE_SECONDS = 300
-_SOURCES = ("gitea", "plane")
 _SOURCE_NAMES = {"gitea": "Gitea", "plane": "Plane"}
 _PENDING_NAMES = {
     "missing_docs": "빠진 문서",
@@ -83,9 +82,9 @@ def _source_status(store: HubStore, repo_id: int, source: str, now: datetime, in
     }
 
 
-def _sources_of(repo: RepoRow) -> tuple[str, ...]:
+def _sources_of(repo: RepoRow) -> tuple[tuple[str, str], ...]:
     """저장소가 모으는 소스. `ledger.yml`이 없으면 Plane 상태를 보이지 않는다(토큰 문제로 오해되지 않게)."""
-    return _SOURCES if repo.plane_workspace else ("gitea",)
+    return (("forge", repo.forge), ("tracker", repo.tracker)) if repo.tracker_workspace else (("forge", repo.forge),)
 
 
 def _projects(store: HubStore, repo_id: int, today: date) -> list[dict[str, Any]]:
@@ -108,7 +107,7 @@ def _projects(store: HubStore, repo_id: int, today: date) -> list[dict[str, Any]
             "found": view.attrs["found"],
             "cycle": cycles.get(view.ext_key),
         }
-        for view in store.entities(repo_id, "plane_project")
+        for view in store.entities(repo_id, "tracker_project")
     ]
 
 
@@ -118,8 +117,8 @@ def repo_summary(store: HubStore, repo: RepoRow, now: datetime, interval_s: int 
     ages = [(now - _moment(attrs["created_at"])).days for attrs in waiting if attrs["created_at"]]
     runs = [view.attrs for view in store.entities(repo.id, "ci_run")]
     sources: dict[str, dict[str, Any]] = {}
-    for source in _sources_of(repo):
-        status = _source_status(store, repo.id, source, now, interval_s)
+    for role, source in _sources_of(repo):
+        status = _source_status(store, repo.id, role, now, interval_s)
         sources[source] = {key: status[key] for key in ("state", "label", "last_ok_at")}
     return {
         "repo": f"{repo.owner}/{repo.name}",
@@ -150,10 +149,10 @@ def health(store: HubStore, now: datetime, interval_s: int = 600) -> dict[str, A
             {
                 "repo": f"{repo.owner}/{repo.name}",
                 "source": source,
-                **_source_status(store, repo.id, source, now, interval_s),
+                **_source_status(store, repo.id, role, now, interval_s),
             }
             for repo in store.repos()
-            for source in _sources_of(repo)
+            for role, source in _sources_of(repo)
         ],
     }
 

@@ -15,7 +15,9 @@ from ledger.flows import FlowError
 from ledger.migrate import ApplyPlan, load_manifest
 from ledger.migrate_apply import AppliedState, Outcome, apply_git, apply_plane, plan_apply, run_apply
 from ledger.plane import PlaneClient, PlaneSettings, PlaneUnavailable
-from ledger.statusmap import STATUS_MAP, pick_state
+from ledger.plane_tracker import PlaneTracker, pick_state
+from ledger.plane_migration import PlaneMigration
+from ledger.statusmap import STATUS_MAP
 from tests.fakes import FakePlane, FakePlaneServer
 from tests.test_plane import TEST_TOKEN
 from tests.test_migrate_apply_git import _ApplyCase
@@ -119,7 +121,7 @@ class _PlaneCase(_ApplyCase):
 
     def run_plane(self) -> dict[str, Outcome]:
         state = AppliedState.load(self.state_path)
-        outcomes = apply_plane(load_manifest(self.manifest_file()), self.plane, self.pid, state)
+        outcomes = apply_plane(load_manifest(self.manifest_file()), PlaneMigration(self.plane), self.pid, state)
         self.assertEqual(len(outcomes), len({o.key for o in outcomes}), outcomes)
         return {o.key: o for o in outcomes}
 
@@ -175,6 +177,46 @@ class _PlaneCase(_ApplyCase):
 
 
 class FinalReviewIntegrationTest(_PlaneCase):
+    def test_blank_remote_revision_does_not_overwrite_remote_edit(self) -> None:
+        self.apply_actions()
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        state["entries"][_I3]["remote_updated_at"] = ""
+        self.state_path.write_text(json.dumps(state), encoding="utf-8")
+        item = self.by_key(_I3)
+        item["description_html"] = "<p>원격 편집</p>"
+        item["updated_at"] = ""
+        _record(self.data, _I3)["description_html"] = "<p>새 매니페스트</p>"
+        self.assertEqual(self.apply_actions()[_I3], "conflict")
+        self.assertEqual(item["description_html"], "<p>원격 편집</p>")
+
+    def test_missing_revision_after_create_is_incomplete_and_recovers(self) -> None:
+        get_item = self.plane.get_item
+
+        def without_revision(*args):
+            result = get_item(*args)
+            result.pop("updated_at", None)
+            return result
+
+        with patch.object(self.plane, "get_item", side_effect=without_revision):
+            self.assertEqual(self.apply_actions()[_I3], "conflict")
+        entry = AppliedState.load(self.state_path).get(_I3)
+        assert entry is not None
+        self.assertEqual(entry.remote_updated_at, "")
+        original_list = self.plane.list_items
+
+        def list_without_revision(*args):
+            items = original_list(*args)
+            for item in items:
+                item.pop("updated_at", None)
+            return items
+
+        with patch.object(self.plane, "list_items", side_effect=list_without_revision):
+            self.assertEqual(self.apply_actions()[_I3], "conflict")
+        self.assertEqual(self.apply_actions()[_I3], "same")
+        recovered = AppliedState.load(self.state_path).get(_I3)
+        assert recovered is not None
+        self.assertTrue(recovered.remote_updated_at)
+
     def test_migrated_blocked_item_follows_prerequisite_state(self) -> None:
         from datetime import datetime, timezone
         from ledger.work import render_next, start, end
@@ -187,17 +229,21 @@ class FinalReviewIntegrationTest(_PlaneCase):
         ]
         self.run_plane()
         code = f"SAMPM-{self.by_key(_W1)['sequence_id']}"
-        self.assertNotIn("후속", render_next(self.plane, self.pid, self.repo, now))
+        w = PlaneTracker(self.plane)
+        project = w.find_project("SAMPM")
+        assert project is not None
+        self.assertEqual(project.id, self.pid)
+        self.assertNotIn("후속", render_next(w, project, self.repo, now))
         self.plane.update_item(self.pid, self.by_key(_I1)["id"], {"labels": []})
-        self.assertNotIn("후속", render_next(self.plane, self.pid, self.repo, now))
-        start(self.plane, code, "alpha", now)
-        self.assertNotIn("후속", render_next(self.plane, self.pid, self.repo, now))
-        end(self.plane, code, "done", now, "a" * 40, result="완료", unverified="사유", host="alpha")
-        self.assertIn("후속", render_next(self.plane, self.pid, self.repo, now))
+        self.assertNotIn("후속", render_next(w, project, self.repo, now))
+        start(PlaneTracker(self.plane), code, "alpha", now)
+        self.assertNotIn("후속", render_next(w, project, self.repo, now))
+        end(PlaneTracker(self.plane), code, "done", now, "a" * 40, result="완료", unverified="사유", host="alpha")
+        self.assertIn("후속", render_next(w, project, self.repo, now))
         self.plane.update_item(self.pid, self.by_key(_W1)["id"], {"state": self.pid + "-state-cancelled"})
-        self.assertIn("후속", render_next(self.plane, self.pid, self.repo, now))
+        self.assertIn("후속", render_next(w, project, self.repo, now))
         self.by_key(_W1)["external_id"] = "missing"
-        self.assertNotIn("후속", render_next(self.plane, self.pid, self.repo, now))
+        self.assertNotIn("후속", render_next(w, project, self.repo, now))
 
     def test_marker_without_record_does_not_hide_changed_comment(self) -> None:
         self.run_plane()
@@ -246,10 +292,10 @@ class StatusMapTest(unittest.TestCase):
                 "In Progress": ("started", None),
                 "Done": ("completed", None),
                 "Paused": ("unstarted", "paused"),
-                "Failed": ("cancelled", "failed"),
-                "Skipped": ("cancelled", "skipped"),
+                "Failed": ("canceled", "failed"),
+                "Skipped": ("canceled", "skipped"),
                 "Active": ("backlog", None),
-                "폐기": ("cancelled", None),
+                "폐기": ("canceled", None),
             },
         )
 
@@ -265,6 +311,16 @@ class StatusMapTest(unittest.TestCase):
 
 
 class FullSampleTest(_PlaneCase):
+    def test_resumes_a_half_written_record_from_the_old_code(self):
+        self.assertEqual(self.apply_actions()[_I3], "created")
+        data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        data["entries"][_I3]["remote_updated_at"] = ""
+        self.state_path.write_text(json.dumps(data), encoding="utf-8")
+        before = len(self.stored())
+        _record(self.data, _I3)["description_html"] = "<p>바뀐 설명</p>"
+        self.assertEqual(self.apply_actions()[_I3], "updated")
+        self.assertEqual(len(self.stored()), before)
+
     def test_everything_is_created_with_parents_states_labels_and_markers(self) -> None:
         outcomes = self.run_plane()
         self.assertEqual({k: o.action for k, o in outcomes.items()}, dict.fromkeys(_PLANE_KEYS, "created"))
@@ -373,6 +429,20 @@ class FullSampleTest(_PlaneCase):
 
 
 class ResumeTest(_PlaneCase):
+    def test_resumes_a_reserved_comment_from_the_old_code(self):
+        self.run_plane()
+        data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        data["entries"][_C1].update(applied_at="", digest="")
+        self.state_path.write_text(json.dumps(data), encoding="utf-8")
+
+        def count():
+            return sum(len(v) for v in self.plane._project_by_id(self.pid).comments.values())
+
+        before = count()
+        self.assertEqual(self.run_plane()[_C1].action, "same")
+        self.assertEqual(count(), before)
+        self.assertTrue(json.loads(self.state_path.read_text(encoding="utf-8"))["entries"][_C1]["digest"])
+
     def test_5xx_on_the_fifth_item_then_rerun_makes_only_the_rest(self) -> None:
         real = self.plane.create_item
         for after_create in (False, True):  # 서버가 만들기 전의 5xx와 만든 뒤의 5xx
@@ -603,7 +673,9 @@ class ConflictTest(_PlaneCase):
         # 수정 시각이 같다고 내용까지 같은 것은 아니다. 관리 필드를 먼저 비교한다.
         self.by_key(_I1)["description_html"] = "<p>시각은 그대로인데 달라진 설명</p>"
         manifest = load_manifest(self.manifest_file())
-        planned = plan_apply(manifest, self.repo, self.plane, self.pid, AppliedState.load(self.state_path))
+        planned = plan_apply(
+            manifest, self.repo, self.docs, PlaneMigration(self.plane), self.pid, AppliedState.load(self.state_path)
+        )
         self.assertIn(_I1, planned.update)
         self.plane.calls.clear()
         self.assert_all_same(**{_I1: "updated"})
@@ -875,7 +947,9 @@ class LinkToTest(_PlaneCase):
 
     def plan(self) -> ApplyPlan:
         manifest = load_manifest(self.manifest_file())
-        return plan_apply(manifest, self.repo, self.plane, self.pid, AppliedState.load(self.state_path))
+        return plan_apply(
+            manifest, self.repo, self.docs, PlaneMigration(self.plane), self.pid, AppliedState.load(self.state_path)
+        )
 
 
 class CommentMarkerTest(_PlaneCase):
@@ -966,7 +1040,9 @@ class CommentTimeOrderTest(_PlaneCase):
 class PlanApplyTest(_PlaneCase):
     def plan(self) -> ApplyPlan:
         manifest = load_manifest(self.manifest_file())
-        return plan_apply(manifest, self.repo, self.plane, self.pid, AppliedState.load(self.state_path))
+        return plan_apply(
+            manifest, self.repo, self.docs, PlaneMigration(self.plane), self.pid, AppliedState.load(self.state_path)
+        )
 
     def everything(self) -> tuple[str, dict[str, bytes], bytes]:
         state = self.state_path.read_bytes() if self.state_path.exists() else b""
@@ -975,7 +1051,9 @@ class PlanApplyTest(_PlaneCase):
     def apply_all(self) -> list[Outcome]:
         manifest = load_manifest(self.manifest_file())
         state = AppliedState.load(self.state_path)
-        return apply_git(manifest, self.repo, self.plane, state) + apply_plane(manifest, self.plane, self.pid, state)
+        return apply_git(manifest, self.repo, self.docs, self.codec, state) + apply_plane(
+            manifest, PlaneMigration(self.plane), self.pid, state
+        )
 
     def test_fresh_plan_lists_every_record_as_create_and_writes_nothing(self) -> None:
         self.git("checkout", "-q", "-B", "elsewhere")  # 미리 보기는 어느 브랜치에서도 된다
@@ -1036,7 +1114,7 @@ class CliTest(_PlaneCase):
             "FORGE_LEDGER_PLANE_TOKEN": "t",
         }
         self.applied = self.tmp / "xdg" / "forge-ledger" / "migrations" / "demo.applied.json"
-        patcher = patch("ledger.cli.PlaneClient", return_value=self.plane)
+        patcher = patch("ledger.factory.PlaneClient", return_value=self.plane)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1130,7 +1208,12 @@ class CliTest(_PlaneCase):
         source.write_text("다른 홈의 파일\n", encoding="utf-8")
         self.assertNotEqual(os.environ["HOME"], env["HOME"])
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(run_apply(self.manifest_file(), self.repo, self.plane, env), 0)
+            self.assertEqual(
+                run_apply(
+                    self.manifest_file(), self.repo, self.docs, PlaneMigration(self.plane), lambda: self.pid, env
+                ),
+                0,
+            )
         self.assertEqual(self.ledger("resources/pmt/derived/a.txt").read_text(encoding="utf-8"), "다른 홈의 파일\n")
         self.assertRaises(Exception, self.git, "rev-parse", "--verify", "HEAD")
 

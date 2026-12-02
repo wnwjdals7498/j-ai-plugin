@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ledger.errors import AuthError, ServiceError, UnavailableError
+
 import http.client
 import json
 import sys
@@ -28,15 +30,15 @@ _DEFAULT_TIMEOUT = 30.0
 _FORMAT_ERROR = "Gitea 응답 형식 오류"
 
 
-class GiteaError(Exception):
+class GiteaError(ServiceError):
     """Gitea API 요청 중 발생한 일반 오류."""
 
 
-class GiteaAuthError(GiteaError):
+class GiteaAuthError(GiteaError, AuthError):
     """Gitea API 인증 또는 권한 오류."""
 
 
-class GiteaUnavailable(GiteaError):
+class GiteaUnavailable(GiteaError, UnavailableError):
     """Gitea 연결 실패 또는 재시도 후에도 복구되지 않은 서버/속도 오류."""
 
 

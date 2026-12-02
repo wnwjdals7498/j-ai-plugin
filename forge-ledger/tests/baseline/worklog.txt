@@ -1,0 +1,98 @@
+[
+  [
+    [
+      "log",
+      "init"
+    ],
+    [
+      0,
+      "작업 일지 프로젝트: WLOG\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "log",
+      "add",
+      "--at",
+      "2026-11-20T09:05:00+00:00",
+      "한 일\n둘째 줄 <b> & ```"
+    ],
+    [
+      0,
+      "기록: <ID1:8> (전송)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "log",
+      "add",
+      "--at",
+      "2026-11-20T09:06:00+00:00",
+      "--item",
+      "SAMPM-1",
+      "x"
+    ],
+    [
+      0,
+      "기록: <ID2:8> (전송)\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "log",
+      "sync"
+    ],
+    [
+      0,
+      "전송 0건, 미전송 0건\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "log",
+      "show",
+      "--date",
+      "2026-11-20"
+    ],
+    [
+      0,
+      "09:05 테스트 basehost sample-app 한 일\n  둘째 줄 <b> & ```\n09:06 테스트 basehost sample-app SAMPM-1 x\n",
+      ""
+    ]
+  ],
+  [
+    [
+      "log",
+      "show",
+      "--all",
+      "--from",
+      "2026-11-01",
+      "--to",
+      "2026-11-30"
+    ],
+    [
+      0,
+      "09:05 테스트 basehost sample-app 한 일\n  둘째 줄 <b> & ```\n09:06 테스트 basehost sample-app SAMPM-1 x\n",
+      ""
+    ]
+  ],
+  [
+    "files",
+    [
+      "2026-11.jsonl",
+      "sent.json",
+      "sync.lock",
+      "worklog.lock"
+    ]
+  ],
+  [
+    "jsonl",
+    {
+      "2026-11.jsonl": "{\"id\": \"<ID1>\", \"at\": \"2026-11-20T09:05:00+00:00\", \"host\": \"basehost\", \"source\": \"manual\", \"text\": \"한 일\\n둘째 줄 <b> & ```\", \"workspace\": \"forge\", \"repo\": \"sample-app\", \"item\": \"\", \"session\": \"\"}\n{\"id\": \"<ID2>\", \"at\": \"2026-11-20T09:06:00+00:00\", \"host\": \"basehost\", \"source\": \"manual\", \"text\": \"x\", \"workspace\": \"forge\", \"repo\": \"sample-app\", \"item\": \"SAMPM-1\", \"session\": \"\"}\n"
+    }
+  ]
+]

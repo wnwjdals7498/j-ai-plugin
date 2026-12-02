@@ -91,7 +91,10 @@ def append_html_section(html: str, heading: str, body: str) -> str:
 
 def section_state(body: str, na_allowed: bool) -> tuple[str, list[str]]:
     """절 본문의 작성 상태(written|na|missing)와 미충족 사유 목록을 돌려준다."""
-    text = _strip_tags(body)
+    return section_text_state(_strip_tags(body), na_allowed)
+
+
+def section_text_state(text: str, na_allowed: bool) -> tuple[str, list[str]]:
     if not text:
         return ("missing", ["비어 있음"])
     if "{{" in text:

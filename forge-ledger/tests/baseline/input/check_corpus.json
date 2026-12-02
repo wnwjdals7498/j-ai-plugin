@@ -1,0 +1,132 @@
+[
+  {
+    "name": "prd1_valid",
+    "container": "PRD",
+    "html": "<h2>PRD 1 시험</h2><table><tr><td>결정권자</td><td>사용자</td></tr><tr><td>진행 상태</td><td>검토</td></tr><tr><td>목표 출시일</td><td>미정</td></tr></table>"
+  },
+  {
+    "name": "prd1_invalid_state",
+    "container": "PRD",
+    "html": "<h2>PRD 1 시험</h2><table><tr><td>결정권자</td><td>사용자</td></tr><tr><td>진행 상태</td><td>잘못</td></tr><tr><td>목표 출시일</td><td>미정</td></tr></table>"
+  },
+  {
+    "name": "prd1_missing_field",
+    "container": "PRD",
+    "html": "<h2>PRD 1 시험</h2><table><tr><td>진행 상태</td><td>검토</td></tr><tr><td>목표 출시일</td><td>미정</td></tr></table>"
+  },
+  {
+    "name": "prd2_named_header",
+    "container": "PRD",
+    "html": "<h2>PRD 2 시험</h2><table><tr><th>목표</th><th>지표</th><th>확인 방법</th></tr><tr><td>목표</td><td>지표</td><td>시험</td></tr></table>"
+  },
+  {
+    "name": "prd2_other_header",
+    "container": "PRD",
+    "html": "<h2>PRD 2 시험</h2><table><tr><th>목표</th><th>지표</th><th>방법</th></tr><tr><td>목표</td><td>지표</td><td>시험</td></tr></table>"
+  },
+  {
+    "name": "prd2_no_header",
+    "container": "PRD",
+    "html": "<h2>PRD 2 시험</h2><table><tr><td>목표</td><td>지표</td><td>시험</td></tr></table>"
+  },
+  {
+    "name": "prd2_without_table",
+    "container": "PRD",
+    "html": "<h2>PRD 2 시험</h2><tr><td>목표</td><td>지표</td><td>시험</td></tr>"
+  },
+  {
+    "name": "prd2_empty_cell",
+    "container": "PRD",
+    "html": "<h2>PRD 2 시험</h2><table><tr><th>목표</th><th>지표</th><th>확인 방법</th></tr><tr><td>목표</td><td>지표</td><td></td></tr></table>"
+  },
+  {
+    "name": "prd4_choice_present",
+    "container": "PRD",
+    "html": "<h2>PRD 4 시험</h2><p>고르지 않은 안: 대안</p>"
+  },
+  {
+    "name": "prd4_choice_empty",
+    "container": "PRD",
+    "html": "<h2>PRD 4 시험</h2><p>고르지 않은 안:</p>"
+  },
+  {
+    "name": "prd5_valid",
+    "container": "PRD",
+    "html": "<h2>PRD 5 시험</h2><table><tr><th>구분</th><th>가정</th></tr><tr><td>사용자</td><td>내용</td></tr><tr><td>기술</td><td>내용</td></tr><tr><td>사업</td><td>내용</td></tr></table>"
+  },
+  {
+    "name": "prd5_missing_business",
+    "container": "PRD",
+    "html": "<h2>PRD 5 시험</h2><table><tr><th>구분</th><th>가정</th></tr><tr><td>사용자</td><td>내용</td></tr><tr><td>기술</td><td>내용</td></tr></table>"
+  },
+  {
+    "name": "prd8_valid",
+    "container": "PRD",
+    "html": "<h2>PRD 8 시험</h2><table><tr><th>ID</th><th>질문</th><th>영향</th><th>기본값</th><th>필요 시점</th></tr><tr><td>Q1</td><td>질문</td><td>영향</td><td>기본</td><td>P0</td></tr></table>"
+  },
+  {
+    "name": "prd8_empty_default",
+    "container": "PRD",
+    "html": "<h2>PRD 8 시험</h2><table><tr><th>ID</th><th>질문</th><th>영향</th><th>기본값</th><th>필요 시점</th></tr><tr><td>Q1</td><td>질문</td><td>영향</td><td></td><td>P0</td></tr></table>"
+  },
+  {
+    "name": "prd9_valid",
+    "container": "PRD",
+    "html": "<h2>PRD 9 시험</h2><ul><li>제외 기능</li></ul>"
+  },
+  {
+    "name": "prd9_no_li",
+    "container": "PRD",
+    "html": "<h2>PRD 9 시험</h2><p>제외 기능</p>"
+  },
+  {
+    "name": "impl7_valid",
+    "container": "IMPL7",
+    "html": "<h2>구현 7 단계별 범위</h2><table><tr><th>단계</th><th>만드는 것</th><th>완료 기준</th><th>갱신할 구현 문서</th></tr><tr><td>P0</td><td>구현</td><td>완료</td><td>7</td></tr></table>"
+  },
+  {
+    "name": "impl7_empty_completion",
+    "container": "IMPL7",
+    "html": "<h2>구현 7 단계별 범위</h2><table><tr><th>단계</th><th>만드는 것</th><th>완료 기준</th><th>갱신할 구현 문서</th></tr><tr><td>P0</td><td>구현</td><td></td><td>7</td></tr></table>"
+  },
+  {
+    "name": "na_allowed",
+    "container": "PRD",
+    "html": "<h2>PRD 7 시험</h2><p>해당 없음: 화면 없음</p>"
+  },
+  {
+    "name": "na_disallowed",
+    "container": "PRD",
+    "html": "<h2>PRD 1 시험</h2><p>해당 없음: 이유</p>"
+  },
+  {
+    "name": "placeholder",
+    "container": "PRD",
+    "html": "<h2>PRD 1 시험</h2><p>{{자리}}</p>"
+  },
+  {
+    "name": "escaped_tag",
+    "container": "PRD",
+    "html": "<h2>PRD 9 시험</h2><ul><li>본문 &lt;b&gt; 내용</li></ul>"
+  },
+  {
+    "name": "duplicate_heading",
+    "container": "PRD",
+    "html": "<h2>PRD 9 시험</h2><ul><li>첫째</li></ul><h2>PRD 9 다시</h2><p>둘째</p>"
+  },
+  {
+    "name": "prd1_outside_row",
+    "container": "PRD",
+    "html": "<h2>PRD 1 시험</h2><table><tr><td>결정권자</td><td>사용자</td></tr><tr><td>진행 상태</td><td>검토</td></tr></table><tr><td>목표 출시일</td><td>미정</td></tr>"
+  },
+  {
+    "name": "prd5_outside_row",
+    "container": "PRD",
+    "html": "<h2>PRD 5 시험</h2><table><tr><th>구분</th><th>가정</th></tr><tr><td>사용자</td><td>내용</td></tr><tr><td>기술</td><td>내용</td></tr></table><tr><td>사업</td><td>내용</td></tr>"
+  },
+  {
+    "name": "secret_outside_section",
+    "container": "PRD",
+    "html": "<p>SECRET_PATTERN_PLACEHOLDER</p><h2>PRD 9 시험</h2><ul><li>정상</li></ul>"
+  }
+]

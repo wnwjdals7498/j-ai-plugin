@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,6 +34,25 @@ hub: dev-hub
 
 
 class ConfigTest(unittest.TestCase):
+    def test_tracker_and_forge_defaults_are_not_rendered(self) -> None:
+        base = "method_version: 1\nplane:\n  workspace: forge\n"
+        cfg = load_config_text(base + "tracker: plane\nforge: gitea\n")
+        self.assertEqual((cfg.tracker, cfg.forge), ("plane", "gitea"))
+        self.assertEqual(render_config(cfg), render_config(load_config_text(base)))
+
+    def test_unsupported_and_unknown_values(self) -> None:
+        base = "method_version: 1\nplane:\n  workspace: forge\n"
+        for line, message in (
+            ("tracker: linear", "아직 지원하지 않음: tracker: linear"),
+            ("forge: gitlab", "아직 지원하지 않음: forge: gitlab"),
+            ("tracker: jira", "알 수 없는 값: tracker: jira"),
+            ("forge: 3", "expected string for forge"),
+            ("tracker: 3", "expected string for tracker"),
+            ("forge: other", "알 수 없는 값: forge: other"),
+        ):
+            with self.subTest(line=line), self.assertRaisesRegex(MiniYamlError, re.escape(message)):
+                load_config_text(base + line + "\n")
+
     def test_load_sample(self) -> None:
         cfg = load_config_text(SAMPLE)
         self.assertEqual(cfg.workspace, "forge")

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import html as html_lib
 import json
 import re
 
@@ -8,17 +7,13 @@ import re
 import xml.etree.ElementTree as ET  # nosec B405 # 표준 라이브러리 제약, 로컬 drawio만 파싱
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Optional, Protocol
+from typing import Any, Literal, Optional
 
+from ledger.documents import PlanDoc, Section, Table, UnitDocSource
 from ledger.secrets import find_secrets
-from ledger.sections import html_table_rows, section_state, split_html_sections, split_md_sections
+from ledger.sections import section_state, section_text_state, split_md_sections
 from ledger.spec import DOC_BY_CODE, DOCS, DRAWIO, METHOD_VERSION, REPO_FILES, UNIT_ITEMS
 
-_TAG_RE = re.compile(r"<[^>]+>")
-_TABLE_RE = re.compile(r"<table(?:\s[^>]*)?>(.*?)</table>", re.IGNORECASE | re.DOTALL)
-_TR_RE = re.compile(r"<tr(?:\s[^>]*)?>(.*?)</tr>", re.IGNORECASE | re.DOTALL)
-_TH_RE = re.compile(r"<th(?:\s[^>]*)?>(.*?)</th>", re.IGNORECASE | re.DOTALL)
-_LI_RE = re.compile(r"<li(?:\s[^>]*)?>(.*?)</li>", re.IGNORECASE | re.DOTALL)
 _MD_SEP_RE = re.compile(r"^(?:\|\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?|\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?)$")
 _MD_HEADING_RE = re.compile(r"^\s*(#{1,6})\s+")
 _MD_LIST_RE = re.compile(r"^([ \t]*)(?:[-*+]|\d+[.)])\s+")
@@ -71,12 +66,6 @@ class CheckReport:
         return json.dumps(payload, ensure_ascii=False)
 
 
-class UnitDocSource(Protocol):
-    """단위 프로젝트 계획서 컨테이너 HTML 원천."""
-
-    def get_container_html(self, project_key: str, container: str) -> Optional[str]: ...
-
-
 class SourceUnavailable(Exception):
     """문서 원천에 연결할 수 없거나 읽기에 실패했을 때 발생한다."""
 
@@ -85,48 +74,18 @@ class SourceUnavailable(Exception):
         self.kind: SourceErrorKind = kind
 
 
-def _strip_tags(raw: str) -> str:
-    return html_lib.unescape(_TAG_RE.sub("", raw)).strip()
-
-
-def _header_col_index(table_html: str, header_name: str) -> tuple[bool, Optional[int]]:
-    for tr_match in _TR_RE.finditer(table_html):
-        ths = [_strip_tags(m.group(1)) for m in _TH_RE.finditer(tr_match.group(1))]
-        if not ths:
-            continue
-        for idx, text in enumerate(ths):
-            if header_name in text:
-                return (True, idx)
-        return (True, None)
-    return (False, None)
-
-
-def _table_col_empty(body: str, header_name: str, default_idx: int) -> bool:
-    tables = [m.group(1) for m in _TABLE_RE.finditer(body)]
-    if not tables:
-        tables = [body]
-
-    matched_tables: list[tuple[str, int]] = []
-    headerless_tables: list[str] = []
-    for table_html in tables:
-        has_header, col_idx = _header_col_index(table_html, header_name)
-        if has_header:
-            if col_idx is not None:
-                matched_tables.append((table_html, col_idx))
-        else:
-            headerless_tables.append(table_html)
-
-    targets = matched_tables if matched_tables else [(t, default_idx) for t in headerless_tables]
-    if not targets:
-        return True
-
-    for table_html, col_idx in targets:
-        rows = html_table_rows(table_html)
-        if not rows:
-            return True
-        if any(len(row) <= col_idx or not row[col_idx].strip() for row in rows):
-            return True
-    return False
+def _table_col_empty(tables: tuple[Table, ...], header_name: str, default_idx: int) -> bool:
+    matched = []
+    for table in tables:
+        if table.header is not None:
+            index = next((i for i, name in enumerate(table.header) if header_name in name), None)
+            if index is not None:
+                matched.append((table, index))
+    targets = matched or [(table, default_idx) for table in tables if table.header is None]
+    return not targets or any(
+        not table.rows or any(len(row) <= index or not row[index].strip() for row in table.rows)
+        for table, index in targets
+    )
 
 
 def _has_keyword_value(body: str, keyword: str) -> bool:
@@ -226,16 +185,16 @@ def _merge_secret_reasons(reasons: list[str], extra_names: list[str]) -> list[st
     return [f"비밀값: {', '.join(sorted(merged))}", *other]
 
 
-def doc_rules(code: str, body: str, repo_root: Optional[Path]) -> list[str]:
+def unit_rules(code: str, section: Section) -> list[str]:
     """문서 코드별 형식 규칙과 비밀값 규칙을 검사해 실패 사유 목록을 돌려준다."""
-    reasons = _secret_reasons(body)
+    reasons = _secret_reasons(section.source)
 
     spec = DOC_BY_CODE.get(code)
-    if spec is not None and spec.na_allowed and section_state(body, True)[0] == "na":
+    if spec is not None and spec.na_allowed and section_text_state(section.text, True)[0] == "na":
         return reasons
 
     if code == "PRD1":
-        rows = html_table_rows(body)
+        rows = section.rows
         fields = {row[0].strip(): row[1].strip() for row in rows if len(row) >= 2}
         for name in _PRD1_REQUIRED_FIELDS:
             if not fields.get(name):
@@ -244,10 +203,10 @@ def doc_rules(code: str, body: str, repo_root: Optional[Path]) -> list[str]:
         if status and status not in _PRD1_VALID_STATES:
             reasons.append("진행 상태 값")
     elif code == "PRD2":
-        if _table_col_empty(body, "확인 방법", 2):
+        if _table_col_empty(section.tables, "확인 방법", 2):
             reasons.append("확인 방법 빈칸")
     elif code == "PRD4":
-        text = _strip_tags(body)
+        text = section.text
         if "고르지 않은 안" not in text:
             reasons.append("고르지 않은 안 없음")
         else:
@@ -255,19 +214,32 @@ def doc_rules(code: str, body: str, repo_root: Optional[Path]) -> list[str]:
             if not after:
                 reasons.append("고르지 않은 안 없음")
     elif code == "PRD5":
-        rows = html_table_rows(body)
+        rows = section.rows
         categories = {row[0].strip() for row in rows if row}
         for cat in _PRD5_CATEGORIES:
             if cat not in categories:
                 reasons.append(f"구분 없음: {cat}")
     elif code == "PRD8":
-        if _table_col_empty(body, "기본값", 3):
+        if _table_col_empty(section.tables, "기본값", 3):
             reasons.append("기본값 빈칸")
     elif code == "PRD9":
-        items = [_strip_tags(m.group(1)) for m in _LI_RE.finditer(body)]
+        items = section.list_items
         if not any(items):
             reasons.append("제외 항목 없음")
-    elif code in ("IMPL1", "IMPL4"):
+    elif code == "IMPL7":
+        if _table_col_empty(section.tables, "완료 기준", 2):
+            reasons.append("완료 기준 빈칸")
+
+    return reasons
+
+
+def repo_rules(code: str, body: str, repo_root: Optional[Path]) -> list[str]:
+    reasons = _secret_reasons(body)
+    spec = DOC_BY_CODE.get(code)
+    if spec is not None and spec.na_allowed and section_state(body, True)[0] == "na":
+        return reasons
+
+    if code in ("IMPL1", "IMPL4"):
         if repo_root is not None and code in DRAWIO:
             drawio_path = repo_root / DRAWIO[code]
             try:
@@ -278,9 +250,6 @@ def doc_rules(code: str, body: str, repo_root: Optional[Path]) -> list[str]:
     elif code == "IMPL6":
         if not _has_md_threat(body):
             reasons.append("위협 없음")
-    elif code == "IMPL7":
-        if _table_col_empty(body, "완료 기준", 2):
-            reasons.append("완료 기준 빈칸")
     elif code == "IMPL8":
         if not _has_keyword_value(body, "결함 흐름"):
             reasons.append("결함 흐름 없음")
@@ -293,53 +262,50 @@ def doc_rules(code: str, body: str, repo_root: Optional[Path]) -> list[str]:
 
 def check_unit(project_key: str, source: UnitDocSource) -> list[DocResult]:
     """단위 프로젝트 범위 문서 13종과 컨테이너 원문 전체의 비밀값을 검사한다."""
-    container_raw: dict[str, Optional[str]] = {}
-    container_sections: dict[str, Optional[dict[str, str]]] = {}
+    containers: dict[str, Optional[PlanDoc]] = {}
     reported_secrets: dict[str, set[str]] = {}
     results: list[DocResult] = []
 
     for doc in DOCS:
         if doc.scope != "unit":
             continue
-        if doc.container not in container_sections:
-            html = source.get_container_html(project_key, doc.container)
-            container_raw[doc.container] = html
-            container_sections[doc.container] = None if html is None else split_html_sections(html)
+        if doc.container not in containers:
+            containers[doc.container] = source.get_container(project_key, doc.container)
 
-        sections = container_sections[doc.container]
-        if sections is None:
+        document = containers[doc.container]
+        if document is None:
             results.append(DocResult(scope=project_key, code=doc.code, state="missing", reasons=["문서 없음"]))
             continue
 
-        body = sections.get(doc.code)
-        if body is None:
+        section = document.section(doc.code)
+        if section is None:
             results.append(DocResult(scope=project_key, code=doc.code, state="missing", reasons=["절 없음"]))
             continue
 
-        state, state_reasons = section_state(body, doc.na_allowed)
+        state, state_reasons = section_text_state(section.text, doc.na_allowed)
         if state == "written":
-            reasons = doc_rules(doc.code, body, None)
+            reasons = unit_rules(doc.code, section)
         else:
-            reasons = [*state_reasons, *_secret_reasons(body)]
+            reasons = [*state_reasons, *_secret_reasons(section.source)]
         reported_secrets.setdefault(doc.container, set()).update(_extract_secret_names(reasons))
         results.append(DocResult(scope=project_key, code=doc.code, state=state, reasons=reasons))
 
-    for container, raw_html in container_raw.items():
-        if raw_html is None:
+    for container, document in containers.items():
+        if document is None:
             continue
-        extra = sorted(set(find_secrets(raw_html)) - reported_secrets.get(container, set()))
+        extra = sorted(set(find_secrets(document.raw)) - reported_secrets.get(container, set()))
         if extra:
             results.append(
                 DocResult(scope=project_key, code=container, state="written", reasons=[f"비밀값: {', '.join(extra)}"])
             )
 
     for container in UNIT_ITEMS:
-        if container in container_raw:
+        if container in containers:
             continue
-        extra_html = source.get_container_html(project_key, container)
-        if extra_html is None:
+        extra_doc = source.get_container(project_key, container)
+        if extra_doc is None:
             continue
-        found = find_secrets(extra_html)
+        found = find_secrets(extra_doc.raw)
         if found:
             results.append(
                 DocResult(scope=project_key, code=container, state="written", reasons=[f"비밀값: {', '.join(found)}"])
@@ -379,7 +345,7 @@ def check_repo(repo_root: Path) -> list[DocResult]:
 
         state, state_reasons = section_state(body, doc.na_allowed)
         if state == "written":
-            reasons = doc_rules(doc.code, body, repo_root)
+            reasons = repo_rules(doc.code, body, repo_root)
         else:
             reasons = [*state_reasons, *_secret_reasons(body)]
         reasons = _merge_secret_reasons(reasons, sorted(extra_secrets))

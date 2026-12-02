@@ -7,6 +7,7 @@ import re
 from datetime import date, datetime
 from typing import Any, Optional
 
+from ledger.errors import WorklogProjectMissing
 from ledger.plane import PlaneDuplicate, PlaneError, PlaneLike
 from ledger.worklog import Entry, RemoteEntry
 
@@ -57,11 +58,20 @@ def parse_comment(comment: dict[str, Any], workspace: str) -> Optional[Entry]:
     )
 
 
+class PlaneWorklogMissing(PlaneError, WorklogProjectMissing):
+    """작업 일지 프로젝트가 없음."""
+
+
 class PlaneWorklog:
     def __init__(self, client: PlaneLike, project_key: str, workspace: str) -> None:
         self.client = client
         self.project_key = project_key
         self.workspace = workspace
+
+    @property
+    def calls(self) -> int:
+        calls = getattr(self.client, "calls", 0)
+        return calls if isinstance(calls, int) else 0
 
     def current_user(self) -> str:
         return self.client.whoami_profile()["display_name"]
@@ -112,7 +122,7 @@ class PlaneWorklog:
     def list_entries(self, from_: date, to: date, user: Optional[str] = None) -> list[RemoteEntry]:
         project = self._find_project()
         if project is None:
-            raise PlaneError(f"작업 일지 프로젝트 없음: {self.project_key}")
+            raise PlaneWorklogMissing(f"작업 일지 프로젝트 없음: {self.project_key}")
         entries: list[RemoteEntry] = []
         for item in self.client.list_items(project):
             external_id = item.get("external_id")

@@ -1,0 +1,8 @@
+GET /api/v1/repos/o/n -
+GET /api/v1/repos/o/n/issues?state=open&type=issues&page=1&limit=50 -
+GET /api/v1/repos/o/n/pulls?state=open&page=1&limit=50 -
+GET /api/v1/repos/o/n/actions/runs?limit=50 -
+GET /api/v1/repos/o/n -
+GET /api/v1/repos/o/n/issues?state=open&type=issues&page=1&limit=50 -
+GET /api/v1/repos/o/n/pulls?state=open&page=1&limit=50 -
+GET /api/v1/repos/o/n/actions/runs?limit=50 -

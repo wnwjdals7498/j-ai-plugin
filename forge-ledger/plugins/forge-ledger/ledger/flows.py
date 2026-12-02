@@ -6,25 +6,17 @@ import subprocess  # nosec B404 # git 저장소 루트 조회용(shell=False)
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
-from ledger.check import SourceUnavailable
+from ledger.adapters import ProjectInfo, WorkTracker
+from ledger.documents import DocumentStore, PlanDoc, PlanStore
 from ledger.config import LedgerConfig, PlaneProject, load_config, save_config
 from ledger.history import HistoryEntry, append_entry, empty_history, format_entry, new_decision_id, parse_history
-from ledger.plane import PlaneAuthError, PlaneLike, PlaneUnavailable
 from ledger.secrets import find_secrets
-from ledger.sections import append_html_section, replace_html_section, split_html_sections, split_md_sections
-from ledger.spec import DOC_BY_CODE, METHOD_VERSION, TEMPLATE_FOR, UNIT_ITEMS
+from ledger.sections import split_md_sections
+from ledger.spec import DOC_BY_CODE, METHOD_VERSION, TEMPLATE_FOR
 
-_KEY_RE = re.compile(r"[A-Z0-9]{1,12}")
 _MAX_KEY_LEN = 12
-_PLAN_LABEL_NAME = "계획서"
-_PLAN_LABEL_COLOR = "#6b7280"
-_PLAN_MODULE_NAME = "계획서"
-_PROTO_CYCLE_NAME = "프로토타입"
-# Plane v1.5.0 apps/api/plane/db/models/project.py:145 FORBIDDEN_IDENTIFIER_CHARS_PATTERN
-# (검사: apps/api/plane/api/serializers/project.py:111). 이름에 하나라도 있으면 HTTP 400.
-_PLANE_FORBIDDEN_CHARS_RE = re.compile(r"[&+,:;$^}{*=?@#|'<>.()%!-]")
 
 
 class FlowError(Exception):
@@ -49,7 +41,7 @@ class Repo:
         return cls(root=resolved, name=resolved.name)
 
     @classmethod
-    def discover(cls, start: Path) -> Repo:
+    def discover(cls, start: Path, *, strict_config: bool = False) -> Repo:
         """`start`에서 git 최상위까지 올라가며 `.ledger/ledger.yml`이 있는 가장 가까운 폴더를 루트로 쓴다.
 
         큰 저장소의 하위 폴더가 `.ledger/`를 가질 수 있다. 없으면 git 최상위이고, git 저장소가 아니면 `start`다.
@@ -59,7 +51,8 @@ class Repo:
         if top is None:
             return cls.at(current)
         for folder in (current, *current.parents):
-            if (folder / ".ledger" / "ledger.yml").is_file():
+            config = folder / ".ledger" / "ledger.yml"
+            if config.is_file() or (strict_config and (config.exists() or config.is_symlink())):
                 return cls.at(folder)
             if folder == top:
                 break
@@ -90,12 +83,6 @@ class PlanNewResult:
     project_id: str
     item_ids: dict[str, str]
     decision_id: str
-
-
-def plane_project_name(text: str) -> str:
-    """Plane 프로젝트 이름에 쓸 수 없는 문자를 공백으로 바꾸고 공백을 정리한다."""
-    replaced = _PLANE_FORBIDDEN_CHARS_RE.sub(" ", text)
-    return re.sub(r"\s+", " ", replaced).strip()
 
 
 def maintenance_key(repo_name: str, taken: set[str]) -> str:
@@ -141,29 +128,17 @@ def _existing_history_ids(history_path: Path) -> set[str]:
     return {entry.ref_id for entry in parse_history(history_path.read_text(encoding="utf-8"))}
 
 
-def _find_project_id(client: PlaneLike, key: str) -> str:
-    for proj in client.list_projects():
-        if proj.get("identifier") == key:
-            return str(proj["id"])
-    raise FlowError(f"Plane 프로젝트 없음: {key}")
-
-
-def default_project_id(repo: Repo, client: PlaneLike) -> str:
-    """`ledger.yml`의 기본 프로젝트(`init`이 만든 유지보수 프로젝트)의 Plane id."""
+def default_project(repo: Repo, tracker: WorkTracker) -> ProjectInfo:
+    """설정된 기본 프로젝트를 작업 관리 도구에서 찾는다."""
     cfg = _load_repo_config(repo)
     try:
         key = cfg.default_project().key
     except LookupError as exc:
         raise FlowError("기본 프로젝트가 설정되지 않음") from exc
-    return _find_project_id(client, key)
-
-
-def _find_container_item(client: PlaneLike, project_id: str, container: str) -> dict[str, Any]:
-    expected_name = UNIT_ITEMS[container]
-    for item in client.list_items(project_id):
-        if item.get("name") == expected_name:
-            return item
-    raise FlowError(f"계획서 항목 없음: {expected_name}")
+    project = tracker.find_project(key)
+    if project is None:
+        raise FlowError(f"{tracker.display_name} 프로젝트 없음: {key}")
+    return project
 
 
 def _copy_ledger_templates(templates: Path, ledger_dir: Path) -> None:
@@ -203,17 +178,17 @@ def _restore_ledger_yml(cfg_path: Path, previous_bytes: bytes, key: str, exc: Ex
     return exc
 
 
-def _rollback_project(client: PlaneLike, project_id: str, key: str, exc: Exception) -> Exception:
+def _rollback_project(store: PlanStore, project_id: str, key: str, exc: Exception) -> Exception:
     try:
-        client.delete_project(project_id)
+        store.delete_project(project_id)
     except Exception:
-        return _append_error_note(exc, f" (정리 실패: Plane 프로젝트 {key} 수동 삭제 필요)")
+        return _append_error_note(exc, f" (정리 실패: {store.display_name} 프로젝트 {key} 수동 삭제 필요)")
     return exc
 
 
 def init_repo(
     repo: Repo,
-    client: PlaneLike,
+    store: PlanStore,
     workspace: str,
     templates: Path,
     today: date,
@@ -225,24 +200,19 @@ def init_repo(
     if cfg_path.exists():
         raise FlowError("이미 초기화된 저장소입니다: .ledger/ledger.yml")
 
-    title = plane_project_name(f"{repo.name} 유지보수")
+    title = store.normalize_title(f"{repo.name} 유지보수")
     _check_secrets(repo.name, title, workspace)
 
-    decision_html = (templates / "plane" / TEMPLATE_FOR["DECISION"]).read_text(encoding="utf-8")
+    store.check_scaffold(["DECISION"])
 
-    existing_projects = client.list_projects()
-    taken = {str(p["identifier"]).upper() for p in existing_projects if p.get("identifier")}
+    existing_projects = store.list_project_infos()
+    taken = {p.identifier.upper() for p in existing_projects}
     key = maintenance_key(repo.name, taken)
 
-    project = client.create_project(title, key)
-    project_id = str(project["id"])
+    project = store.create_project(title, key)
+    project_id = project.id
     try:
-        label = client.create_label(project_id, _PLAN_LABEL_NAME, _PLAN_LABEL_COLOR)
-        label_id = str(label["id"])
-        module = client.create_module(project_id, _PLAN_MODULE_NAME)
-        module_id = str(module["id"])
-        decision_item = client.create_item(project_id, UNIT_ITEMS["DECISION"], decision_html, [label_id])
-        client.add_to_module(project_id, module_id, [str(decision_item["id"])])
+        store.create_plan_scaffold(project_id, ["DECISION"], start_cycle=False)
 
         _copy_ledger_templates(templates, ledger_dir)
         history_path = ledger_dir / "history.md"
@@ -257,7 +227,7 @@ def init_repo(
         )
         save_config(cfg, cfg_path)
     except Exception as exc:
-        rolled = _rollback_project(client, project_id, key, exc)
+        rolled = _rollback_project(store, project_id, key, exc)
         if rolled is exc:
             raise
         raise rolled from exc
@@ -266,52 +236,37 @@ def init_repo(
 
 def plan_new(
     repo: Repo,
-    client: PlaneLike,
+    store: PlanStore,
     title: str,
     key: str,
     templates: Path,
     today: date,
 ) -> PlanNewResult:
     """단위 프로젝트를 Plane에 만들고 ledger.yml과 history.md에 기록한다."""
-    if not _KEY_RE.fullmatch(key):
+    if not store.valid_key(key):
         raise FlowError(f"프로젝트 키 규칙 위반: {key}")
     raw_title = title
-    title = plane_project_name(raw_title)
+    title = store.normalize_title(raw_title)
     _check_secrets(raw_title, title)
     if not title:
-        raise FlowError("제목에 Plane 프로젝트 이름으로 쓸 수 있는 글자가 없습니다")
+        raise FlowError(f"제목에 {store.display_name} 프로젝트 이름으로 쓸 수 있는 글자가 없습니다")
     cfg = _load_repo_config(repo)
     _check_secrets(cfg.workspace)
     if any(p.key == key for p in cfg.projects):
         raise FlowError(f"이미 붙은 키: {key}")
 
-    html_by_container = {
-        container: (templates / "plane" / filename).read_text(encoding="utf-8")
-        for container, filename in TEMPLATE_FOR.items()
-    }
+    containers = list(TEMPLATE_FOR)
+    store.check_scaffold(containers)
 
-    project = client.create_project(title, key)
-    project_id = str(project["id"])
+    project = store.create_project(title, key)
+    project_id = project.id
     ledger_dir = _ledger_dir(repo)
     cfg_path = ledger_dir / "ledger.yml"
     previous_cfg_bytes: Optional[bytes] = None
     try:
-        label = client.create_label(project_id, _PLAN_LABEL_NAME, _PLAN_LABEL_COLOR)
-        label_id = str(label["id"])
-        module = client.create_module(project_id, _PLAN_MODULE_NAME)
-        module_id = str(module["id"])
-
-        item_ids: dict[str, str] = {}
-        prd_item: Optional[dict[str, Any]] = None
-        for container, html in html_by_container.items():
-            item = client.create_item(project_id, UNIT_ITEMS[container], html, [label_id])
-            item_ids[container] = str(item["id"])
-            if container == "PRD":
-                prd_item = item
-
-        client.add_to_module(project_id, module_id, list(item_ids.values()))
-        client.create_cycle(project_id, _PROTO_CYCLE_NAME)
-
+        docs = store.create_plan_scaffold(project_id, containers, start_cycle=True)
+        item_ids = {container: doc.item_id for container, doc in docs.items()}
+        prd_item = docs.get("PRD")
         if prd_item is None:
             raise FlowError("PRD 항목 생성 실패")
 
@@ -321,7 +276,7 @@ def plan_new(
 
         history_path = ledger_dir / "history.md"
         decision_id = new_decision_id(today, _existing_history_ids(history_path))
-        detail = f"plane:{key}-{prd_item['sequence_id']}@{prd_item['updated_at']}"
+        detail = store.history_ref(key, prd_item)
         entry = HistoryEntry(
             date=today.isoformat(),
             kind="decision",
@@ -335,14 +290,14 @@ def plan_new(
         rolled = exc
         if previous_cfg_bytes is not None:
             rolled = _restore_ledger_yml(cfg_path, previous_cfg_bytes, key, rolled)
-        rolled = _rollback_project(client, project_id, key, rolled)
+        rolled = _rollback_project(store, project_id, key, rolled)
         if rolled is exc:
             raise
         raise rolled from exc
     return PlanNewResult(project_id=project_id, item_ids=item_ids, decision_id=decision_id)
 
 
-def plan_get(repo: Repo, client: PlaneLike, key: str, code: str) -> str:
+def plan_get(repo: Repo, docs: DocumentStore, key: str, code: str) -> str:
     """문서 코드에 해당하는 절 본문을 읽는다."""
     doc = DOC_BY_CODE.get(code)
     if doc is None:
@@ -359,16 +314,13 @@ def plan_get(repo: Repo, client: PlaneLike, key: str, code: str) -> str:
 
     cfg = _load_repo_config(repo)
     _require_registered_key(cfg, key)
-    project_id = _find_project_id(client, key)
-    listed = _find_container_item(client, project_id, doc.container)
-    item = client.get_item(project_id, str(listed["id"]))
-    html_sections = split_html_sections(str(item.get("description_html", "")))
-    if code not in html_sections:
+    section = docs.require_container(key, doc.container).section(code)
+    if section is None:
         raise FlowError(f"절 없음: {code}")
-    return html_sections[code]
+    return section.source
 
 
-def plan_put(repo: Repo, client: PlaneLike, key: str, code: str, body_html: str) -> str:
+def plan_put(repo: Repo, docs: DocumentStore, key: str, code: str, body_html: str) -> str:
     """단위 문서의 지정 절을 갱신하고 새 updated_at을 돌려준다."""
     doc = DOC_BY_CODE.get(code)
     if doc is None:
@@ -382,31 +334,16 @@ def plan_put(repo: Repo, client: PlaneLike, key: str, code: str, body_html: str)
 
     cfg = _load_repo_config(repo)
     _require_registered_key(cfg, key)
-    project_id = _find_project_id(client, key)
-    listed = _find_container_item(client, project_id, doc.container)
-    item_id = str(listed["id"])
-    item = client.get_item(project_id, item_id)
-    expected_updated_at = str(item["updated_at"])
-
+    document = docs.require_container(key, doc.container)
     try:
-        new_html = replace_html_section(str(item.get("description_html", "")), code, body_html)
+        updated = docs.replace_section(document, code, body_html)
     except KeyError:
         raise FlowError(f"절 없음: {code}") from None
-
-    updated = client.update_item_description(
-        project_id,
-        item_id,
-        new_html,
-        expected_updated_at=expected_updated_at,
-    )
-    return str(updated["updated_at"])
+    return updated.revision
 
 
-def decision_item(repo: Repo, client: PlaneLike, projects: str) -> tuple[str, str, str, dict[str, Any]]:
-    """결정이 들어갈 '[계획서] 결정' 항목을 읽는다. `*`는 기본 프로젝트다.
-
-    (프로젝트 키, 프로젝트 id, 항목 id, 방금 읽은 항목)을 돌려준다.
-    """
+def decision_item(repo: Repo, docs: DocumentStore, projects: str) -> tuple[str, PlanDoc]:
+    """결정이 들어갈 문서와 프로젝트 키를 읽는다."""
     cfg = _load_repo_config(repo)
     if projects == "*":
         try:
@@ -416,49 +353,27 @@ def decision_item(repo: Repo, client: PlaneLike, projects: str) -> tuple[str, st
     else:
         _require_registered_key(cfg, projects)
         target_key = projects
-
-    project_id = _find_project_id(client, target_key)
-    listed = _find_container_item(client, project_id, "DECISION")
-    item_id = str(listed["id"])
-    return target_key, project_id, item_id, client.get_item(project_id, item_id)
+    return target_key, docs.require_container(target_key, "DECISION")
 
 
-def plane_ref(project_key: str, item: dict[str, Any]) -> str:
-    """이력의 상세 칸에 남기는 Plane 참조."""
-    return f"plane:{project_key}-{item['sequence_id']}@{item['updated_at']}"
+def record_decision(repo: Repo, docs: DocumentStore, entry: HistoryEntry, body: str) -> HistoryEntry:
+    return append_decision(repo, docs, entry, body)[0]
 
 
-def record_decision(repo: Repo, client: PlaneLike, entry: HistoryEntry, body_html: str) -> HistoryEntry:
-    """`entry`의 결정 절을 Plane에 덧붙이고 history.md에 한 줄을 남긴다.
-
-    남긴 줄(상세 칸 뒤에 Plane 참조를 붙인 것)을 돌려준다.
-    """
-    return append_decision(repo, client, entry, body_html)[0]
-
-
-def append_decision(repo: Repo, client: PlaneLike, entry: HistoryEntry, body_html: str) -> tuple[HistoryEntry, str]:
-    """`record_decision`과 같이 쓰고, Plane이 저장 응답으로 돌려준 항목 HTML도 함께 낸다."""
-    _check_secrets(entry.title, entry.detail, body_html)
-    format_entry(entry)  # 이력 한 줄로 쓸 수 없는 값은 Plane에 쓰기 전에 거른다.
-
-    target_key, project_id, item_id, item = decision_item(repo, client, entry.projects)
-    new_html = append_html_section(str(item.get("description_html", "")), f"{entry.ref_id} {entry.title}", body_html)
-    updated = client.update_item_description(
-        project_id,
-        item_id,
-        new_html,
-        expected_updated_at=str(item["updated_at"]),
-    )
-
-    detail = " · ".join(part for part in (entry.detail, plane_ref(target_key, updated)) if part)
+def append_decision(repo: Repo, docs: DocumentStore, entry: HistoryEntry, body: str) -> tuple[HistoryEntry, PlanDoc]:
+    _check_secrets(entry.title, entry.detail, body)
+    format_entry(entry)
+    target_key, doc = decision_item(repo, docs, entry.projects)
+    updated = docs.append_section(doc, f"{entry.ref_id} {entry.title}", body)
+    detail = " · ".join(part for part in (entry.detail, docs.history_ref(target_key, updated)) if part)
     recorded = replace(entry, detail=detail)
     append_entry(_ledger_dir(repo) / "history.md", recorded)
-    return recorded, str(updated.get("description_html") or new_html)
+    return recorded, updated
 
 
 def decide(
     repo: Repo,
-    client: PlaneLike,
+    docs: DocumentStore,
     title: str,
     project: str,
     body_html: str,
@@ -480,49 +395,4 @@ def decide(
         title=title,
         detail="",
     )
-    return record_decision(repo, client, entry, body_html)
-
-
-class PlaneDocSource:
-    """Plane 작업 항목에서 단위 계획서 컨테이너 HTML을 읽는 UnitDocSource 구현."""
-
-    def __init__(self, client: PlaneLike, cfg: LedgerConfig) -> None:
-        self._client = client
-        self._cfg = cfg
-        self._project_ids: Optional[dict[str, str]] = None
-        self._item_ids: dict[str, dict[str, str]] = {}
-
-    def _resolve_project_id(self, project_key: str) -> Optional[str]:
-        if self._project_ids is None:
-            projects = self._client.list_projects()
-            self._project_ids = {
-                str(p["identifier"]): str(p["id"]) for p in projects if p.get("identifier") and p.get("id")
-            }
-        return self._project_ids.get(project_key)
-
-    def _resolve_item_id(self, project_id: str, item_name: str) -> Optional[str]:
-        if project_id not in self._item_ids:
-            items = self._client.list_items(project_id)
-            self._item_ids[project_id] = {
-                str(it["name"]): str(it["id"]) for it in items if it.get("name") and it.get("id")
-            }
-        return self._item_ids[project_id].get(item_name)
-
-    def get_container_html(self, project_key: str, container: str) -> Optional[str]:
-        item_name = UNIT_ITEMS.get(container)
-        if item_name is None:
-            return None
-        try:
-            project_id = self._resolve_project_id(project_key)
-            if project_id is None:
-                return None
-            item_id = self._resolve_item_id(project_id, item_name)
-            if item_id is None:
-                return None
-            item = self._client.get_item(project_id, item_id)
-        except PlaneAuthError as exc:
-            raise SourceUnavailable(str(exc), kind="auth") from exc
-        except PlaneUnavailable as exc:
-            raise SourceUnavailable(str(exc), kind="unavailable") from exc
-        html = item.get("description_html")
-        return str(html) if isinstance(html, str) else ""
+    return record_decision(repo, docs, entry, body_html)

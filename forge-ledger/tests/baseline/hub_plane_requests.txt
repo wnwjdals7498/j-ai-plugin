@@ -1,0 +1,22 @@
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/ {"name": "sample app 유지보수", "identifier": "SAMPM", "cycle_view": true, "module_view": true}
+POST /api/v1/workspaces/forge/projects/id-1/labels/ {"name": "계획서", "color": "#6b7280"}
+POST /api/v1/workspaces/forge/projects/id-1/modules/ {"name": "계획서"}
+POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "[계획서] 결정", "labels": ["id-2"], "description_html": "<h1>결정 상세</h1>\n"}
+POST /api/v1/workspaces/forge/projects/id-1/modules/id-3/module-issues/ {"issues": ["id-4"]}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/ {"name": "작업 일지", "identifier": "WLOG", "cycle_view": true, "module_view": true}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/users/me/ -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/?per_page=100 -
+POST /api/v1/workspaces/forge/projects/id-6/work-items/ {"name": "테스트 2026-11", "labels": [], "external_source": "forge-ledger-worklog", "external_id": "user-1/2026-11"}
+POST /api/v1/workspaces/forge/projects/id-6/work-items/id-7/comments/ {"comment_html": "<p>[일지] 2026-11-20T09:05:00+00:00 basehost manual repo=sample-app</p><p>허브 기록</p>", "external_source": "forge-ledger-worklog", "external_id": "<ID1>"}
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/cycles/?cycle_view=current -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-7/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-6/work-items/id-7/comments/?per_page=100 -

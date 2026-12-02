@@ -9,21 +9,16 @@ from pathlib import Path
 from typing import Mapping, NoReturn, Optional
 
 from ledger import flows, work
+from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
 from ledger.config import load_config
+from ledger.errors import ConflictError, ServiceError, UnsupportedError
 from ledger.hubcli import HUB_COMMANDS, add_hub_parsers, run_hub
 from ledger.logcli import add_log_parser, run_log
 from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
-from ledger.plane import (
-    PlaneAuthError,
-    PlaneClient,
-    PlaneConflict,
-    PlaneError,
-    PlaneSettings,
-    PlaneUnavailable,
-)
-from ledger.ratelimit import make_shared_limiter
+from ledger.factory import make_tracker
+from ledger.plane_documents import PlaneDocuments
 from ledger.secrets import find_secrets
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "skills" / "ledger-plan" / "templates"
@@ -161,7 +156,7 @@ def _run_shell(command: str, cwd: Path) -> int:
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
 
-def _run_work(args: argparse.Namespace, client: PlaneClient) -> int:
+def _run_work(args: argparse.Namespace, client: WorkTracker) -> int:
     now = datetime.now(timezone.utc).astimezone()
     here = Path(args.repo) if args.repo else Path.cwd()
     if args.work_command == "start":
@@ -207,7 +202,7 @@ def _render_check_table(report: CheckReport) -> str:
 
 def _run_plan_check(
     repo: flows.Repo,
-    client: PlaneClient,
+    source: PlaneDocuments,
     project: Optional[str],
     as_json: bool,
     token: Optional[str],
@@ -224,7 +219,6 @@ def _run_plan_check(
     else:
         project_keys = [p.key for p in cfg.projects if not p.default]
 
-    source = flows.PlaneDocSource(client, cfg)
     report = run_check(repo.root, project_keys, source)
     if as_json:
         print(report.to_json())
@@ -280,56 +274,71 @@ def main(
         if args.command == "init" and args.repo:
             repo = flows.Repo.at(Path(args.repo))  # `.ledger/`를 새로 만들 곳이라 위로 찾지 않는다
         else:
-            repo = flows.Repo.discover(Path(args.repo) if args.repo else Path.cwd())
+            repo = flows.Repo.discover(
+                Path(args.repo) if args.repo else Path.cwd(), strict_config=args.command == "work"
+            )
         if args.command == "fact":
             print(work.fact_add(repo, args.text, args.ref, date.today()))
             return 0
-        settings = PlaneSettings.from_env(effective_env)
-        found_ws = find_secrets(settings.workspace)
-        if found_ws:
-            raise flows.SecretFound(f"비밀값 감지: {', '.join(found_ws)}")
-        client = PlaneClient(
-            settings,
-            limiter=make_shared_limiter(settings.base_url, settings.token, effective_env),
-        )
+        if args.command == "work":
+            cfg_path = repo.root / ".ledger" / "ledger.yml"
+            if cfg_path.exists() or cfg_path.is_symlink():
+                if not cfg_path.is_file():
+                    raise flows.FlowError("설정 파일을 읽을 수 없습니다: .ledger/ledger.yml")
+                load_config(cfg_path)
+        bundle = make_tracker("plane", effective_env, templates=_TEMPLATES_DIR, check_workspace=True)
         today = date.today()
 
         if args.command == "next":
-            print(work.render_next(client, flows.default_project_id(repo, client), repo, datetime.now(timezone.utc)))
+            tracker: WorkTracker = bundle.tracker
+            print(work.render_next(tracker, flows.default_project(repo, tracker), repo, datetime.now(timezone.utc)))
             return 0
 
         if args.command == "work":
-            return _run_work(args, client)
+            return _run_work(args, bundle.tracker)
 
         if args.command == "init":
-            cfg = flows.init_repo(repo, client, settings.workspace, _TEMPLATES_DIR, today)
+            cfg = flows.init_repo(
+                repo,
+                bundle.documents,
+                effective_env.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip(),
+                _TEMPLATES_DIR,
+                today,
+            )
             print(f"초기화 완료: {cfg.default_project().key} ({cfg.workspace})")
             return 0
 
         if args.command == "migrate":
             run_migrate = run_preview if args.migrate_command == "preview" else run_apply
-            return run_migrate(Path(args.file), repo, client, effective_env)
+            return run_migrate(
+                Path(args.file),
+                repo,
+                bundle.documents,
+                bundle.migration,
+                lambda: flows.default_project(repo, bundle.tracker).id,
+                effective_env,
+            )
 
         if args.command == "plan":
             if args.plan_command == "new":
-                res = flows.plan_new(repo, client, args.title, args.key, _TEMPLATES_DIR, today)
+                res = flows.plan_new(repo, bundle.documents, args.title, args.key, _TEMPLATES_DIR, today)
                 print(f"생성 완료: {args.key} ({res.decision_id})")
                 return 0
             if args.plan_command == "check":
-                return _run_plan_check(repo, client, args.project, args.as_json, token)
+                return _run_plan_check(repo, bundle.documents, args.project, args.as_json, token)
             if args.plan_command == "get":
-                body = flows.plan_get(repo, client, args.key, args.doc)
+                body = flows.plan_get(repo, bundle.documents, args.key, args.doc)
                 sys.stdout.write(body)
                 return 0
             if args.plan_command == "put":
                 body_html = Path(args.from_file).read_text(encoding="utf-8")
-                updated_at = flows.plan_put(repo, client, args.key, args.doc, body_html)
+                updated_at = flows.plan_put(repo, bundle.documents, args.key, args.doc, body_html)
                 print(f"갱신 완료: {args.key} {args.doc} ({updated_at})")
                 return 0
 
         if args.command == "decide":
             body_html = Path(args.body_file).read_text(encoding="utf-8")
-            entry = flows.decide(repo, client, args.title, args.project, body_html, today)
+            entry = flows.decide(repo, bundle.documents, args.title, args.project, body_html, today)
             print(f"결정 기록 완료: {entry.ref_id} ({entry.projects})")
             return 0
 
@@ -338,10 +347,13 @@ def main(
     except flows.SecretFound as exc:
         _emit_error(str(exc), token)
         return 4
-    except PlaneConflict as exc:
+    except ConflictError as exc:
         _emit_error(str(exc), token)
         return 3
-    except (PlaneAuthError, PlaneUnavailable, PlaneError) as exc:
+    except UnsupportedError as exc:
+        _emit_error(str(exc), token)
+        return 5
+    except ServiceError as exc:
         _emit_error(str(exc), token)
         return 2
     except (flows.FlowError, work.WorkError, MiniYamlError, OSError, ValueError) as exc:

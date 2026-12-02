@@ -16,7 +16,7 @@ from ledger.cli import _build_parser
 from ledger.logcli import make_worklog_store, run_log
 from ledger.plane import PlaneAuthError, PlaneError, PlaneUnavailable
 from ledger.worklog import LocalLog, RemoteEntry, new_entry
-from ledger.worklog_plane import PlaneWorklog
+from ledger.worklog_plane import PlaneWorklog, PlaneWorklogMissing
 from tests.fakes import FakePlane as SharedFakePlane
 
 NOW = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
@@ -183,7 +183,7 @@ class LogCliTest(unittest.TestCase):
 
     def test_show_missing_project(self):
         self.run_cmd("add", "작업", store=False)
-        with patch.object(self.store, "list_entries", side_effect=PlaneError("작업 일지 프로젝트 없음: WLOG")):
+        with patch.object(self.store, "list_entries", side_effect=PlaneWorklogMissing("작업 일지 프로젝트 없음: WLOG")):
             self.assertEqual(self.run_cmd("show"), 0)
         self.assertIn("작업 일지 프로젝트 없음: WLOG", self.out.getvalue())
         self.assertIn("작업", self.out.getvalue())

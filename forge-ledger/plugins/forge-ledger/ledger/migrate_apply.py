@@ -10,19 +10,28 @@ Plane 쪽(work·item·comment·backlog)은 작업 항목과 댓글로 쓴다. �
 from __future__ import annotations
 
 import hashlib
-import html
 import json
 import os
 import re
 import subprocess  # nosec B404 # 현재 브랜치 조회용(shell=False)
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from ledger.facts import Fact, format_row, normalize_fact, parse_facts, upsert_fact
-from ledger.flows import FlowError, Repo, SecretFound, append_decision, decision_item, default_project_id, plane_ref
+from ledger.documents import DocumentStore
+from ledger.flows import FlowError, Repo, SecretFound, append_decision, decision_item
+from ledger.adapters import Marker, StateKind
+from ledger.migration_target import (
+    DecisionCodec,
+    DecisionSection,
+    DesiredItem,
+    MigrationTarget,
+    TargetComment,
+    TargetItem,
+)
 from ledger.history import HistoryEntry, append_entry, format_entry, new_decision_id, parse_history
 from ledger.migrate import (
     ApplyPlan,
@@ -35,10 +44,8 @@ from ledger.migrate import (
     render_preview,
     resolve_source_dir,
 )
-from ledger.plane import PlaneLike, match_external
 from ledger.secrets import find_secrets
-from ledger.sections import split_html_headings, split_html_sections
-from ledger.statusmap import LABEL_COLOR, STATUS_MAP, pick_state
+from ledger.statusmap import STATUS_MAP
 
 _PROJECT_FILE = ".ledger/project.md"
 _FACTS_FILE = ".ledger/facts.md"
@@ -48,13 +55,9 @@ _STATE_VERSION = 1
 _DECISION_PROJECTS = "*"  # 저장소 전체 결정. Plane에서는 기본 프로젝트의 항목에 들어간다.
 # 첫머리 표지 바로 뒤의 `상태: … · 대체: <새 ID>`만 읽는다(`.match`).
 _REPLACEMENT_PATTERN = r" 상태: (?:승인|대체|폐기) · 대체: (D-[0-9]{6}-[0-9a-f]{4})"
-_TAG_RE = re.compile(r"<[^>]+>")
 _PLANE_REF_PATTERN = r" · plane:[^\s·]+@[^\s·]+"  # `plane_ref`가 만드는 모양 하나만
-_SOURCE = "forge-ledger-pmt"  # Plane 원천 표식의 `external_source`. `external_id`는 원천 키다.
-_BLOCKED_LABEL = "blocked"
+_SOURCE = "forge-ledger-pmt"  # 이전 원천 표식
 _NEW_ID = "new:"  # 미리 보기에서 아직 없는 항목의 자리 id
-_MARKER_ATTRIBUTE_RE = re.compile(r"""data-fl-key\s*=\s*(?:"([^"]*)"|'([^']*)')""")
-_VISIBLE_MARKER = "fl:"
 
 
 @dataclass(frozen=True)
@@ -249,6 +252,7 @@ class _Decision:
     wanted: HistoryEntry  # 상세 칸에는 아직 Plane 참조가 없다.
     body_html: str
     replaced_by: str  # 대체한 결정의 원천 키. 없으면 빈 문자열
+    body_text: str
 
     def digest(self, line: HistoryEntry, section: str) -> str:
         """이력 한 줄, 매니페스트 내용, Plane 절의 글을 함께 담는다. 어느 것이 바뀌어도 값이 달라진다."""
@@ -256,8 +260,8 @@ class _Decision:
         return _sha(f"{format_entry(line)}\n{json.dumps([*source, section], ensure_ascii=False)}".encode())
 
     def expected_section(self) -> str:
-        """보낸 그대로 저장됐을 때의 절 글(`_section_texts`의 모양)."""
-        return _normalized(f"{self.wanted.ref_id} {self.wanted.title} {_plain_text(self.body_html)}")
+        """보낸 그대로 저장됐을 때의 절 글."""
+        return _normalized(f"{self.wanted.ref_id} {self.wanted.title} {self.body_text}")
 
     def matches(self, line: HistoryEntry, section: str) -> bool:
         """이력 줄과 Plane 절이 지금 매니페스트로 쓰려는 것과 같은가."""
@@ -274,22 +278,6 @@ def _one_line(text: str) -> str:
     return " ".join(text.replace("|", "/").split())
 
 
-def _plain_text(fragment: str) -> str:
-    return " ".join(html.unescape(_TAG_RE.sub(" ", fragment)).split())
-
-
-def _section_texts(item_html: str) -> dict[str, str]:
-    """결정 ID마다 절의 제목과 본문 글(태그 제거, 공백 정리)."""
-    headings = split_html_headings(item_html)
-    bodies = split_html_sections(item_html)
-    return {ref_id: _normalized(f"{headings[ref_id]} {_plain_text(body)}") for ref_id, body in bodies.items()}
-
-
-def _decision_body(meta: str, detail: str) -> str:
-    paragraphs = [meta, *(block for block in detail.replace("\r\n", "\n").split("\n\n") if block.strip())]
-    return "".join(f"<p>{html.escape(p, quote=False).replace(chr(10), '<br>')}</p>" for p in paragraphs)
-
-
 def _normalized(text: str) -> str:
     return " ".join(text.split())
 
@@ -303,7 +291,7 @@ def _assign_ids(
     markers: Mapping[str, str],
     state: AppliedState,
     lines: Mapping[str, HistoryEntry],
-    sections: Mapping[str, str],
+    sections: Mapping[str, DecisionSection],
 ) -> dict[str, str]:
     """결정마다 새 ID를 정한다. 적용 기록, 이력·Plane 절의 표지, 예약 순으로 이미 정한 ID를 다시 쓴다."""
     ids: dict[str, str] = {}
@@ -313,7 +301,7 @@ def _assign_ids(
         marker = markers[key]
         entry = state.get(key)
         line = next((line for line in lines.values() if line.detail.startswith(marker)), None)
-        section = next((i for i, body in sections.items() if _plain_text(body).startswith(_normalized(marker))), None)
+        section = next((i for i, body in sections.items() if body.body_text.startswith(_normalized(marker))), None)
         if entry is not None and entry.digest:
             ids[key] = entry.target
         elif line is not None:
@@ -327,7 +315,7 @@ def _assign_ids(
         if ids[key] in lines:
             leads[key] = _normalized(lines[ids[key]].detail)
         elif ids[key] in sections:
-            leads[key] = _plain_text(sections[ids[key]].split("</p>")[0])
+            leads[key] = sections[ids[key]].lead_text
 
     # 적용 기록까지 잃었으면, 아직 못 쓴 대상의 ID는 대체당한 결정의 첫머리에만 남아 있다.
     by_key = {record["key"]: record for record in records}
@@ -355,13 +343,13 @@ def _read_history(repo: Repo) -> dict[str, HistoryEntry]:
     return {entry.ref_id: entry for entry in parse_history(path.read_text(encoding="utf-8"))}
 
 
-def _decision_html(repo: Repo, client: PlaneLike) -> str:
-    item = decision_item(repo, client, _DECISION_PROJECTS)[3]
-    return str(item.get("description_html", ""))
-
-
 def _plan_decisions(
-    m: Manifest, records: list[dict[str, Any]], repo: Repo, client: PlaneLike, state: AppliedState
+    m: Manifest,
+    records: list[dict[str, Any]],
+    repo: Repo,
+    docs: DocumentStore,
+    codec: DecisionCodec,
+    state: AppliedState,
 ) -> tuple[list[_Decision], dict[str, str]]:
     """두 단계의 첫째: 모든 결정의 새 ID를 정한 뒤 대체 관계를 새 ID로 잇는다. 아무것도 쓰지 않는다.
 
@@ -372,8 +360,8 @@ def _plan_decisions(
     prefix = f"pmt:{m.slug}/"
     originals = {r["key"]: _one_line(r["key"][len(prefix) :]) for r in records}
     markers = {key: f"원래 ID: {m.slug} {original} · " for key, original in originals.items()}
-    item_html = _decision_html(repo, client)
-    sections = split_html_sections(item_html)
+    _, doc = decision_item(repo, docs, _DECISION_PROJECTS)
+    sections = codec.decision_sections(doc)
     ids = _assign_ids(records, markers, state, _read_history(repo), sections)
 
     decisions = []
@@ -383,13 +371,15 @@ def _plan_decisions(
         if record.get("replaced_by"):
             meta += f" · 대체: {ids[record['replaced_by']]}"
         title = _one_line(record["title"])
-        body = _decision_body(meta, record["detail"])
+        body = codec.decision_body(meta, record["detail"])
         found = find_secrets(f"{title}\n{meta}\n{body}")
         if found:
             raise SecretFound(f"비밀값 감지: {', '.join(found)}")
         wanted = HistoryEntry(record["date"], "decision", ids[key], _DECISION_PROJECTS, title, meta)
-        decisions.append(_Decision(key, markers[key], wanted, body, record.get("replaced_by") or ""))
-    return decisions, _section_texts(item_html)
+        decisions.append(
+            _Decision(key, markers[key], wanted, body, record.get("replaced_by") or "", codec.plain_text(body))
+        )
+    return decisions, {key: section.full_text for key, section in sections.items()}
 
 
 def _reserve_ids(decisions: list[_Decision], state: AppliedState) -> None:
@@ -411,7 +401,8 @@ def _apply_decision(
     decision: _Decision,
     texts: Mapping[str, str],
     repo: Repo,
-    client: PlaneLike,
+    docs: DocumentStore,
+    codec: DecisionCodec,
     state: AppliedState,
     dry_run: bool,
 ) -> Outcome:
@@ -439,20 +430,21 @@ def _apply_decision(
         return Outcome(key, "created", ref_id)
 
     if section is not None:  # Plane에는 썼고 이력을 남기기 전에 멈췄다.
-        target_key, _, _, item = decision_item(repo, client, wanted.projects)
+        target_key, doc = decision_item(repo, docs, wanted.projects)
         written = HistoryEntry(
             wanted.date,
             wanted.kind,
             ref_id,
             wanted.projects,
             wanted.title,
-            f"{wanted.detail} · {plane_ref(target_key, item)}",
+            f"{wanted.detail} · {docs.history_ref(target_key, doc)}",
         )
         append_entry(repo.root / _HISTORY_FILE, written)
     else:
-        written, stored_html = append_decision(repo, client, wanted, decision.body_html)
+        written, updated_doc = append_decision(repo, docs, wanted, decision.body_html)
         # 저장 응답의 글을 기준으로 남긴다. 서버가 글을 다듬어도 다음 실행이 충돌로 보지 않는다.
-        section = _section_texts(stored_html).get(ref_id, decision.expected_section())
+        stored = codec.decision_sections(updated_doc).get(ref_id)
+        section = stored.full_text if stored is not None else decision.expected_section()
     _remember(state, key, ref_id, decision.digest(written, section))
     return Outcome(key, "created", ref_id)
 
@@ -463,19 +455,21 @@ def _apply_decision(
 def apply_git(
     m: Manifest,
     repo: Repo,
-    client: PlaneLike,
+    docs: DocumentStore,
+    codec: DecisionCodec,
     state: AppliedState,
     *,
     env: Optional[Mapping[str, str]] = None,
 ) -> list[Outcome]:
     """project → 결정 → 사실 → resources 순서로 쓴다. Plane 쪽 kind는 건드리지 않는다."""
-    return _run_git(m, repo, client, state, env, dry_run=False)
+    return _run_git(m, repo, docs, codec, state, env, dry_run=False)
 
 
 def _run_git(
     m: Manifest,
     repo: Repo,
-    client: PlaneLike,
+    docs: DocumentStore,
+    codec: DecisionCodec,
     state: AppliedState,
     env: Optional[Mapping[str, str]],
     *,
@@ -507,7 +501,7 @@ def _run_git(
     ]
     if facts:
         _read_facts(repo)
-    decisions, section_texts = _plan_decisions(m, by_kind["decision"], repo, client, state)
+    decisions, section_texts = _plan_decisions(m, by_kind["decision"], repo, docs, codec, state)
 
     # 여기까지는 읽기만 했다. 아래부터 쓴다.
     _reserve_ids(decisions, state)
@@ -515,7 +509,7 @@ def _run_git(
         _apply_file(repo, state, r["key"], _PROJECT_FILE, r["body_md"].encode("utf-8"), dry_run)
         for r in by_kind["project"]
     ]
-    outcomes += [_apply_decision(d, section_texts, repo, client, state, dry_run) for d in decisions]
+    outcomes += [_apply_decision(d, section_texts, repo, docs, codec, state, dry_run) for d in decisions]
     outcomes += [_apply_fact(repo, state, key, fact, dry_run) for key, fact in facts]
     outcomes += [_apply_file(repo, state, key, relative, data, dry_run) for key, relative, data in files]
     return outcomes
@@ -524,132 +518,54 @@ def _run_git(
 # --- Plane: 작업 항목 ---
 
 
-@dataclass(frozen=True)
-class _Desired:
-    """작업 항목에 쓰려는 내용. 부모와 라벨은 아직 Plane id가 아니라 원천 키와 이름이다."""
-
-    name: str
-    description_html: str
-    state_id: str
-    labels: tuple[str, ...]
-    parent_key: str  # 부모가 없으면 빈 문자열
-
-
-def _desired(record: Mapping[str, Any], states: list[dict[str, Any]]) -> _Desired:
-    group, status_label = STATUS_MAP[record["status"]]
-    description = record["description_html"]
-    labels = list(record["labels"])
-    blocked_by = record.get("blocked_by")
-    if blocked_by:
-        description = f"<p>차단: {html.escape(', '.join(blocked_by), quote=False)}</p>{description}"
-        labels.append(_BLOCKED_LABEL)
-    if status_label:
-        labels.append(status_label)
-    return _Desired(
-        name=record["name"],
-        description_html=description,
-        state_id=pick_state(states, group),
-        labels=tuple(dict.fromkeys(label for label in labels if label.strip())),
-        parent_key=record.get("parent", ""),
-    )
-
-
-def _json_sha(value: Any) -> str:
-    return _sha(json.dumps(value, ensure_ascii=False).encode("utf-8"))
-
-
-def _manifest_digest(record: Mapping[str, Any], desired: _Desired) -> str:
-    """매니페스트 쪽 내용. `link_to` 레코드는 표식만 쓰므로 대상 id만 담는다."""
-    if record.get("link_to"):
-        return _json_sha(record["link_to"])
-    content = [desired.name, desired.description_html, record["status"], sorted(desired.labels), desired.parent_key]
-    return _json_sha(content)
-
-
-def _item_digest(item: Mapping[str, Any]) -> str:
-    """Plane이 저장한 항목에서 이전이 쓰는 필드만 담는다."""
-    labels = sorted(str(label) for label in item.get("labels") or [])
-    description = item.get("description_html") or ""
-    return _json_sha([item.get("name"), description, item.get("state"), labels, item.get("parent") or None])
-
-
 # --- Plane: 댓글 표식 ---
 
 
-def _marker_attribute(key: str) -> str:
-    return f'<p data-fl-key="{html.escape(key)}"></p>'
-
-
-def _visible_marker(key: str) -> str:
-    return f"<p>{_VISIBLE_MARKER}{html.escape(key, quote=False)}</p>"
-
-
-def _same_text(comment: Mapping[str, Any], body: str) -> bool:
-    return _plain_text(str(comment.get("comment_html", ""))) == _plain_text(body)
-
-
-def _same_marked_text(comment: Mapping[str, Any], body: str, key: str) -> bool:
-    """맨 끝 표식만 제거하고 본문 전체를 비교한다."""
-    actual = str(comment.get("comment_html", "")).strip()
-    marker = re.search(r"<p\b[^>]*>[^<]*</p>\s*$", actual, re.IGNORECASE)
-    if marker is None or key not in _marker_keys(marker.group()):
-        return False
-    return actual[: marker.start()].strip() == body.strip()
-
-
-def _marker_keys(comment_html: str) -> set[str]:
-    """댓글의 원천 키. 속성 표식과, 마지막 글 줄에 보이는 표식을 읽는다."""
-    keys = {html.unescape(a or b) for a, b in _MARKER_ATTRIBUTE_RE.findall(comment_html)}
-    lines = [text.strip() for text in _TAG_RE.split(comment_html) if text.strip()]
-    last = html.unescape(lines[-1]) if lines else ""
-    if last.startswith(_VISIBLE_MARKER):
-        keys.add(last[len(_VISIBLE_MARKER) :])
-    return keys
-
-
-class _PlaneRun:
+class _TargetRun:
     """Plane 쪽 적용 한 번. 항목·상태·라벨 목록은 처음에 한 번만 읽고 다시 쓴다(호출 한도).
 
     `dry_run`이면 판정만 한다. 이때 `state`는 저장 자리가 없는 복사본이어야 한다.
     """
 
     def __init__(
-        self, tracker: PlaneLike, project_id: str, state: AppliedState, comment_keys: list[str], dry_run: bool
+        self,
+        target: MigrationTarget,
+        project_id: str,
+        state: AppliedState,
+        comment_keys: list[str],
+        dry_run: bool,
     ) -> None:
-        self._tracker = tracker
+        self._migration = target
         self._project_id = project_id
         self._state = state
         self._comment_keys = comment_keys
         self._dry_run = dry_run
-        self._items = {str(item["id"]): item for item in tracker.list_items(project_id)}
-        self.states = tracker.list_states(project_id)
-        self._label_ids = {str(label["name"]): str(label["id"]) for label in tracker.list_labels(project_id)}
+        self._items = {item.id: item for item in target.snapshot(project_id)}
         self._ids: dict[str, str] = {}  # 원천 키 → 항목 id. 자식을 붙이고 댓글을 읽을 수 있는 것만
-        self._desired: dict[str, _Desired] = {}  # 원천 키 → 쓰려는 내용
+        self._desired: dict[str, DesiredItem] = {}  # 원천 키 → 쓰려는 내용
         self._clean: set[str] = set()  # 충돌이 아닌 항목. 이 항목에만 댓글을 쓴다.
         self._pending: set[str] = set()  # 댓글을 쓰는 중이라고 표시한 항목
         self.disturbed: set[str] = set()  # 댓글을 쓰는 사이에 다른 곳에서 고친 항목
         self._stand_ins: set[str] = set()  # 이번 실행에서 어떤 레코드의 것으로 본 표식 없는 댓글 id
-        self._comments: dict[str, list[dict[str, Any]]] = {}  # 항목 id별
-        self._visible_only = False  # 서버가 표식 속성을 지우는 것을 확인했다.
+        self._comments: dict[str, list[TargetComment]] = {}  # 항목 id별
 
     # 항목
 
-    def item(self, record: Mapping[str, Any], desired: _Desired) -> Outcome:
+    def item(self, record: Mapping[str, Any], desired: DesiredItem) -> Outcome:
         self._desired[record["key"]] = desired
         outcome = self._judge_item(record, desired)
         if outcome.action != "conflict":
             self._clean.add(outcome.key)
         return outcome
 
-    def _judge_item(self, record: Mapping[str, Any], desired: _Desired) -> Outcome:
+    def _judge_item(self, record: Mapping[str, Any], desired: DesiredItem) -> Outcome:
         key = record["key"]
         link_to = record.get("link_to")
-        wanted = _manifest_digest(record, desired)
+        wanted = self._migration.desired_fingerprint(record, desired)
         mode = "link" if link_to else "item"
         recorded = self._state.get(key)
         applied = recorded if recorded is not None and recorded.digest else None
-        found = match_external(list(self._items.values()), _SOURCE, key)
+        found = next((item for item in self._items.values() if item.marker == Marker(_SOURCE, key)), None)
         if found is None:
             if applied is not None:  # 지웠거나 원천 표식을 뗐다. 다시 만들지 않는다.
                 return Outcome(key, "conflict", applied.target)
@@ -657,7 +573,7 @@ class _PlaneRun:
                 return self._link(key, link_to, wanted)
             return self._create(key, desired, wanted)
 
-        item_id = str(found["id"])
+        item_id = found.id
         if (applied is not None and applied.target != item_id) or (link_to and item_id != link_to):
             return Outcome(key, "conflict", item_id)
         self._ids[key] = item_id
@@ -666,27 +582,29 @@ class _PlaneRun:
     def _existing(
         self,
         key: str,
-        found: dict[str, Any],
-        desired: _Desired,
+        found: TargetItem,
+        desired: DesiredItem,
         mode: str,
         wanted: str,
         applied: Optional[AppliedEntry],
     ) -> Outcome:
-        item_id = str(found["id"])
-        updated_at = str(found.get("updated_at", ""))
+        item_id = found.id
+        updated_at = found.revision
         parts = applied.digest.split(":") if applied is not None else []
         recorded_mode, recorded_wanted, stored = parts if len(parts) == 3 else ("", "", "")
         conflict = Outcome(key, "conflict", item_id)
         if applied is not None and recorded_mode != mode:  # `link_to`를 붙이거나 뗐다.
             return conflict
+        if not updated_at:
+            return conflict
         fresh = applied is not None and recorded_wanted == wanted
-        unchanged = applied is not None and applied.remote_updated_at == updated_at
+        unchanged = applied is not None and bool(applied.remote_updated_at) and applied.remote_updated_at == updated_at
         # 저장 내용 그대로인가. 서버가 저장하며 글을 다듬었어도 알아본다.
-        as_stored = applied is not None and _item_digest(found) == stored
+        as_stored = applied is not None and self._migration.stored_fingerprint(found) == stored
         # 관리 필드를 먼저 비교한다. 매니페스트와 같으면 수정 시각과 상관없이 같다. 쓰지 않고 기록만 맞춘다.
         # `link_to` 항목에서 관리하는 것은 원천 표식뿐이고, 여기까지 왔으면 표식은 맞다.
         if mode == "link" or self._matches(found, desired) or (fresh and as_stored):
-            digest = f"{mode}:{wanted}:{_item_digest(found)}"
+            digest = f"{mode}:{wanted}:{self._migration.stored_fingerprint(found)}"
             if applied is None or (applied.digest, applied.remote_updated_at) != (digest, updated_at):
                 _remember(self._state, key, item_id, digest, updated_at)
             return Outcome(key, "same", item_id)
@@ -696,100 +614,83 @@ class _PlaneRun:
             return self._update(key, found, desired, wanted)
         return conflict
 
-    def _matches(self, found: Mapping[str, Any], desired: _Desired) -> bool:
+    def _matches(self, found: TargetItem, desired: DesiredItem) -> bool:
         parent = self._ids.get(desired.parent_key) if desired.parent_key else None
-        if (desired.parent_key and parent is None) or any(name not in self._label_ids for name in desired.labels):
-            return False
-        return (
-            found.get("name") == desired.name
-            and _plain_text(found.get("description_html") or "") == _plain_text(desired.description_html)
-            and found.get("state") == desired.state_id
-            and {str(i) for i in found.get("labels") or []} == {self._label_ids[n] for n in desired.labels}
-            and (found.get("parent") or None) == parent
-        )
+        return self._migration.matches(found, desired, parent)
 
-    def _labels(self, names: tuple[str, ...]) -> list[str]:
-        """없는 라벨은 만든다."""
-        for name in names:
-            if name not in self._label_ids:
-                label = self._tracker.create_label(self._project_id, name, LABEL_COLOR)
-                self._label_ids[name] = str(label["id"])
-        return [self._label_ids[name] for name in names]
-
-    def _create(self, key: str, desired: _Desired, wanted: str) -> Outcome:
+    def _create(self, key: str, desired: DesiredItem, wanted: str) -> Outcome:
         if desired.parent_key and desired.parent_key not in self._ids:
             return Outcome(key, "conflict", "")
         if self._dry_run:
             self._ids[key] = f"{_NEW_ID}{key}"
             return Outcome(key, "created", "")
-        labels = self._labels(desired.labels)
-        created = self._tracker.create_item(
-            self._project_id,
-            desired.name,
-            desired.description_html,
-            labels,
-            parent=self._ids.get(desired.parent_key),
-            state=desired.state_id,
-            external_source=_SOURCE,
-            external_id=key,
+        created = self._migration.create_item(
+            self._project_id, desired, self._ids.get(desired.parent_key), Marker(_SOURCE, key)
         )
         return self._written(key, "created", created, "item", wanted)
 
     def _link(self, key: str, link_to: str, wanted: str) -> Outcome:
         """기존 항목에는 원천 표식만 단다. 다른 표식이 이미 있으면 덮어쓰지 않는다."""
         target = self._items.get(link_to)
-        if target is None or target.get("external_source") or target.get("external_id"):
+        if target is None or target.marked:
             return Outcome(key, "conflict", link_to)
-        marker = {"external_source": _SOURCE, "external_id": key}
+        marker = Marker(_SOURCE, key)
         self._ids[key] = link_to
         if self._dry_run:
-            self._items[link_to] = {**target, **marker}  # 같은 대상을 고른 다음 레코드가 충돌이 되게 한다.
+            # 같은 대상을 고른 다음 레코드가 충돌이 되게 한다.
+            self._items[link_to] = self._migration.with_marker(target, marker)
             return Outcome(key, "updated", link_to)
-        response = self._tracker.update_item(self._project_id, link_to, dict(marker))
+        response = self._migration.attach_marker(target, marker)
         return self._written(key, "updated", response, "link", wanted)
 
-    def _update(self, key: str, found: Mapping[str, Any], desired: _Desired, wanted: str) -> Outcome:
+    def _update(self, key: str, found: TargetItem, desired: DesiredItem, wanted: str) -> Outcome:
         """적용한 뒤 Plane에서 손대지 않은 항목에 바뀐 매니페스트를 쓴다."""
-        item_id = str(found["id"])
+        item_id = found.id
         conflict = Outcome(key, "conflict", item_id)
         # 이름은 `update_item`이 받지 않으므로 바뀌었으면 알리기만 한다.
-        if found.get("name") != desired.name or (desired.parent_key and desired.parent_key not in self._ids):
+        if not self._migration.name_matches(found, desired) or (
+            desired.parent_key and desired.parent_key not in self._ids
+        ):
             return conflict
         if self._dry_run:
             return Outcome(key, "updated", item_id)
         # 목록은 실행을 시작할 때 읽었다. 그사이에 고쳤을 수 있으므로 쓰기 직전에 다시 확인한다.
-        if self._tracker.get_item(self._project_id, item_id).get("updated_at") != found.get("updated_at"):
+        if self._migration.reload(item_id).revision != found.revision:
             return conflict
-        fields = {
-            "state": desired.state_id,
-            "labels": self._labels(desired.labels),
-            "parent": self._ids.get(desired.parent_key),
-            "description_html": desired.description_html,
-        }
-        response = self._tracker.update_item(self._project_id, item_id, fields)
+        response = self._migration.update_item(found, desired, self._ids.get(desired.parent_key))
         return self._written(key, "updated", response, "item", wanted)
 
-    def _written(self, key: str, action: str, response: dict[str, Any], mode: str, wanted: str) -> Outcome:
+    def _written(self, key: str, action: str, response: TargetItem, mode: str, wanted: str) -> Outcome:
         """쓴 항목을 먼저 '쓰는 도중'으로 남기고, 다시 읽어 우리가 쓴 그대로면 수정 시각을 기록한다.
 
         다르면 그사이에 다른 곳에서 고친 것이다. 시각을 기록하지 않고 충돌로 알린다.
         """
-        item_id = str(response["id"])
-        saved = _item_digest(response)
+        item_id = response.id
+        saved = self._migration.stored_fingerprint(response)
         _remember(self._state, key, item_id, f"{mode}:{wanted}:{saved}", "")
         self._ids[key] = item_id
-        current = self._tracker.get_item(self._project_id, item_id)
+        current = self._migration.reload(item_id)
         self._items[item_id] = current
-        if not self._as_written(key, current, mode, saved):
+        if not current.revision or not self._as_written(key, current, mode, saved):
             return Outcome(key, "conflict", item_id)
-        _remember(self._state, key, item_id, f"{mode}:{wanted}:{_item_digest(current)}", str(current["updated_at"]))
+        _remember(
+            self._state,
+            key,
+            item_id,
+            f"{mode}:{wanted}:{self._migration.stored_fingerprint(current)}",
+            current.revision,
+        )
         return Outcome(key, action, item_id)
 
-    def _as_written(self, key: str, current: dict[str, Any], mode: str, saved: str) -> bool:
+    def _as_written(self, key: str, current: TargetItem, mode: str, saved: str) -> bool:
         """다시 읽은 항목의 관리 필드가 우리가 보낸 내용이나 저장된 내용(`saved`) 그대로인가."""
-        if match_external([current], _SOURCE, key) is None:
+        if current.marker != Marker(_SOURCE, key):
             return False
-        return mode == "link" or _item_digest(current) == saved or self._matches(current, self._desired[key])
+        return (
+            mode == "link"
+            or self._migration.stored_fingerprint(current) == saved
+            or self._matches(current, self._desired[key])
+        )
 
     # 댓글
 
@@ -817,70 +718,68 @@ class _PlaneRun:
         if item_id.startswith(_NEW_ID):
             return Outcome(key, "created", "")
 
-        body = f"<p>{record['at']}</p>{record['body_html']}"
+        body = self._migration.comment_body(record["at"], record["body_html"])
         digest = _sha(body.encode("utf-8"))
         existing = self._comment_list(item_id)
-        marked = [c for c in existing if key in _marker_keys(str(c.get("comment_html", "")))]
+        marked = [c for c in existing if key in c.markers]
         if recorded is not None and recorded.digest:
-            if recorded.digest != digest or len(marked) != 1 or str(marked[0]["id"]) != recorded.target:
+            if recorded.digest != digest or len(marked) != 1 or marked[0].id != recorded.target:
                 return Outcome(key, "conflict", recorded.target)
         if marked:
-            if len(marked) != 1 or not _same_marked_text(marked[0], body, key):
-                return Outcome(key, "conflict", str(marked[0]["id"]))
-            return _repair(self._state, key, str(marked[0]["id"]), digest)
+            if len(marked) != 1 or not self._migration.comment_matches(marked[0], body, key):
+                return Outcome(key, "conflict", marked[0].id)
+            return _repair(self._state, key, marked[0].id, digest)
         if recorded is not None and recorded.digest:
             return Outcome(key, "conflict", recorded.target)
 
         reserved = None
         if recorded is not None:  # 만들고 표식을 확인하기 전에 멈춘 댓글
-            reserved = next((c for c in existing if str(c["id"]) == recorded.target), None)
-        if reserved is not None and not _same_text(reserved, body):
-            return Outcome(key, "conflict", str(reserved["id"]))
+            reserved = next((c for c in existing if c.id == recorded.target), None)
+        if reserved is not None and not self._migration.comment_matches(reserved, body, None):
+            return Outcome(key, "conflict", reserved.id)
         unmarked = reserved or self._unclaimed_copy(body, existing)
         if unmarked is not None:  # 이미 있는 표식 없는 댓글은 누가 만든 것이든 고치지 않고, 또 만들지도 않는다.
-            self._stand_ins.add(str(unmarked["id"]))
-            return Outcome(key, "same-unmarked", str(unmarked["id"]))
+            self._stand_ins.add(unmarked.id)
+            return Outcome(key, "same-unmarked", unmarked.id)
         if item_key not in self._clean:
             return Outcome(key, "conflict", "")
 
         if self._dry_run:
             return Outcome(key, "created", "")
         self._before_comment_write(item_key)
-        marker = _visible_marker(key) if self._visible_only else _marker_attribute(key)
-        created = self._tracker.create_comment(self._project_id, item_id, body + marker)
-        comment_id = str(created["id"])
+        created = self._migration.create_comment(item_id, body, key)
+        comment_id = created.id
         existing.append(created)
         self._reserve_comment(key, comment_id)
-        if key not in _marker_keys(str(created.get("comment_html", ""))):
-            existing[-1] = self._save_visible_marker(key, item_id, comment_id, body)
+        existing[-1] = self._migration.ensure_comment_marker(item_id, created, body, key)
+        if key not in existing[-1].markers:
+            raise FlowError(
+                f"댓글 표식이 저장되지 않음: {key} (다시 실행하기 전에 {self._migration.display_name} 댓글을 확인하세요)"
+            )
         _remember(self._state, key, comment_id, digest)
         return Outcome(key, "created", comment_id)
 
-    def _comment_list(self, item_id: str) -> list[dict[str, Any]]:
+    def _comment_list(self, item_id: str) -> list[TargetComment]:
         if item_id not in self._comments:
-            self._comments[item_id] = self._tracker.list_comments(self._project_id, item_id)
+            self._comments[item_id] = self._migration.list_comments(item_id)
         return self._comments[item_id]
 
-    def _unclaimed_copy(self, body: str, existing: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    def _unclaimed_copy(self, body: str, existing: list[TargetComment]) -> Optional[TargetComment]:
         """표식이 없고 다른 레코드의 것도 아닌 같은 글의 댓글. 댓글 하나는 레코드 하나만 대신한다."""
         entries = (self._state.get(key) for key in self._comment_keys)
         claimed = self._stand_ins | {entry.target for entry in entries if entry is not None}
         for comment in existing:
-            marked = _marker_keys(str(comment.get("comment_html", "")))
-            if str(comment["id"]) not in claimed and not marked and _same_text(comment, body):
+            if (
+                comment.id not in claimed
+                and not comment.markers
+                and self._migration.comment_matches(comment, body, None)
+            ):
                 return comment
         return None
 
     def _reserve_comment(self, key: str, comment_id: str) -> None:
         self._state.put(key, AppliedEntry(target=comment_id, applied_at="", digest=""))
         self._state.checkpoint()
-
-    def _save_visible_marker(self, key: str, item_id: str, comment_id: str, body: str) -> dict[str, Any]:
-        updated = self._tracker.update_comment(self._project_id, item_id, comment_id, body + _visible_marker(key))
-        if key not in _marker_keys(str(updated.get("comment_html", ""))):
-            raise FlowError(f"댓글 표식이 저장되지 않음: {key} (다시 실행하기 전에 Plane 댓글을 확인하세요)")
-        self._visible_only = True
-        return updated
 
     def _before_comment_write(self, item_key: str) -> None:
         """댓글은 항목의 수정 시각을 바꾼다. 멈춰도 내 변경으로 알아보게 '쓰는 도중'으로 남긴다."""
@@ -899,23 +798,23 @@ class _PlaneRun:
         if item_key not in self._pending or entry is None:
             return
         self._pending.discard(item_key)
-        current = self._tracker.get_item(self._project_id, entry.target)
+        current = self._migration.reload(entry.target)
         mode, _, saved = entry.digest.split(":")
-        if not self._as_written(item_key, current, mode, saved):
+        if not current.revision or not self._as_written(item_key, current, mode, saved):
             self._clean.discard(item_key)
             self.disturbed.add(item_key)
             return
-        self._state.put(item_key, replace(entry, remote_updated_at=str(current["updated_at"])))
+        self._state.put(item_key, replace(entry, remote_updated_at=current.revision))
         self._state.checkpoint()
 
 
-def apply_plane(m: Manifest, tracker: PlaneLike, project_id: str, state: AppliedState) -> list[Outcome]:
+def apply_plane(m: Manifest, target: MigrationTarget, project_id: str, state: AppliedState) -> list[Outcome]:
     """Work → Item(부모 먼저) → 댓글(시각순) → 백로그 순서로 쓴다. 백로그의 댓글은 백로그 뒤에 쓴다."""
-    return _run_plane(m, tracker, project_id, state, dry_run=False)
+    return _run_plane(m, target, project_id, state, dry_run=False)
 
 
 def _run_plane(
-    m: Manifest, tracker: PlaneLike, project_id: str, state: AppliedState, *, dry_run: bool
+    m: Manifest, target: MigrationTarget, project_id: str, state: AppliedState, *, dry_run: bool
 ) -> list[Outcome]:
     # Plane에 쓰기 전의 마지막 관문이다. resource 파일은 `apply_git`이 읽으면서 검사한다.
     plane_side = replace(m, records=tuple(r for r in m.records if r.get("kind") != "resource"))
@@ -934,11 +833,14 @@ def _run_plane(
     comments = of_kind("comment")
     if not (comments or any(of_kind(kind) for kind in ("work", "item", "backlog"))):
         return []
-    run = _PlaneRun(tracker, project_id, state, [r["key"] for r in comments], dry_run)
+    run = _TargetRun(target, project_id, state, [r["key"] for r in comments], dry_run)
     tree = [*of_kind("work"), *sorted(of_kind("item"), key=depth)]
     backlog = of_kind("backlog")
     # 쓰려는 내용을 모두 만든 뒤에 쓰기를 시작한다(상태 그룹이 없으면 여기서 멈춘다).
-    desired = {r["key"]: _desired(r, run.states) for r in (*tree, *backlog)}
+    desired = {
+        r["key"]: target.desired(r, target.resolve_state(project_id, cast(StateKind, STATUS_MAP[r["status"]][0])))
+        for r in (*tree, *backlog)
+    }
     backlog_keys = {r["key"] for r in backlog}
 
     outcomes = [run.item(r, desired[r["key"]]) for r in tree]
@@ -955,7 +857,8 @@ def _run_plane(
 def plan_apply(
     m: Manifest,
     repo: Repo,
-    tracker: PlaneLike,
+    docs: DocumentStore,
+    target: MigrationTarget,
     project_id: str,
     state: AppliedState,
     *,
@@ -963,8 +866,8 @@ def plan_apply(
 ) -> ApplyPlan:
     """`apply`가 할 일을 같은 판정으로 계산한다. Plane·git·적용 기록을 읽기만 한다."""
     preview = state.detached()
-    outcomes = _run_git(m, repo, tracker, preview, env, dry_run=True)
-    outcomes += _run_plane(m, tracker, project_id, preview, dry_run=True)
+    outcomes = _run_git(m, repo, docs, target, preview, env, dry_run=True)
+    outcomes += _run_plane(m, target, project_id, preview, dry_run=True)
     plan = ApplyPlan()
     lists = {
         "created": plan.create,
@@ -1013,24 +916,38 @@ def _render_result(m: Manifest, outcomes: list[Outcome]) -> str:
     return "\n".join(lines)
 
 
-def run_preview(path: Path, repo: Repo, tracker: PlaneLike, env: Mapping[str, str]) -> int:
+def run_preview(
+    path: Path,
+    repo: Repo,
+    docs: DocumentStore,
+    target: MigrationTarget,
+    resolve_project: Callable[[], str],
+    env: Mapping[str, str],
+) -> int:
     """`ledger migrate preview`. 아무것도 쓰지 않는다. 검사에 걸리면 1이다."""
     m = load_checked(path, env)
     if m is None:
         return 1
-    plan = plan_apply(m, repo, tracker, default_project_id(repo, tracker), _load_applied(m, env), env=env)
+    plan = plan_apply(m, repo, docs, target, resolve_project(), _load_applied(m, env), env=env)
     print(render_preview(m, plan), end="")
     return 0
 
 
-def run_apply(path: Path, repo: Repo, tracker: PlaneLike, env: Mapping[str, str]) -> int:
+def run_apply(
+    path: Path,
+    repo: Repo,
+    docs: DocumentStore,
+    target: MigrationTarget,
+    resolve_project: Callable[[], str],
+    env: Mapping[str, str],
+) -> int:
     """`ledger migrate apply`. 검사를 통과해야 쓴다. 검사 실패는 1, 충돌이 있으면 3이다."""
     m = load_checked(path, env)
     if m is None:
         return 1
     state = _load_applied(m, env)
-    project_id = default_project_id(repo, tracker)
-    outcomes = apply_git(m, repo, tracker, state, env=env)
-    outcomes += apply_plane(m, tracker, project_id, state)
+    project_id = resolve_project()
+    outcomes = apply_git(m, repo, docs, target, state, env=env)
+    outcomes += apply_plane(m, target, project_id, state)
     print(_render_result(m, outcomes))
     return 3 if any(o.action == "conflict" for o in outcomes) else 0

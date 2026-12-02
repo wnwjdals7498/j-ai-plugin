@@ -68,19 +68,56 @@ class _StoreCase(unittest.TestCase):
         self.state_dir = Path(tmp.name) / "state"
 
     def _seed(self, store: HubStore, name: str = "repo") -> tuple[int, int]:
-        source = store.source_id("gitea", "http://forge.invalid")
+        source = store.source_id("forge", "http://forge.invalid")
         repo = store.upsert_repo("owner", name, f"/work/{name}", "")
         return source, repo
 
 
 class SchemaTest(_StoreCase):
+    def test_recreated_or_missing_database_invalidates_full_marker(self) -> None:
+        from datetime import datetime, timezone
+        from ledger.hubsync import mark_worklog_full, worklog_full_due
+
+        now = datetime(2026, 11, 25, tzinfo=timezone.utc)
+        url = "http://pm.invalid"
+        for mode in ("corrupt", "missing"):
+            with self.subTest(mode=mode):
+                store = HubStore(self.state_dir)
+                mark_worklog_full(self.state_dir, now, url)
+                if mode == "corrupt":
+                    store.path.write_bytes(b"not sqlite")
+                else:
+                    store.path.unlink()
+                HubStore(self.state_dir)
+                self.assertTrue(worklog_full_due(self.state_dir, now, url))
+
     def test_creates_files_with_private_modes(self) -> None:
         store = HubStore(self.state_dir)
         self.assertEqual(store.path, self.state_dir / DB_NAME)
         self.assertEqual(_mode(self.state_dir), 0o700)
         self.assertEqual(_mode(store.path), 0o600)
-        self.assertEqual(SCHEMA_VERSION, 1)
-        self.assertEqual(_user_version(store.path), 1)
+        self.assertEqual(SCHEMA_VERSION, 2)
+        self.assertEqual(_user_version(store.path), 2)
+
+    def test_old_database_is_rebuilt_and_registry_kept(self) -> None:
+        save_registry(self.state_dir, ["/work/a"])
+        old = sqlite3.connect(self.state_dir / DB_NAME)
+        old.execute("PRAGMA journal_mode=WAL")
+        old.execute("CREATE TABLE repo (id INTEGER PRIMARY KEY, owner TEXT, name TEXT, plane_workspace TEXT)")
+        old.execute("PRAGMA user_version = 1")
+        old.commit()
+        self.assertTrue((self.state_dir / f"{DB_NAME}-wal").exists())
+        store = HubStore(self.state_dir)
+        self.assertEqual((store.repos(), load_registry(self.state_dir)), ([], ["/work/a"]))
+        with sqlite3.connect(store.path) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+        old.close()
+
+    def test_same_owner_name_on_two_forges_are_two_repos(self) -> None:
+        store = HubStore(self.state_dir)
+        a = store.upsert_repo("o", "n", "/a", "")
+        b = store.upsert_repo("o", "n", "/b", "", forge="other")
+        self.assertNotEqual(a, b)
 
     def test_reopen_keeps_data(self) -> None:
         self._seed(HubStore(self.state_dir))
@@ -91,7 +128,7 @@ class SchemaTest(_StoreCase):
         (self.state_dir / DB_NAME).write_bytes(b"not sqlite")
         store = HubStore(self.state_dir)
         self.assertEqual(store.repos(), [])
-        self.assertEqual(_user_version(store.path), 1)
+        self.assertEqual(_user_version(store.path), 2)
         self.assertEqual(_mode(store.path), 0o600)
 
     def test_schema_mismatch_rebuilds(self) -> None:
@@ -103,7 +140,7 @@ class SchemaTest(_StoreCase):
         conn.commit()
         conn.close()
         store = HubStore(self.state_dir)
-        self.assertEqual(_user_version(path), 1)
+        self.assertEqual(_user_version(path), 2)
         self.assertEqual(store.repos(), [])
         self.assertEqual(_mode(path), 0o600)
 
@@ -111,7 +148,7 @@ class SchemaTest(_StoreCase):
         store = HubStore(self.state_dir)
         conn = sqlite3.connect(store.path, isolation_level=None)
         self.addCleanup(conn.close)
-        conn.execute("INSERT INTO source (kind, base_url_digest) VALUES ('gitea', 'x')")
+        conn.execute("INSERT INTO source (kind, base_url_digest) VALUES ('forge', 'x')")
         wal = Path(f"{store.path}-wal")
         self.assertTrue(wal.exists())
         HubStore(self.state_dir)
@@ -132,9 +169,9 @@ class SchemaTest(_StoreCase):
 
     def test_no_raw_url_stored(self) -> None:
         store = HubStore(self.state_dir)
-        first = store.source_id("gitea", "http://h.example/")
-        self.assertEqual(store.source_id("gitea", "http://h.example"), first)
-        self.assertNotEqual(store.source_id("plane", "http://h.example"), first)
+        first = store.source_id("forge", "http://h.example/")
+        self.assertEqual(store.source_id("forge", "http://h.example"), first)
+        self.assertNotEqual(store.source_id("tracker", "http://h.example"), first)
         for path in self.state_dir.iterdir():
             self.assertNotIn(b"h.example", path.read_bytes(), path.name)
 
@@ -167,7 +204,7 @@ class ConcurrentCreateTest(_StoreCase):
                     if stream is not None:
                         stream.close()
         path = state_dir / DB_NAME
-        self.assertEqual(_user_version(path), 1)
+        self.assertEqual(_user_version(path), 2)
         self.assertEqual(_mode(path), 0o600)
 
     def test_four_processes_create_new_store(self) -> None:
@@ -227,8 +264,8 @@ class EntityTest(_StoreCase):
         self.assertEqual(self._keys("issue", other), set())
 
     def test_close_other_sources_only_touches_same_source_kind_repo_and_kind(self) -> None:
-        moved = self.store.source_id("gitea", "http://moved.invalid")
-        plane = self.store.source_id("plane", "http://pm.invalid")
+        moved = self.store.source_id("forge", "http://moved.invalid")
+        plane = self.store.source_id("tracker", "http://pm.invalid")
         other_repo = self.store.upsert_repo("owner", "other", "/work/other", "")
         self._apply("issue", [_issue("1")])
         self._apply("pull", [EntityRow("pull", "2", "open", {})])
@@ -241,13 +278,13 @@ class EntityTest(_StoreCase):
         self.assertEqual(self._keys("issue", other_repo), {"1"})
 
     def test_parent_link(self) -> None:
-        self._apply("plane_project", [EntityRow("plane_project", "HUB", "open", {"key": "HUB"})])
-        self._apply("cycle", [EntityRow("cycle", "c1", "open", {}, parent=("plane_project", "HUB"))])
+        self._apply("tracker_project", [EntityRow("tracker_project", "HUB", "open", {"key": "HUB"})])
+        self._apply("cycle", [EntityRow("cycle", "c1", "open", {}, parent=("tracker_project", "HUB"))])
         self.assertEqual([e.parent_ext_key for e in self.store.entities(self.repo, "cycle")], ["HUB"])
 
     def test_failed_apply_changes_nothing(self) -> None:
         self._apply("cycle", [EntityRow("cycle", "c1", "open", {})])
-        orphan = EntityRow("cycle", "c2", "open", {}, parent=("plane_project", "NOPE"))
+        orphan = EntityRow("cycle", "c2", "open", {}, parent=("tracker_project", "NOPE"))
         with self.assertRaises(ValueError):
             self._apply("cycle", [EntityRow("cycle", "c3", "open", {}), orphan], T2)
         self.assertEqual(self._keys("cycle"), {"c1"})
@@ -267,7 +304,7 @@ class RepoTest(_StoreCase):
         store.set_repo_meta(first, "main", "http://forge.invalid/owner/repo")
         [row] = store.repos()
         self.assertEqual(
-            (row.id, row.owner, row.name, row.default_branch, row.html_url, row.local_paths, row.plane_workspace),
+            (row.id, row.owner, row.name, row.default_branch, row.html_url, row.local_paths, row.tracker_workspace),
             (first, "owner", "repo", "main", "http://forge.invalid/owner/repo", ("/a/repo", "/b/repo"), "ws"),
         )
         self.assertEqual(store.find_repo_by_path("/b/repo"), row)
@@ -287,29 +324,29 @@ class RunTest(_StoreCase):
     def test_last_good_run_skips_failed(self) -> None:
         self._run("ok")
         self._run("failed", "network")
-        last = self.store.last_run(self.repo, "gitea")
-        good = self.store.last_good_run(self.repo, "gitea")
+        last = self.store.last_run(self.repo, "forge")
+        good = self.store.last_good_run(self.repo, "forge")
         assert last is not None and good is not None
         self.assertEqual((last.result, last.error_kind, last.api_calls), ("failed", "network", 3))
         self.assertEqual((good.result, good.started_at, good.finished_at), ("ok", T1, T2))
-        self.assertEqual((good.source_kind, good.repo_id), ("gitea", self.repo))
+        self.assertEqual((good.source_kind, good.repo_id), ("forge", self.repo))
 
     def test_partial_counts_as_good_and_source_kinds_are_separate(self) -> None:
         self._run("ok")
         self._run("partial")
         self._run("skipped")
-        good = self.store.last_good_run(self.repo, "gitea")
+        good = self.store.last_good_run(self.repo, "forge")
         assert good is not None
         self.assertEqual(good.result, "partial")
-        self.assertIsNone(self.store.last_run(self.repo, "plane"))
-        self.assertIsNone(self.store.last_good_run(self.repo, "plane"))
+        self.assertIsNone(self.store.last_run(self.repo, "tracker"))
+        self.assertIsNone(self.store.last_good_run(self.repo, "tracker"))
 
     def test_unfinished_run(self) -> None:
         self.store.start_run(self.source, self.repo, T1)
-        last = self.store.last_run(self.repo, "gitea")
+        last = self.store.last_run(self.repo, "forge")
         assert last is not None
         self.assertEqual((last.finished_at, last.result, last.api_calls, last.error_kind), (None, "", 0, ""))
-        self.assertIsNone(self.store.last_good_run(self.repo, "gitea"))
+        self.assertIsNone(self.store.last_good_run(self.repo, "forge"))
 
 
 class RegistryTest(_StoreCase):

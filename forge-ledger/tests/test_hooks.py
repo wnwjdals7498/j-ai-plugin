@@ -10,13 +10,16 @@ import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from hooks import session_start
 from hooks.pre_tool_use import should_block
 from hooks.session_start import build_exports, hub_summary, maybe_refresh, summary
+from ledger.adapters import ProjectInfo
 from ledger.config import LedgerConfig, PlaneProject, save_config
 from ledger.history import HistoryEntry, append_entry
+from ledger.plane_tracker import PlaneTracker
 from ledger.hubstore import DB_NAME, HubStore, save_registry
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger"
@@ -192,7 +195,7 @@ class HooksTest(unittest.TestCase):
         with (
             patch.dict(os.environ, env, clear=True),
             patch.object(session_start, "hub_summary", return_value="가" * 1499),
-            patch.object(session_start, "default_project_id", side_effect=RuntimeError("secret")),
+            patch.object(session_start, "default_project", side_effect=RuntimeError("secret")),
             patch.object(session_start, "_spawn_detached"),
             redirect_stdout(out),
         ):
@@ -255,7 +258,7 @@ class HooksTest(unittest.TestCase):
         out = io.StringIO()
         with (
             patch.dict(os.environ, env, clear=True),
-            patch.object(session_start, "default_project_id", return_value="p"),
+            patch.object(session_start, "default_project", return_value=ProjectInfo("p", "FL", "프로젝트")),
             patch.object(session_start, "render_next", side_effect=RuntimeError("secret")),
         ):
             with redirect_stdout(out):
@@ -270,7 +273,7 @@ class HooksTest(unittest.TestCase):
         out = io.StringIO()
         with (
             patch.dict(os.environ, env, clear=True),
-            patch.object(session_start, "default_project_id", return_value="p"),
+            patch.object(session_start, "default_project", return_value=ProjectInfo("p", "FL", "프로젝트")),
         ):
             with patch.object(session_start, "render_next", return_value="점유 중\n- 항목"):
                 with redirect_stdout(out):
@@ -290,8 +293,10 @@ class HooksTest(unittest.TestCase):
         with (
             patch.dict(os.environ, env, clear=True),
             patch.object(session_start, "hub_summary", return_value="가" * 1460),
-            patch.object(session_start, "PlaneClient", return_value=tracker),
-            patch.object(session_start, "default_project_id", return_value=tracker.project_id),
+            patch.object(session_start, "make_tracker", return_value=SimpleNamespace(tracker=PlaneTracker(tracker))),
+            patch.object(
+                session_start, "default_project", return_value=ProjectInfo(tracker.project_id, "FL", "sample")
+            ),
             redirect_stdout(out),
         ):
             self.assertEqual(session_start.main(), 0)
@@ -304,7 +309,7 @@ class HooksTest(unittest.TestCase):
         with (
             patch.dict(os.environ, env, clear=True),
             patch.object(session_start, "hub_summary", return_value="가" * 1499),
-            patch.object(session_start, "default_project_id", side_effect=RuntimeError("secret")),
+            patch.object(session_start, "default_project", side_effect=RuntimeError("secret")),
             redirect_stdout(out),
         ):
             self.assertEqual(session_start.main(), 0)
@@ -320,7 +325,7 @@ class HooksTest(unittest.TestCase):
         r = run_hook("session_start.py", {}, env={**self.state_env, "CLAUDE_PROJECT_DIR": "/nonexistent"})
         self.assertEqual(r.returncode, 0)
 
-    def _register(self, synced_at: datetime | None = None, source: str = "gitea") -> int:
+    def _register(self, synced_at: datetime | None = None, source: str = "forge") -> int:
         store = HubStore(self.state_dir)
         repo_id = store.upsert_repo("o", "n", str(self.repo), "forge")
         save_registry(self.state_dir, [str(self.repo)])
@@ -426,9 +431,9 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(child["FORGE_LEDGER_STATE_DIR"], str(self.state_dir))
 
     def test_maybe_refresh_skips_when_fresh(self) -> None:
-        repo_id = self._register(NOW - timedelta(hours=1), "gitea")
+        repo_id = self._register(NOW - timedelta(hours=1), "forge")
         # gitea·plane 중 가장 최근 시작이 기준이다. 600초까지는 새 것으로 본다.
-        self._record_run(HubStore(self.state_dir), repo_id, "plane", NOW - timedelta(seconds=600))
+        self._record_run(HubStore(self.state_dir), repo_id, "tracker", NOW - timedelta(seconds=600))
         self.assertEqual(self._refresh({"FORGE_LEDGER_GITEA_TOKEN": "tok"}), (False, []))
 
     def test_maybe_refresh_without_runs_needs_registration_and_token(self) -> None:

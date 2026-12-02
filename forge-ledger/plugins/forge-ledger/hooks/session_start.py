@@ -17,9 +17,8 @@ if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
 from ledger.config import load_config  # noqa: E402
-from ledger.flows import Repo, default_project_id  # noqa: E402
-from ledger.plane import PlaneClient, PlaneSettings  # noqa: E402
-from ledger.ratelimit import make_shared_limiter  # noqa: E402
+from ledger.flows import Repo, default_project  # noqa: E402
+from ledger.factory import make_tracker  # noqa: E402
 from ledger.work import render_next  # noqa: E402
 from ledger.history import parse_history  # noqa: E402
 from ledger.hubstore import DB_NAME, HubStore, load_registry  # noqa: E402
@@ -104,7 +103,7 @@ def _last_sync_start(state_dir: Path, path: str) -> Optional[datetime]:
     repo = store.find_repo_by_path(path)
     if repo is None:
         return None
-    runs = (store.last_run(repo.id, source) for source in ("gitea", "plane"))
+    runs = (store.last_run(repo.id, source) for source in ("forge", "tracker"))
     stamps = [run.started_at for run in runs if run is not None]
     if not stamps:
         return None
@@ -192,14 +191,11 @@ def main() -> int:
             reserve = len(pending_text) + 1 if pending_text else 0
             if (repo_root / ".ledger").is_dir() and child_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip():
                 try:
-                    settings = PlaneSettings.from_env(child_env)
-                    client = PlaneClient(
-                        settings, limiter=make_shared_limiter(settings.base_url, settings.token, child_env)
-                    )
+                    tracker = make_tracker("plane", child_env).tracker
                     repo = Repo.at(repo_root)
                     extra = render_next(
-                        client,
-                        default_project_id(repo, client),
+                        tracker,
+                        default_project(repo, tracker),
                         repo,
                         now,
                         limit=max(0, 1498 - len(text or "") - reserve),

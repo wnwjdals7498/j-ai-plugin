@@ -1,0 +1,445 @@
+{
+  "projects": [
+    {
+      "id": "uid-1",
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:01:00Z",
+      "name": "이름-1",
+      "identifier": "FX",
+      "external_source": "other"
+    },
+    {
+      "id": "uid-2",
+      "created_at": "2026-01-01T00:50:00Z",
+      "updated_at": "2026-01-01T00:51:00Z",
+      "name": "이름-2",
+      "identifier": "FY",
+      "external_source": "other"
+    }
+  ],
+  "items": {
+    "uid-1": [
+      {
+        "id": "uid-3",
+        "created_at": "2026-01-01T01:11:00Z",
+        "updated_at": "2026-01-01T01:23:00Z",
+        "name": "이름-3",
+        "description_html": "<p></p>",
+        "sequence_id": 1,
+        "external_source": "other",
+        "parent": null,
+        "state": "uid-4",
+        "assignees": [
+          "uid-5"
+        ],
+        "labels": []
+      },
+      {
+        "id": "uid-6",
+        "created_at": "2026-01-01T00:20:00Z",
+        "updated_at": "2026-01-01T00:27:00Z",
+        "name": "이름-4",
+        "description_html": "<div><h2>글</h2><pre>글 글 글</pre><h2>글</h2><pre>글 글 글 글 글 글 글 글 글, 글 글 글 글 글 글</pre></div>",
+        "sequence_id": 2,
+        "external_source": "forge-ledger-pmt",
+        "external_id": "pmt:key-1/key-2/key-3",
+        "parent": "uid-7",
+        "state": "uid-4",
+        "assignees": [],
+        "labels": [
+          "uid-8"
+        ]
+      },
+      {
+        "id": "uid-9",
+        "created_at": "2026-01-01T00:16:00Z",
+        "updated_at": "2026-01-01T00:49:00Z",
+        "name": "이름-5",
+        "description_html": "<div><h2>글</h2><pre>글 글 글</pre></div>",
+        "sequence_id": 3,
+        "external_source": "forge-ledger-pmt",
+        "external_id": "pmt:key-1/key-2/key-4",
+        "parent": null,
+        "state": "uid-10",
+        "assignees": [
+          "uid-5"
+        ],
+        "labels": [
+          "uid-11",
+          "uid-12"
+        ]
+      }
+    ],
+    "uid-2": [
+      {
+        "id": "uid-13",
+        "created_at": "2026-01-01T01:03:00Z",
+        "updated_at": "2026-01-01T01:26:00Z",
+        "name": "이름-6 2026-01",
+        "description_html": "<p></p>",
+        "sequence_id": 1,
+        "external_source": "forge-ledger-worklog",
+        "external_id": "key-5/2026-01",
+        "parent": null,
+        "state": "uid-14",
+        "assignees": [],
+        "labels": []
+      }
+    ]
+  },
+  "states": {
+    "uid-1": [
+      {
+        "id": "uid-15",
+        "created_at": "2026-01-01T00:02:00Z",
+        "updated_at": "2026-01-01T00:03:00Z",
+        "name": "이름-7",
+        "group": "backlog",
+        "external_source": "other"
+      },
+      {
+        "id": "uid-10",
+        "created_at": "2026-01-01T00:04:00Z",
+        "updated_at": "2026-01-01T00:05:00Z",
+        "name": "이름-8",
+        "group": "unstarted",
+        "external_source": "other"
+      },
+      {
+        "id": "uid-16",
+        "created_at": "2026-01-01T00:06:00Z",
+        "updated_at": "2026-01-01T00:07:00Z",
+        "name": "이름-9",
+        "group": "started",
+        "external_source": "other"
+      },
+      {
+        "id": "uid-4",
+        "created_at": "2026-01-01T00:08:00Z",
+        "updated_at": "2026-01-01T00:09:00Z",
+        "name": "이름-10",
+        "group": "completed",
+        "external_source": "other"
+      },
+      {
+        "id": "uid-17",
+        "created_at": "2026-01-01T00:10:00Z",
+        "updated_at": "2026-01-01T00:11:00Z",
+        "name": "이름-11",
+        "group": "cancelled",
+        "external_source": "other"
+      }
+    ],
+    "uid-2": [
+      {
+        "id": "uid-14",
+        "created_at": "2026-01-01T00:52:00Z",
+        "updated_at": "2026-01-01T00:53:00Z",
+        "name": "이름-7",
+        "group": "backlog",
+        "external_source": "other"
+      },
+      {
+        "id": "uid-18",
+        "created_at": "2026-01-01T00:54:00Z",
+        "updated_at": "2026-01-01T00:55:00Z",
+        "name": "이름-8",
+        "group": "unstarted",
+        "external_source": "other"
+      },
+      {
+        "id": "uid-19",
+        "created_at": "2026-01-01T00:56:00Z",
+        "updated_at": "2026-01-01T00:57:00Z",
+        "name": "이름-9",
+        "group": "started",
+        "external_source": "other"
+      },
+      {
+        "id": "uid-20",
+        "created_at": "2026-01-01T00:58:00Z",
+        "updated_at": "2026-01-01T00:59:00Z",
+        "name": "이름-10",
+        "group": "completed",
+        "external_source": "other"
+      },
+      {
+        "id": "uid-21",
+        "created_at": "2026-01-01T01:00:00Z",
+        "updated_at": "2026-01-01T01:01:00Z",
+        "name": "이름-11",
+        "group": "cancelled",
+        "external_source": "other"
+      }
+    ]
+  },
+  "labels": {
+    "uid-1": [
+      {
+        "id": "uid-11",
+        "created_at": "2026-01-01T00:45:00Z",
+        "updated_at": "2026-01-01T00:46:00Z",
+        "name": "paused",
+        "external_source": "other",
+        "parent": null
+      },
+      {
+        "id": "uid-22",
+        "created_at": "2026-01-01T00:36:00Z",
+        "updated_at": "2026-01-01T00:37:00Z",
+        "name": "이름-12",
+        "external_source": "other",
+        "parent": null
+      },
+      {
+        "id": "uid-23",
+        "created_at": "2026-01-01T00:34:00Z",
+        "updated_at": "2026-01-01T00:35:00Z",
+        "name": "이름-13",
+        "external_source": "other",
+        "parent": null
+      },
+      {
+        "id": "uid-24",
+        "created_at": "2026-01-01T00:32:00Z",
+        "updated_at": "2026-01-01T00:33:00Z",
+        "name": "이름-14",
+        "external_source": "other",
+        "parent": null
+      },
+      {
+        "id": "uid-25",
+        "created_at": "2026-01-01T00:30:00Z",
+        "updated_at": "2026-01-01T00:31:00Z",
+        "name": "이름-15",
+        "external_source": "other",
+        "parent": null
+      },
+      {
+        "id": "uid-26",
+        "created_at": "2026-01-01T00:28:00Z",
+        "updated_at": "2026-01-01T00:29:00Z",
+        "name": "이름-16",
+        "external_source": "other",
+        "parent": null
+      },
+      {
+        "id": "uid-8",
+        "created_at": "2026-01-01T00:17:00Z",
+        "updated_at": "2026-01-01T00:18:00Z",
+        "name": "이름-17",
+        "external_source": "other",
+        "parent": null
+      },
+      {
+        "id": "uid-12",
+        "created_at": "2026-01-01T00:14:00Z",
+        "updated_at": "2026-01-01T00:15:00Z",
+        "name": "이름-18",
+        "external_source": "other",
+        "parent": null
+      },
+      {
+        "id": "uid-27",
+        "created_at": "2026-01-01T00:12:00Z",
+        "updated_at": "2026-01-01T00:13:00Z",
+        "name": "이름-19",
+        "external_source": "other",
+        "parent": null
+      }
+    ],
+    "uid-2": []
+  },
+  "comments": {
+    "uid-3": [
+      {
+        "id": "uid-28",
+        "created_at": "2026-01-01T01:21:00Z",
+        "updated_at": "2026-01-01T01:22:00Z",
+        "comment_html": "<p>[종료] 글 글 글 글 글 글 ref=uid-29</p>",
+        "external_source": "other",
+        "actor": "uid-5",
+        "parent": null
+      },
+      {
+        "id": "uid-30",
+        "created_at": "2026-01-01T01:17:00Z",
+        "updated_at": "2026-01-01T01:18:00Z",
+        "comment_html": "<p>[검증] head=abcdef0 글 글</p>",
+        "external_source": "other",
+        "actor": "uid-5",
+        "parent": null
+      },
+      {
+        "id": "uid-31",
+        "created_at": "2026-01-01T01:15:00Z",
+        "updated_at": "2026-01-01T01:16:00Z",
+        "comment_html": "<p>[인계] did: 글 글 글 글 next: 글 글</p>",
+        "external_source": "other",
+        "actor": "uid-5",
+        "parent": null
+      },
+      {
+        "id": "uid-29",
+        "created_at": "2026-01-01T01:13:00Z",
+        "updated_at": "2026-01-01T01:14:00Z",
+        "comment_html": "<p>[착수] 글 2026-01-01T01:12:00+00:00</p>",
+        "external_source": "other",
+        "actor": "uid-5",
+        "parent": null
+      }
+    ],
+    "uid-6": [
+      {
+        "id": "uid-32",
+        "created_at": "2026-01-01T00:25:00Z",
+        "updated_at": "2026-01-01T00:26:00Z",
+        "comment_html": "<p>글</p><p>글 글</p><pre>글 글 글 글 글 글 글 글 글 글, 글 글 글 글 글 글\n글 글 글</pre><p data-fl-key=\"pmt:key-1/key-2/key-6\"></p>",
+        "external_source": "other",
+        "actor": "uid-5",
+        "parent": null
+      },
+      {
+        "id": "uid-33",
+        "created_at": "2026-01-01T00:23:00Z",
+        "updated_at": "2026-01-01T00:24:00Z",
+        "comment_html": "<p>글</p><p>글 글</p><pre>글 글 글\n글 글 \n글 글</pre><p data-fl-key=\"pmt:key-1/key-2/key-7\"></p>",
+        "external_source": "other",
+        "actor": "uid-5",
+        "parent": null
+      },
+      {
+        "id": "uid-34",
+        "created_at": "2026-01-01T00:21:00Z",
+        "updated_at": "2026-01-01T00:22:00Z",
+        "comment_html": "<p>글</p><p>글</p><pre>글 글\n글 글 글\n글 글\n글 글 글\n글 글 글 글 글 글 글 글 글 글 글 글 글 글</pre><p data-fl-key=\"pmt:key-1/key-2/key-8\"></p>",
+        "external_source": "other",
+        "actor": "uid-5",
+        "parent": null
+      }
+    ],
+    "uid-9": [
+      {
+        "id": "uid-35",
+        "created_at": "2026-01-01T00:47:00Z",
+        "updated_at": "2026-01-01T00:48:00Z",
+        "comment_html": "<p>[종료] 글 ref=uid-36</p>",
+        "external_source": "other",
+        "actor": "uid-5",
+        "parent": null
+      },
+      {
+        "id": "uid-37",
+        "created_at": "2026-01-01T00:43:00Z",
+        "updated_at": "2026-01-01T00:44:00Z",
+        "comment_html": "<p>[검증] head=abcdef0 글 글 글 글</p>",
+        "external_source": "other",
+        "actor": "uid-5",
+        "parent": null
+      },
+      {
+        "id": "uid-38",
+        "created_at": "2026-01-01T00:41:00Z",
+        "updated_at": "2026-01-01T00:42:00Z",
+        "comment_html": "<p>[인계] did: 글 글 글 글 글 글, 글 글 글, 글 글 글 글 글 next: 글 글 글 글 글 글 글</p>",
+        "external_source": "other",
+        "actor": "uid-5",
+        "parent": null
+      },
+      {
+        "id": "uid-36",
+        "created_at": "2026-01-01T00:39:00Z",
+        "updated_at": "2026-01-01T00:40:00Z",
+        "comment_html": "<p>[착수] 글 2026-01-01T00:38:00+00:00</p>",
+        "external_source": "other",
+        "actor": "uid-5",
+        "parent": null
+      }
+    ],
+    "uid-13": [
+      {
+        "id": "uid-39",
+        "created_at": "2026-01-01T01:24:00Z",
+        "updated_at": "2026-01-01T01:25:00Z",
+        "comment_html": "<p>[일지] 2026-01-01T01:20:00+00:00 host-1 manual repo=repo-1 item=ITEM-1</p><p>글 글 글 글</p>",
+        "external_source": "forge-ledger-worklog",
+        "external_id": "key-9",
+        "actor": "uid-5",
+        "parent": null
+      },
+      {
+        "id": "uid-40",
+        "created_at": "2026-01-01T01:09:00Z",
+        "updated_at": "2026-01-01T01:10:00Z",
+        "comment_html": "<p>[일지] 2026-01-01T01:08:00+00:00 host-2 auto</p><p>글 글 글 글 글 글 글 글</p>",
+        "external_source": "forge-ledger-worklog",
+        "external_id": "key-10",
+        "actor": "uid-5",
+        "parent": null
+      },
+      {
+        "id": "uid-41",
+        "created_at": "2026-01-01T01:06:00Z",
+        "updated_at": "2026-01-01T01:07:00Z",
+        "comment_html": "<p>[일지] 2026-01-01T01:02:00+00:00 host-3 manual repo=repo-2</p><p>글 글 글 글 글 글</p>",
+        "external_source": "forge-ledger-worklog",
+        "external_id": "key-11",
+        "actor": "uid-5",
+        "parent": null
+      },
+      {
+        "id": "uid-42",
+        "created_at": "2026-01-01T01:04:00Z",
+        "updated_at": "2026-01-01T01:05:00Z",
+        "comment_html": "<p>[일지] 2026-01-01T01:02:00+00:00 host-4 manual repo=repo-3</p><p>글 글 글 글 글 글</p>",
+        "external_source": "forge-ledger-worklog",
+        "external_id": "key-12",
+        "actor": "uid-5",
+        "parent": null
+      }
+    ]
+  },
+  "worklog_comments": [
+    {
+      "id": "uid-39",
+      "created_at": "2026-01-01T01:24:00Z",
+      "updated_at": "2026-01-01T01:25:00Z",
+      "comment_html": "<p>[일지] 2026-01-01T01:20:00+00:00 host-1 manual repo=repo-1 item=ITEM-1</p><p>글 글 글 글</p>",
+      "external_source": "forge-ledger-worklog",
+      "external_id": "key-9",
+      "actor": "uid-5",
+      "parent": null
+    },
+    {
+      "id": "uid-40",
+      "created_at": "2026-01-01T01:09:00Z",
+      "updated_at": "2026-01-01T01:10:00Z",
+      "comment_html": "<p>[일지] 2026-01-01T01:08:00+00:00 host-2 auto</p><p>글 글 글 글 글 글 글 글</p>",
+      "external_source": "forge-ledger-worklog",
+      "external_id": "key-10",
+      "actor": "uid-5",
+      "parent": null
+    },
+    {
+      "id": "uid-41",
+      "created_at": "2026-01-01T01:06:00Z",
+      "updated_at": "2026-01-01T01:07:00Z",
+      "comment_html": "<p>[일지] 2026-01-01T01:02:00+00:00 host-3 manual repo=repo-2</p><p>글 글 글 글 글 글</p>",
+      "external_source": "forge-ledger-worklog",
+      "external_id": "key-11",
+      "actor": "uid-5",
+      "parent": null
+    },
+    {
+      "id": "uid-42",
+      "created_at": "2026-01-01T01:04:00Z",
+      "updated_at": "2026-01-01T01:05:00Z",
+      "comment_html": "<p>[일지] 2026-01-01T01:02:00+00:00 host-4 manual repo=repo-3</p><p>글 글 글 글 글 글</p>",
+      "external_source": "forge-ledger-worklog",
+      "external_id": "key-12",
+      "actor": "uid-5",
+      "parent": null
+    }
+  ],
+  "workspace": "이름-20"
+}

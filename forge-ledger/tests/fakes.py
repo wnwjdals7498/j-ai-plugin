@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 from ledger.adapters import ProjectInfo
 from ledger.check import SourceUnavailable
+from ledger.documents import PlanDoc
+from ledger.plane_documents import plane_doc
 from ledger.plane import PlaneConflict, PlaneDuplicate, PlaneError, check_update_fields, find_by_code, match_external
 from ledger.spec import TEMPLATE_FOR
 
@@ -46,8 +48,13 @@ class DictSource:
     def __init__(self, docs: dict[tuple[str, str], str]) -> None:
         self._docs = dict(docs)
 
-    def get_container_html(self, project_key: str, container: str) -> Optional[str]:
-        return self._docs.get((project_key, container))
+    def get_container(self, project_key: str, container: str) -> Optional[PlanDoc]:
+        html = self._docs.get((project_key, container))
+        return (
+            None
+            if html is None
+            else plane_doc(project_key, {"id": container, "sequence_id": 1, "updated_at": "", "description_html": html})
+        )
 
     @classmethod
     def from_templates(cls, project_key: str) -> DictSource:
@@ -61,7 +68,7 @@ class DictSource:
 class RaisingSource:
     """항상 SourceUnavailable을 던지는 테스트용 원천."""
 
-    def get_container_html(self, project_key: str, container: str) -> Optional[str]:
+    def get_container(self, project_key: str, container: str) -> Optional[PlanDoc]:
         raise SourceUnavailable(f"unavailable: {project_key}/{container}")
 
 
@@ -94,7 +101,8 @@ class RecordedRequest:
 class FakePlaneServer:
     """127.0.0.1 임의 포트에서 도는 테스트용 Plane HTTP 서버."""
 
-    def __init__(self) -> None:
+    def __init__(self, stable_ids: bool = False) -> None:
+        self.stable_ids = stable_ids
         self.requests: list[RecordedRequest] = []
         self.pages: list[dict[str, Any]] = []
         self.item: Optional[dict[str, Any]] = None
@@ -250,7 +258,11 @@ class FakePlaneServer:
                     return
 
                 if method == "POST":
-                    seq = len(owner.requests)
+                    seq = (
+                        sum(request.method != "GET" for request in owner.requests)
+                        if owner.stable_ids
+                        else len(owner.requests)
+                    )
                     if clean_path.endswith("/projects/"):
                         if isinstance(parsed_json, dict) and (
                             _FORBIDDEN_NAME_RE.search(str(parsed_json.get("name", "")))
@@ -639,7 +651,7 @@ class FakePlane:
                 return self._copy_item(item)
         raise PlaneError(f"item not found: {item_id}")
 
-    # --- WorkTracker와 원천 표식·댓글 ---
+    # --- Plane 사용자와 원천 표식·댓글 ---
 
     def whoami(self) -> str:
         self._record_and_check("whoami")

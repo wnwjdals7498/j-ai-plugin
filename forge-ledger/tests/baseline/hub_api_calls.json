@@ -1,0 +1,12 @@
+{
+  "sync": [
+    {"source": "gitea", "api_calls": 4},
+    {"source": "plane", "api_calls": 2},
+    {"source": "worklog", "api_calls": 3}
+  ],
+  "sync without ledger.yml": [
+    {"source": "gitea", "api_calls": 4},
+    {"source": "plane", "api_calls": 0},
+    {"source": "worklog", "api_calls": 3}
+  ]
+}
