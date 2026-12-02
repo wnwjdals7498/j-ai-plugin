@@ -16,6 +16,9 @@ if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
 from ledger.ratelimit import default_state_dir  # noqa: E402
+from ledger.flows import Repo  # noqa: E402
+from ledger.profiles import load_profiles  # noqa: E402
+from ledger.settings import select_profile  # noqa: E402
 from ledger.worklog import LocalLog  # noqa: E402
 
 AUTO_INTERVAL_MINUTES = 60
@@ -25,13 +28,21 @@ def _timestamp(value: str) -> datetime:
     return datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
 
 
-def decide(payload: dict[str, Any], env: Mapping[str, str], now: datetime, local: LocalLog) -> Optional[str]:
-    """Return the instruction when the current session needs a worklog."""
-    if any(
+def worklog_auto_enabled(env: Mapping[str, str]) -> bool:
+    return not any(
         env.get(key, "").strip().lower() in {"false", "0", "no", "off"}
         for key in ("FORGE_LEDGER_WORKLOG_AUTO", "CLAUDE_PLUGIN_OPTION_WORKLOG_AUTO")
-    ):
+    )
+
+
+def decide(payload: dict[str, Any], env: Mapping[str, str], now: datetime, local: LocalLog) -> Optional[str]:
+    """Return the instruction when the current session needs a worklog."""
+    if not worklog_auto_enabled(env):
         return None
+    return _decide_allowed(payload, env, now, local)
+
+
+def _decide_allowed(payload: dict[str, Any], env: Mapping[str, str], now: datetime, local: LocalLog) -> Optional[str]:
     session = payload.get("session_id")
     if not session or payload.get("stop_hook_active"):
         return None
@@ -61,8 +72,19 @@ def main() -> int:
     try:
         payload = json.load(sys.stdin)
         env = os.environ
+        project_dir = env.get("CLAUDE_PROJECT_DIR")
+        if project_dir:
+            profiles = load_profiles(env)
+            if profiles.rules or profiles.repos:
+                repo = Repo.discover(Path(project_dir))
+                selection = select_profile(repo, profiles, env)
+                profile = profiles.profiles[selection.name]
+                if profile.worklog != "plane" or not profile.hooks.stop_worklog:
+                    return 0
+        if not worklog_auto_enabled(env):
+            return 0
         local = LocalLog(default_state_dir(env))
-        instruction = decide(payload, env, datetime.now(timezone.utc), local)
+        instruction = _decide_allowed(payload, env, datetime.now(timezone.utc), local)
         if instruction:
             print(instruction, file=sys.stderr)
             return 2
