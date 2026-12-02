@@ -26,7 +26,8 @@ class RepoSettingsTests(unittest.TestCase):
             rules_repo.mkdir()
             path = root / "profiles.yml"
             env["FORGE_LEDGER_PROFILES_FILE"] = str(path)
-            path.write_text(f'''profiles:
+            path.write_text(
+                f"""profiles:
   mem:
     storage: agent-memory
     worklog: agent-memory
@@ -80,10 +81,13 @@ repos:
           title: App
   - path: {file_repo}
     profile: file
-''', encoding="utf-8")
+""",
+                encoding="utf-8",
+            )
             (file_repo / ".ledger").mkdir()
             (file_repo / ".ledger" / "ledger.yml").write_text(
-                "method_version: 1\nplane:\n  workspace: ledger\n  projects:\n    - key: APP\n      title: App\n", encoding="utf-8"
+                "method_version: 1\nplane:\n  workspace: ledger\n  projects:\n    - key: APP\n      title: App\n",
+                encoding="utf-8",
             )
             memory = resolve_settings(memory_repo, env)
             self.assertEqual(tuple(p.key for p in memory.projects), ("APP",))
@@ -112,8 +116,11 @@ repos:
             config.write_text("method_version: 1\ntracker: nonsense\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 resolve_settings(root, env, exact_root=True)
-            config.write_text("method_version: 1\ntracker: linear\nforge: gitlab\nlinear:\n"
-                              "  workspace: file\n  team: APP\n  projects:\n"
-                              "    - key: id\n      title: App\n", encoding="utf-8")
+            config.write_text(
+                "method_version: 1\ntracker: linear\nforge: gitlab\nlinear:\n"
+                "  workspace: file\n  team: APP\n  projects:\n"
+                "    - key: id\n      title: App\n",
+                encoding="utf-8",
+            )
             result = resolve_settings(root, env, exact_root=True)
             self.assertEqual((result.tracker, result.forge, result.hub_workspace), ("linear", "gitlab", "file"))

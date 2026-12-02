@@ -13,8 +13,16 @@ from urllib.parse import urlsplit
 
 from ledger.flows import Repo
 from ledger.config import PlaneProject, load_settings_config_text
-from ledger.profiles import (Connection, HookPolicy, Instructions, ProfileFile, RepoEntry, load_profiles,
-                             profiles_path, render_search_hint)
+from ledger.profiles import (
+    Connection,
+    HookPolicy,
+    Instructions,
+    ProfileFile,
+    RepoEntry,
+    load_profiles,
+    profiles_path,
+    render_search_hint,
+)
 from ledger.ratelimit import default_state_dir
 
 
@@ -194,13 +202,30 @@ def resolve_settings(
         if text is not None:
             config = load_settings_config_text(text)
             tracker, forge = config.tracker, config.forge
-            if selection.name != "default" and (tracker != profile.tracker_conn.kind or forge != profile.forge_conn.kind):
+            if selection.name != "default" and (
+                tracker != profile.tracker_conn.kind or forge != profile.forge_conn.kind
+            ):
                 raise ValueError("repository config conflicts with profile")
             projects = tuple(config.projects)
             workspace = config.workspace
     search = render_search_hint(profile.instructions, repo.name) if profile.instructions.search else None
     return RepoSettings(
-        repo, selection.name, selection.reason, profile.storage, tracker, tracker_conn, forge, profile.forge_conn,
-        workspace, projects, profile.worklog, profile.hooks, profile.instructions, search,
-        profiles.secret_check_mcp, profiles_path(env), default_state_dir(env), selection.entry is not None,
+        repo,
+        selection.name,
+        selection.reason,
+        profile.storage,
+        tracker,
+        tracker_conn,
+        forge,
+        profile.forge_conn,
+        workspace,
+        projects,
+        profile.worklog,
+        profile.hooks,
+        profile.instructions,
+        search,
+        profiles.secret_check_mcp,
+        profiles_path(env),
+        default_state_dir(env),
+        selection.entry is not None,
     )

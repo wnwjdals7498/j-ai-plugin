@@ -55,12 +55,17 @@ class ConfigTest(unittest.TestCase):
                 load_config_text(base + line + "\n")
 
     def test_future_settings_and_invalid_blocks(self) -> None:
-        text = ("method_version: 1\ntracker: linear\nforge: gitlab\nlinear:\n"
-                "  workspace: future\n  team: APP\n  projects:\n    - key: id\n      title: App\n")
+        text = (
+            "method_version: 1\ntracker: linear\nforge: gitlab\nlinear:\n"
+            "  workspace: future\n  team: APP\n  projects:\n    - key: id\n      title: App\n"
+        )
         cfg = load_settings_config_text(text)
         self.assertEqual((cfg.tracker, cfg.forge, cfg.workspace), ("linear", "gitlab", "future"))
-        for broken in (text + "plane:\n  workspace: x\n", text.replace("tracker: linear", "tracker: unknown"),
-                       text.replace("    - key: id\n      title: App\n", "")):
+        for broken in (
+            text + "plane:\n  workspace: x\n",
+            text.replace("tracker: linear", "tracker: unknown"),
+            text.replace("    - key: id\n      title: App\n", ""),
+        ):
             with self.subTest(broken=broken), self.assertRaises(MiniYamlError):
                 load_settings_config_text(broken)
 
