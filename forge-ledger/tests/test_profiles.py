@@ -7,7 +7,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ledger.miniyaml import loads
-from ledger.profiles import profiles_path, read_profile_mapping
+from ledger.profiles import (
+    HookPolicy,
+    Instructions,
+    load_profiles,
+    profiles_path,
+    read_profile_mapping,
+    render_instruction,
+    render_search_hint,
+)
 
 
 class ProfilesTests(unittest.TestCase):
@@ -31,6 +39,118 @@ class ProfilesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             loads("k: a\nk: b", reject_duplicates=True)
         self.assertEqual(loads("k: a\nk: b")["k"], "b")
+
+    def test_profile_schema_and_manual_entry(self) -> None:
+        sample = """profiles:
+  sample:
+    storage: agent-memory
+    worklog: agent-memory
+    tracker:
+      kind: plane
+    forge:
+      kind: gitea
+    hooks:
+      stop_worklog: off
+    secret_check_mcp:
+      - example-memory
+    instructions:
+      record:
+        - "{repo}의 {kind} 기록을 지정한 시험 도구에 저장하라"
+        - "도구 결과를 확인하고 저장 여부를 알려라"
+      search: "{repo}의 이전 기록은 시험 도구에서 찾는다"
+rules:
+  - path: "~/profile-test"
+    profile: sample
+repos:
+  - path: "~/profile-test/sample"
+    profile: sample
+    tracker: plane
+    forge: gitea
+    plane:
+      projects:
+        - key: APP
+          title: 계획
+          default: true
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profiles.yml"
+            (Path(tmp) / "profile-test" / "sample").mkdir(parents=True)
+            env = {"FORGE_LEDGER_PROFILES_FILE": str(path), "HOME": tmp}
+            self.assertIn("default", load_profiles(env).profiles)
+            path.write_text(sample, encoding="utf-8")
+            file = load_profiles(env)
+            self.assertEqual(file.repos[0].projects[0].key, "APP")
+            self.assertEqual(file.profiles["sample"].hooks, HookPolicy(True, True, False))
+            self.assertEqual(file.secret_check_mcp, ("example-memory",))
+            self.assertEqual(render_instruction("{repo}", "사실", "{kind}"), "{kind}")
+            self.assertEqual(len(render_search_hint(Instructions(("a",), "{repo}"), "x" * 512)), 512)
+            with self.assertRaises(ValueError):
+                render_search_hint(Instructions(("a",), "{repo}"), "x" * 513)
+            with self.assertRaises(ValueError):
+                render_search_hint(Instructions(("a",), "{repo}"), "x\ny")
+            path.write_text(sample.split("repos:")[0], encoding="utf-8")
+            self.assertEqual(load_profiles(env).repos, ())
+            invalid = [
+                "",
+                sample.replace("sample:", "default:", 1),
+                sample.replace("kind: plane", "kind: plane\n      token: secret", 1),
+                sample.replace("kind: plane", "kind: plane\n      url: example", 1),
+                sample.replace("stop_worklog: off", "stop_worklog: on"),
+                sample.replace("stop_worklog: off", "pre_tool_use: off"),
+                sample.replace("stop_worklog: off", "stop_worklog: true"),
+                sample.replace("example-memory", "   "),
+                sample.replace("worklog: agent-memory", "worklog: linear"),
+                sample.replace("profile: sample", "profile: missing"),
+                sample.replace("key: APP", "key: 123"),
+                sample.replace("tracker: plane\n    forge: gitea", "tracker: linear\n    forge: gitea"),
+            ]
+            for content in invalid:
+                with self.subTest(content=content):
+                    path.write_text(content, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        load_profiles(env)
+            missing = Path(tmp) / "absent" / "profiles.yml"
+            self.assertIsNone(read_profile_mapping({"FORGE_LEDGER_PROFILES_FILE": str(missing)}))
+            self.assertFalse(missing.parent.exists())
+
+    def test_future_profiles_and_invalid_unselected_entries(self) -> None:
+        future = """profiles:
+  future:
+    storage: agent-memory
+    worklog: off
+    tracker:
+      kind: linear
+      workspace: example
+    forge:
+      kind: gitlab
+    instructions:
+      record:
+        - save
+      search: find
+repos:
+  - path: ~/future
+    profile: future
+    tracker: linear
+    forge: gitlab
+    linear:
+      team: APP
+      project_id: abc
+      project_name: Example
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profiles.yml"
+            env = {"FORGE_LEDGER_PROFILES_FILE": str(path)}
+            path.write_text(future, encoding="utf-8")
+            self.assertEqual(load_profiles(env).repos[0].team, "APP")
+            for invalid in (
+                future.replace("workspace: example", "workspace: true"),
+                future.replace("project_id: abc", "project_id: 123"),
+                future.replace("kind: gitlab", "kind: gitlab\n      token_env: BAD-NAME"),
+                future.replace("search: find", 'search: "bad\\nline"'),
+            ):
+                path.write_text(invalid, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    load_profiles(env)
 
     def test_path_precedence(self) -> None:
         env = {"FORGE_LEDGER_PROFILES_FILE": "/explicit", "XDG_CONFIG_HOME": "/xdg", "HOME": "/home"}
