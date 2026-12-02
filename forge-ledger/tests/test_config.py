@@ -69,6 +69,20 @@ class ConfigTest(unittest.TestCase):
             with self.subTest(broken=broken), self.assertRaises(MiniYamlError):
                 load_settings_config_text(broken)
 
+    def test_linear_error_locations(self) -> None:
+        base = "method_version: 1\ntracker: linear\n"
+        for suffix, message in (
+            ("", "missing or invalid mapping for linear"),
+            ("linear:\n  workspace: x\n  team: y\n  projects: bad\n", "expected list for linear.projects"),
+            ("linear:\n  workspace: x\n  team: y\n  projects:\n    - key: x\n", r"linear\.projects\[\]\.title"),
+            (
+                "linear:\n  workspace: x\n  team: y\n  projects:\n    - key: x\n      extra: x\n",
+                r"linear\.projects\[\]\.extra",
+            ),
+        ):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(MiniYamlError, message):
+                load_settings_config_text(base + suffix)
+
     def test_load_sample(self) -> None:
         cfg = load_config_text(SAMPLE)
         self.assertEqual(cfg.workspace, "forge")

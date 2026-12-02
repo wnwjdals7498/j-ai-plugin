@@ -100,7 +100,7 @@ def _load_config_text(text: str, *, future: bool) -> LedgerConfig:
     block_name = tracker if future else "plane"
     raw_plane = raw.get(block_name)
     if not isinstance(raw_plane, dict):
-        raise MiniYamlError("missing or invalid mapping for plane")
+        raise MiniYamlError(f"missing or invalid mapping for {block_name}")
     _check_allowed_keys(raw_plane, _PLANE_KEYS | ({"team"} if block_name == "linear" else set()), block_name)
 
     workspace = _require_str(raw_plane, "workspace", f"{block_name}.workspace")
@@ -111,18 +111,18 @@ def _load_config_text(text: str, *, future: bool) -> LedgerConfig:
     if raw_projects == {}:
         raw_projects = []
     if not isinstance(raw_projects, list):
-        raise MiniYamlError("expected list for plane.projects")
+        raise MiniYamlError(f"expected list for {block_name}.projects")
 
     projects: list[PlaneProject] = []
     for item in raw_projects:
         if not isinstance(item, dict):
-            raise MiniYamlError("expected mapping in plane.projects[]")
-        _check_allowed_keys(item, _PROJECT_KEYS, "plane.projects[]")
-        p_key = _require_str(item, "key", "plane.projects[].key")
-        p_title = _require_str(item, "title", "plane.projects[].title")
+            raise MiniYamlError(f"expected mapping in {block_name}.projects[]")
+        _check_allowed_keys(item, _PROJECT_KEYS, f"{block_name}.projects[]")
+        p_key = _require_str(item, "key", f"{block_name}.projects[].key")
+        p_title = _require_str(item, "title", f"{block_name}.projects[].title")
         p_default = item.get("default", False)
         if not isinstance(p_default, bool):
-            raise MiniYamlError("expected boolean for plane.projects[].default")
+            raise MiniYamlError(f"expected boolean for {block_name}.projects[].default")
         projects.append(PlaneProject(key=p_key, title=p_title, default=p_default))
 
     if block_name == "linear" and len(projects) != 1:

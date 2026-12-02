@@ -57,6 +57,9 @@ class RepoSettingsTests(unittest.TestCase):
       workspace: profile
     forge:
       kind: gitea
+    instructions:
+      record: ["record {{repo}}"]
+      search: "find {{repo}}"
 rules:
   - path: {rules_repo}
     profile: mem
@@ -91,6 +94,7 @@ repos:
             )
             memory = resolve_settings(memory_repo, env)
             self.assertEqual(tuple(p.key for p in memory.projects), ("APP",))
+            self.assertEqual(memory.search_line, "find memory")
             rule_only = resolve_settings(rules_repo, env)
             self.assertFalse(rule_only.has_repo_entry)
             self.assertEqual(rule_only.projects, ())
@@ -99,8 +103,34 @@ repos:
             self.assertEqual((future.storage, future.worklog), ("agent-memory", "off"))
             file_settings = resolve_settings(file_repo, env)
             self.assertEqual((file_settings.tracker_conn.workspace, file_settings.hub_workspace), ("profile", "ledger"))
+            self.assertIsNone(file_settings.search_line)
             manual = resolve_settings(manual_repo, env)
             self.assertEqual((manual.hub_workspace, manual.search_line), ("standard", "find manual"))
+
+    def test_file_storage_with_memory_worklog_has_search_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = root / "profiles.yml"
+            profile.write_text(
+                f"""profiles:
+  named:
+    storage: repo-ledger
+    worklog: agent-memory
+    tracker:
+      kind: plane
+    forge:
+      kind: gitea
+    instructions:
+      record: ["record"]
+      search: "find {{repo}}"
+rules:
+  - path: {root}
+    profile: named
+""",
+                encoding="utf-8",
+            )
+            settings = resolve_settings(root, {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(profile)})
+            self.assertEqual(settings.search_line, f"find {root.name}")
 
     def test_config_errors_and_exact_root(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,3 +154,82 @@ repos:
             )
             result = resolve_settings(root, env, exact_root=True)
             self.assertEqual((result.tracker, result.forge, result.hub_workspace), ("linear", "gitlab", "file"))
+            self.assertEqual(
+                (result.tracker_conn.kind, result.tracker_conn.url, result.tracker_conn.token_env), ("linear", "", "")
+            )
+            self.assertEqual(
+                (result.forge_conn.kind, result.forge_conn.url, result.forge_conn.token_env), ("gitlab", "", "")
+            )
+
+    def test_memory_conflicts_and_config_io_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = root / "profiles.yml"
+            profile.write_text(
+                f"""profiles:
+  mem:
+    storage: agent-memory
+    worklog: off
+    tracker:
+      kind: plane
+    forge:
+      kind: gitea
+    instructions:
+      record: ["record"]
+      search: "find {{repo}}"
+rules:
+  - path: {root}
+    profile: mem
+""",
+                encoding="utf-8",
+            )
+            env = {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+            repo = root / "repo"
+            repo.mkdir()
+            ledger = repo / ".ledger"
+            ledger.mkdir()
+            config = ledger / "ledger.yml"
+            config.write_text("config", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "conflicts with agent-memory"):
+                resolve_settings(repo, env, exact_root=True)
+            config.unlink()
+            config.symlink_to(root / "missing")
+            with self.assertRaisesRegex(ValueError, "conflicts with agent-memory"):
+                resolve_settings(repo, env, exact_root=True)
+            config.unlink()
+            ledger.rmdir()
+            ledger.write_text("file", encoding="utf-8")
+            for config_env in (env, {"HOME": tmp}):
+                with (
+                    self.subTest(env=config_env),
+                    self.assertRaisesRegex(ValueError, "cannot inspect repository config"),
+                ):
+                    resolve_settings(repo, config_env, exact_root=True)
+
+    def test_named_profile_conflicts_with_ledger_kinds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = root / "profiles.yml"
+            profile.write_text(
+                f"""profiles:
+  named:
+    storage: repo-ledger
+    worklog: plane
+    tracker:
+      kind: plane
+    forge:
+      kind: gitea
+rules:
+  - path: {root}
+    profile: named
+""",
+                encoding="utf-8",
+            )
+            env = {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+            ledger = root / ".ledger"
+            ledger.mkdir()
+            (ledger / "ledger.yml").write_text(
+                "method_version: 1\nforge: gitlab\nplane:\n  workspace: file\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "repository config conflicts with profile"):
+                resolve_settings(root, env, exact_root=True)

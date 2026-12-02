@@ -157,10 +157,18 @@ class RepoSettings:
     has_repo_entry: bool
 
 
-def _read_config(path: Path) -> Optional[str]:
+def _config_exists(path: Path) -> bool:
     try:
         path.lstat()
     except FileNotFoundError:
+        return False
+    except OSError:
+        raise ValueError("cannot inspect repository config") from None
+    return True
+
+
+def _read_config(path: Path) -> Optional[str]:
+    if not _config_exists(path):
         return None
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -168,8 +176,8 @@ def _read_config(path: Path) -> Optional[str]:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError("repository config is not a regular file")
             return stream.read().decode("utf-8")
-    except (OSError, UnicodeError) as exc:
-        raise ValueError("cannot read repository config") from exc
+    except (OSError, UnicodeError):
+        raise ValueError("cannot read repository config") from None
 
 
 def resolve_settings(
@@ -188,11 +196,7 @@ def resolve_settings(
     if tracker == "plane" and not tracker_conn.workspace:
         tracker_conn = replace(tracker_conn, workspace=env.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip())
     if profile.storage == "agent-memory":
-        try:
-            path.lstat()
-        except FileNotFoundError:
-            pass
-        else:
+        if _config_exists(path):
             raise ValueError("repository config conflicts with agent-memory")
         if selection.entry is not None:
             projects = selection.entry.projects
@@ -208,7 +212,14 @@ def resolve_settings(
                 raise ValueError("repository config conflicts with profile")
             projects = tuple(config.projects)
             workspace = config.workspace
-    search = render_search_hint(profile.instructions, repo.name) if profile.instructions.search else None
+    if tracker_conn.kind != tracker:
+        tracker_conn = Connection(kind=tracker)
+    forge_conn = profile.forge_conn if profile.forge_conn.kind == forge else Connection(kind=forge)
+    search = (
+        render_search_hint(profile.instructions, repo.name)
+        if profile.storage == "agent-memory" or profile.worklog == "agent-memory"
+        else None
+    )
     return RepoSettings(
         repo,
         selection.name,
@@ -217,7 +228,7 @@ def resolve_settings(
         tracker,
         tracker_conn,
         forge,
-        profile.forge_conn,
+        forge_conn,
         workspace,
         projects,
         profile.worklog,
