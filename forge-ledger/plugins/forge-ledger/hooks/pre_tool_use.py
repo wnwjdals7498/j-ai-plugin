@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: block secrets in `.ledger/` writes and Plane MCP inputs."""
+"""Block secrets in `.ledger/` writes and bundled Plane or profile-added MCP inputs."""
 
 from __future__ import annotations
 
@@ -73,8 +73,8 @@ def should_block(payload: dict[str, Any], extra_servers: Sequence[str] = ()) -> 
 def _matches_extra_server(tool_name: str, extra_servers: Sequence[str]) -> bool:
     if not tool_name.startswith("mcp__"):
         return False
-    server, separator, _ = tool_name[5:].partition("__")
-    return bool(separator) and any(pattern and pattern.lower() in server.lower() for pattern in extra_servers)
+    server, _, _ = tool_name[5:].partition("__")
+    return any(pattern and pattern.lower() in server.lower() for pattern in extra_servers)
 
 
 def main() -> int:
@@ -84,10 +84,13 @@ def main() -> int:
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             return 0
-        try:
-            extra_servers = load_profiles(os.environ).secret_check_mcp
-        except ValueError:
-            extra_servers = ()
+        extra_servers: Sequence[str] = ()
+        tool_name = payload.get("tool_name")
+        if isinstance(tool_name, str) and tool_name.startswith("mcp__"):
+            try:
+                extra_servers = load_profiles(os.environ).secret_check_mcp
+            except ValueError:
+                pass
         reason = should_block(payload, extra_servers)
     except Exception:
         return 0

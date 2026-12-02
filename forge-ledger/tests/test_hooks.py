@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from hooks import session_start
+from hooks import pre_tool_use, session_start
 from hooks.pre_tool_use import should_block
 from hooks.session_start import build_exports, hub_summary, maybe_refresh, summary
 from ledger.adapters import ProjectInfo
@@ -900,6 +900,35 @@ class HooksTest(unittest.TestCase):
             "tool_input": {"description_html": "plane_api_" + "b" * 32},
         }
         self.assertIsNotNone(should_block(p))
+
+    def test_file_writes_skip_broken_profiles(self) -> None:
+        profile = self.tmp_path / "broken.yml"
+        profile.write_text("profiles: [broken", encoding="utf-8")
+        token = "ghp_" + "x" * 24
+        for name, data in (
+            ("Write", {"file_path": "/r/.ledger/x", "content": token}),
+            ("Edit", {"file_path": "/r/.ledger/x", "new_string": token}),
+        ):
+            with self.subTest(tool=name):
+                output, error = io.StringIO(), io.StringIO()
+                with (
+                    patch.dict(os.environ, {"FORGE_LEDGER_PROFILES_FILE": str(profile)}, clear=True),
+                    patch.object(
+                        pre_tool_use, "load_profiles", side_effect=AssertionError("unexpected profile load")
+                    ) as load,
+                    patch("sys.stdin", io.StringIO(json.dumps({"tool_name": name, "tool_input": data}))),
+                    redirect_stdout(output),
+                    redirect_stderr(error),
+                ):
+                    result = pre_tool_use.main()
+                self.assertEqual(result, 2)
+                self.assertEqual(output.getvalue(), "")
+                self.assertEqual(error.getvalue(), "forge-ledger: 비밀값(github_token)이 있어 쓰기를 막았습니다\n")
+                load.assert_not_called()
+
+    def test_mcp_server_without_tool_is_checked(self) -> None:
+        payload = {"tool_name": "mcp__example-memory", "tool_input": {"text": "ghp_" + "x" * 24}}
+        self.assertIsNotNone(should_block(payload, ["example-memory"]))
 
     def test_mcp_union_matches_only_server_with_broken_file_fallback(self) -> None:
         profile = self.tmp_path / "profiles.yml"
