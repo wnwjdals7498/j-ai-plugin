@@ -49,7 +49,10 @@ class TrackerBundle:
 
 
 def make_tracker(
-    kind: Union[str, RepoSettings], env: Mapping[str, str], *, templates: Optional[Path] = None,
+    kind: Union[str, RepoSettings],
+    env: Mapping[str, str],
+    *,
+    templates: Optional[Path] = None,
     check_workspace: bool = False,
 ) -> TrackerBundle:
     if isinstance(kind, RepoSettings):
