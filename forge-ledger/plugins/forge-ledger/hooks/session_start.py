@@ -240,7 +240,7 @@ def _print_summary(
         text = "\n".join(part for part in (f"forge-ledger 프로필: {settings.profile}", text) if part)
     if settings.storage == "agent-memory" and not settings.has_repo_entry:
         text = "\n".join(part for part in (text, "ledger init --profile 안내: 저장소 항목이 필요합니다") if part)
-    search_text = settings.search_line if settings.storage == "agent-memory" else None
+    search_text = settings.search_line
     pending_text = f"작업 일지 미전송 {pending}건" if pending else ""
     # 작업 일지 줄이 뒤에 붙을 자리를 남겨 둔다.
     reserve = sum(len(line) + 1 for line in (search_text, pending_text) if line)
@@ -256,8 +256,11 @@ def _print_summary(
                 else project_from_settings(settings, tracker),
                 repo if settings.storage == "repo-ledger" else make_record_store(settings),
                 now,
-                limit=max(0, 1498 - len(text or "") - reserve),
+                limit=max(0, 1498 - len(text or "") - reserve)
+                + (len(search_text) + 1 if settings.storage == "agent-memory" and search_text else 0),
             )
+            if search_text and settings.storage == "agent-memory":
+                extra = "\n".join(line for line in extra.splitlines() if line != search_text)
             if not extra:
                 extra = "ledger next: 공간 부족으로 생략"
         except Exception:

@@ -383,12 +383,78 @@ class HooksTest(unittest.TestCase):
                     self.assertNotIn("경고: Plane 작업 요약을 가져오지 못했습니다", out.getvalue())
                     if storage == "agent-memory":
                         self.assertIn("memory-hint", out.getvalue().splitlines())
+                        self.assertEqual(out.getvalue().splitlines().count("memory-hint"), 1)
                         self.assertNotIn("최근 결정", out.getvalue().splitlines())
                     else:
                         self.assertIn("최근 결정", out.getvalue().splitlines())
                     requests = server.requests[before:]
                     self.assertTrue(requests)
                     self.assertTrue(all(req.headers.get("X-API-Key") == "tracker-token" for req in requests))
+
+    def test_session_reserves_complete_search_hint(self) -> None:
+        memory_repo = self.tmp_path / "memory-repo"
+        memory_repo.mkdir()
+        cases = (
+            ("memory-next", "agent-memory", "off", True, True, True, "plane", "on"),
+            ("no-token", "agent-memory", "off", True, False, True, "plane", "on"),
+            ("remote-error", "agent-memory", "off", True, True, True, "plane", "on"),
+            ("future", "agent-memory", "off", True, True, True, "linear", "on"),
+            ("rule-only", "agent-memory", "off", False, False, True, "plane", "on"),
+            ("worklog-memory", "repo-ledger", "agent-memory", True, False, False, "plane", "on"),
+            ("summary-off", "agent-memory", "off", True, False, True, "plane", "off"),
+        )
+        for name, storage, worklog, entry, token, use_memory_repo, tracker_kind, show in cases:
+            with self.subTest(case=name):
+                repo = memory_repo if use_memory_repo else self.repo
+                template = "가" * (512 - len(repo.name) - len("결정과 사실")) + "{repo}{kind}"
+                hint = "가" * (512 - len(repo.name) - len("결정과 사실")) + repo.name + "결정과 사실"
+                profile = self.tmp_path / "search-profile.yml"
+                profile.write_text(
+                    f"profiles:\n  named:\n    storage: {storage}\n    worklog: {worklog}\n"
+                    f"    tracker:\n      kind: {tracker_kind}\n      workspace: sample\n"
+                    "    forge:\n      kind: gitea\n"
+                    f"    instructions:\n      record: [save]\n      search: {template}\n"
+                    f"    hooks:\n      session_summary: {show}\n      auto_sync: off\n"
+                    f"rules:\n  - path: {repo}\n    profile: named\n"
+                    + (
+                        f"repos:\n  - path: {repo}\n    profile: named\n    tracker: {tracker_kind}\n"
+                        "    forge: gitea\n    plane:\n      projects:\n"
+                        "        - key: CORE\n          title: Core\n          default: true\n"
+                        if entry and storage == "agent-memory" and tracker_kind == "plane"
+                        else ""
+                    ),
+                    encoding="utf-8",
+                )
+                env = {
+                    **self.state_env,
+                    "CLAUDE_PROJECT_DIR": str(repo),
+                    "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                }
+                if token:
+                    env["FORGE_LEDGER_PLANE_TOKEN"] = "test-token"
+                settings = resolve_settings(repo, env, exact_root=True)
+                out = io.StringIO()
+                next_result = RuntimeError("test") if name == "remote-error" else "next\n" + hint
+                with (
+                    patch.dict(os.environ, env, clear=True),
+                    patch.object(session_start, "hub_summary", return_value="가" * 2000),
+                    patch.object(session_start, "make_tracker", return_value=SimpleNamespace(tracker=object())),
+                    patch.object(session_start, "project_from_settings", return_value=object()),
+                    patch.object(
+                        session_start,
+                        "render_next",
+                        side_effect=next_result if isinstance(next_result, Exception) else None,
+                        return_value=next_result,
+                    ),
+                    redirect_stdout(out),
+                ):
+                    self.assertEqual(session_start.main(), 0)
+                output = out.getvalue()
+                expected_hint_count = 0 if show == "off" else 1
+                self.assertEqual(output.splitlines().count(hint), expected_hint_count)
+                self.assertLessEqual(len(output.rstrip("\n")), 1499)
+                hook_hint = hint
+                self.assertEqual(hook_hint, settings.search_line)
 
     def test_plugin_json_worklog_options(self) -> None:
         config = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())["userConfig"]
