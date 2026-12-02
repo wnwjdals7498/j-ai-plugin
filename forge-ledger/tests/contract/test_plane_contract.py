@@ -108,7 +108,7 @@ class PlaneEnv:
 
     def sync(self, *keys):
         ref = RepoRef(self.tmp.name, "o", "n", "workspace", keys)
-        result = sync_repo(self.hub, ref, None, "", self.pm, self.server.base_url, lambda: NOW, lambda _: None)[-1]
+        result = sync_repo(self.hub, ref, None, "", self.pm, self.server.base_url, lambda: NOW, lambda _: None, {})[-1]
         return result.result, result.error_kind
 
     def fail_cycle(self):

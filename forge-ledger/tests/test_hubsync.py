@@ -149,7 +149,7 @@ class _SyncCase(unittest.TestCase):
         forge_url: str = FORGE_URL,
         pm_url: str = PM_URL,
     ) -> dict[str, SyncOutcome]:
-        outcomes = sync_repo(self.store, ref, self.forge, forge_url, self.pm, pm_url, _now, self.events.append)
+        outcomes = sync_repo(self.store, ref, self.forge, forge_url, self.pm, pm_url, _now, self.events.append, {})
         return {outcome.source: outcome for outcome in outcomes}
 
     def _repo_id(self) -> int:
@@ -405,7 +405,7 @@ class SyncRepoTest(_SyncCase):
         self.assertNotIn("Plane", render_session(repo_summary(self.store, repo, _now()), _now()))
 
     def test_no_token_is_skipped(self) -> None:
-        outcomes = sync_repo(self.store, self._ref(), None, "", self.pm, PM_URL, _now, self.events.append)
+        outcomes = sync_repo(self.store, self._ref(), None, "", self.pm, PM_URL, _now, self.events.append, {})
         self.assertEqual(
             outcomes,
             [SyncOutcome("o/n", "gitea", "skipped", 0, "no_token"), SyncOutcome("o/n", "plane", "ok", 3, "")],
@@ -415,7 +415,7 @@ class SyncRepoTest(_SyncCase):
         self.assertEqual(self._run_count(), 2)
 
     def test_no_pm_is_skipped(self) -> None:
-        outcomes = sync_repo(self.store, self._ref(), self.forge, FORGE_URL, None, "", _now, self.events.append)
+        outcomes = sync_repo(self.store, self._ref(), self.forge, FORGE_URL, None, "", _now, self.events.append, {})
         self.assertEqual(outcomes[1], SyncOutcome("o/n", "plane", "skipped", 0, "no_token"))
         self.assertEqual(self._keys("issue"), ["1", "2"])
 
@@ -446,8 +446,8 @@ class SyncRepoTest(_SyncCase):
         ref = self._ref()
         self._sync(ref)
         other = RepoRef(str(self.tmp / "other"), "o", "other", "", ())
-        sync_repo(self.store, other, self.forge, FORGE_URL, self.pm, PM_URL, _now, self.events.append)
-        sync_repo(self.store, ref, None, "", None, "", _now, self.events.append)
+        sync_repo(self.store, other, self.forge, FORGE_URL, self.pm, PM_URL, _now, self.events.append, {})
+        sync_repo(self.store, ref, None, "", None, "", _now, self.events.append, {})
         ids = {repo.name: repo.id for repo in self.store.repos()}
         self.assertEqual(len(self.store.entities(ids["n"], "issue")), 2)
         self._sync(ref, forge_url="http://moved.invalid")
@@ -468,7 +468,7 @@ class SyncPathsTest(_SyncCase):
             self.workspaces.append(workspace)
             return self.pm, PM_URL
 
-        return sync_paths(self.store, paths, make_forge, make_pm, _now, self.events.append)
+        return sync_paths(self.store, paths, make_forge, make_pm, _now, self.events.append, env={})
 
     def _synced_then_removed(self, name: str, keys: tuple[str, ...]) -> str:
         """한 번 대조한 저장소의 폴더를 지우고 그 경로를 돌려준다."""
@@ -536,7 +536,9 @@ class SyncPathsTest(_SyncCase):
     def test_path_missing_without_any_source_still_names_repo_in_log(self) -> None:
         gone = self._synced_then_removed("gone", ())
         runs_before = self._run_count()
-        outcomes = sync_paths(self.store, [gone], lambda: (None, ""), lambda _: (None, ""), _now, self.events.append)
+        outcomes = sync_paths(
+            self.store, [gone], lambda: (None, ""), lambda _: (None, ""), _now, self.events.append, env={}
+        )
         self.assertEqual(outcomes, [SyncOutcome("o/gone", "", "skipped", 0, "path_missing")])
         self.assertEqual(self._run_count(), runs_before)
         [line] = self.events
@@ -627,6 +629,7 @@ class SyncPathsTest(_SyncCase):
             lambda _: (self.pm, PM_URL),
             _now,
             json_logger(stream),
+            env={},
         )
         self.assertEqual(len(outcomes), 2)
         self.assertTrue(stream.getvalue())
@@ -656,6 +659,7 @@ class MonorepoPathsTest(_SyncCase):
             lambda _: (self.pm, PM_URL),
             _now,
             self.events.append,
+            env={},
         )
 
     def _assert_plane_kept(self, label: object, result: str = "ok") -> None:
@@ -743,7 +747,7 @@ class LogTest(_SyncCase):
         self.forge.errors["list_runs"] = GiteaUnavailable(f"{token} {forge_url}")
         self.pm.errors["list_project_infos"] = PlaneAuthError(token)
         stream = io.StringIO()
-        sync_repo(self.store, self._ref(), self.forge, forge_url, self.pm, PM_URL, _now, json_logger(stream))
+        sync_repo(self.store, self._ref(), self.forge, forge_url, self.pm, PM_URL, _now, json_logger(stream), {})
         text = stream.getvalue()
         self.assertTrue(text.endswith("\n"))
         lines = [json.loads(line) for line in text.splitlines()]

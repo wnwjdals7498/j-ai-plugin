@@ -111,6 +111,8 @@ class HubCliTest(unittest.TestCase):
         self.assertEqual((self.gitea.requests, self.plane.requests), ([], []))
 
     def test_mixed_registered_profiles_continue_after_future(self) -> None:
+        from ledger.hubsync import sync_repo
+
         bad = self._git_repo("bad-profile", "git@host:o/bad.git")
         good = self._git_repo("good-profile", "git@host:o/good.git")
         profile = self._profiles([(bad, "memory"), (good, "memory")])
@@ -121,12 +123,61 @@ class HubCliTest(unittest.TestCase):
         self._profiles([(bad, "future"), (good, "memory")])
         self.gitea.requests.clear()
         self.plane.requests.clear()
-        rc, out, _ = self._cli("sync", env=env)
+        processed: list[str] = []
+        plane_requests: dict[str, int] = {}
+
+        def observe(store: Any, ref: Any, *args: Any, **kwargs: Any) -> Any:
+            before = len(self.plane.requests)
+            result = sync_repo(store, ref, *args, **kwargs)
+            processed.append(ref.path)
+            plane_requests[ref.path] = len(self.plane.requests) - before
+            return result
+
+        with patch("ledger.hubsync.sync_repo", side_effect=observe):
+            rc, out, _ = self._cli("sync", env=env)
         self.assertEqual(rc, 2)
         self.assertIn("o/good gitea: ok", out)
         self.assertNotIn("o/bad gitea:", out)
         self.assertTrue(self.gitea.requests)
         self.assertFalse(any("/bad" in str(request) for request in self.gitea.requests))
+        self.assertEqual(processed, [str(good)])
+        self.assertEqual(plane_requests.get(str(bad), 0), 0)
+        self.assertGreater(plane_requests[str(good)], 0)
+
+    def test_sync_from_invalid_cwd_continues_registered_repos(self) -> None:
+        bad = self._git_repo("cwd-bad", "git@host:o/bad.git")
+        good = self._git_repo("cwd-good", "git@host:o/good.git")
+        profile = self._profiles([(good, "memory")])
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        self.assertEqual(self._cli("sync", "--repo", str(good), env=env)[0], 0)
+        for kind in ("future", "rule"):
+            if kind == "future":
+                self._profiles([(good, "memory"), (bad, "future")])
+            else:
+                self._profiles([(good, "memory")], rule=bad)
+            self.gitea.requests.clear()
+            self.plane.requests.clear()
+            rc, out, _ = self._cli("sync", env=env, cwd=bad)
+            self.assertEqual(rc, 2, kind)
+            self.assertIn(f"{bad} -: failed", out)
+            self.assertIn("o/good gitea: ok", out)
+            self.assertTrue(self.gitea.requests)
+            self.assertTrue(self.plane.requests)
+            self.assertNotIn(str(bad), load_registry(self.state_dir))
+
+    def test_explicit_broken_default_ledger_keeps_legacy_message(self) -> None:
+        (self.repo / ".ledger" / "ledger.yml").write_text("method_version: x\n", encoding="utf-8")
+        rc, _, err = self._cli("sync", "--repo", str(self.repo))
+        self.assertEqual((rc, err), (1, "ledger.yml을 읽지 못했다\n"))
+
+    def test_explicit_broken_profile_is_not_ledger_error(self) -> None:
+        profile = self.tmp / "bad-profile.yml"
+        profile.write_text("profiles: [invalid\n", encoding="utf-8")
+        rc, _, err = self._cli(
+            "sync", "--repo", str(self.repo), env={**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        )
+        self.assertEqual(rc, 1)
+        self.assertNotIn("ledger.yml을 읽지 못했다", err)
 
     def test_file_and_manual_workspace_are_registered_from_settings(self) -> None:
         from ledger.hubstore import HubStore
@@ -309,10 +360,12 @@ repos:
 
     def test_sync_unresolvable_remote_exit_one(self) -> None:
         broken = self._git_repo("broken", "https://host/only")
-        for args, cwd in ((("sync", "--repo", str(broken)), None), (("sync",), broken)):
-            code, out, err = self._cli(*args, cwd=cwd)
-            self.assertEqual((code, out), (1, ""), args)
-            self.assertIn("원격 주소", err)
+        code, out, err = self._cli("sync", "--repo", str(broken))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("원격 주소", err)
+        code, out, _ = self._cli("sync", cwd=broken)
+        self.assertEqual(code, 2)
+        self.assertIn(f"{broken} -: failed", out)
         self.assertEqual(load_registry(self.state_dir), [])
         self.assertEqual(self._status(), {})
 

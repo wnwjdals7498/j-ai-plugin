@@ -18,16 +18,19 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Protocol, Sequence, TextIO, TypeVar
 
 from ledger.adapters import ForgeAdapter, PmAdapter, WorklogStore
-from ledger.config import LedgerConfig, PlaneProject, load_config
+from ledger.config import LedgerConfig, PlaneProject, load_config, load_settings_config_text
 from ledger.flows import Repo
 from ledger.errors import AuthError, UnavailableError, UnsupportedError
 from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, url_digest
+from ledger.profiles import load_profiles
 from ledger.settings import (
     GitExecutionError,
     GitQueryError,
     RepoSettings,
+    _read_config,
     guard_command,
     resolve_settings,
+    select_profile,
     selected_remote,
 )
 
@@ -73,7 +76,19 @@ def repo_ref(settings: RepoSettings, remote: str) -> RepoRef:
 
 
 def hub_settings(path: Path, env: Mapping[str, str]) -> RepoSettings:
-    settings = resolve_settings(path, env, exact_root=True)
+    try:
+        settings = resolve_settings(path, env, exact_root=True)
+    except ValueError:
+        selection = select_profile(Repo.at(path), load_profiles(env), env)
+        if selection.name == "default":
+            config_path = path / ".ledger" / "ledger.yml"
+            try:
+                content = _read_config(config_path)
+                if content is not None:
+                    load_settings_config_text(content)
+            except (ValueError, OSError, UnicodeError):
+                raise RepoResolveError("ledger.yml을 읽지 못했다") from None
+        raise
     guard_command(settings, "hub", "sync")
     if settings.storage == "agent-memory" and not settings.has_repo_entry:
         raise RepoResolveError("저장소 항목이 없음: ledger init --profile 안내를 참고하세요")
@@ -322,10 +337,7 @@ def _run_source(
 
 
 def _repo_tracker_workspace(store: HubStore, ref: RepoRef, env: Mapping[str, str]) -> str:
-    """저장소의 Plane 워크스페이스. 존재하는 어느 경로에도 `ledger.yml`이 없을 때만 빈 문자열이다.
-
-    지금 대조하는 경로의 값을 먼저 쓴다. 같은 저장소의 다른 경로(모노레포의 상위 폴더 등)에는 `ledger.yml`이 없을 수 있다.
-    """
+    """현재 경로의 설정을 우선하고, 없으면 다른 복제 경로의 설정을 확인한다."""
     if ref.tracker_workspace:
         return ref.tracker_workspace
     repo = next(
@@ -344,13 +356,13 @@ def _repo_tracker_workspace(store: HubStore, ref: RepoRef, env: Mapping[str, str
             continue
         if settings.hub_workspace:
             return settings.hub_workspace
-    # 읽지 못한 `ledger.yml`은 없는 것이 아니므로 이전 값을 둔다.
+    # 다른 경로의 설정을 판정하지 못했다면 이전 값을 보존한다.
     return repo.tracker_workspace if unreadable else ""
 
 
-def register_repo(store: HubStore, ref: RepoRef, env: Optional[Mapping[str, str]] = None) -> tuple[int, str]:
+def register_repo(store: HubStore, ref: RepoRef, env: Mapping[str, str]) -> tuple[int, str]:
     """경로를 저장소에 등록한다. (repo_id, 저장소의 Plane 워크스페이스)를 돌려준다."""
-    workspace = _repo_tracker_workspace(store, ref, env or {})
+    workspace = _repo_tracker_workspace(store, ref, env)
     return store.upsert_repo(ref.owner, ref.name, ref.path, workspace, forge=ref.forge, tracker=ref.tracker), workspace
 
 
@@ -363,7 +375,7 @@ def sync_repo(
     pm_url: str,
     now: Callable[[], datetime],
     log: Callable[[dict[str, Any]], None],
-    env: Optional[Mapping[str, str]] = None,
+    env: Mapping[str, str],
 ) -> list[SyncOutcome]:
     repo_id, workspace = register_repo(store, ref, env)
     outcomes = [
@@ -448,7 +460,7 @@ def sync_paths(
     now: Callable[[], datetime],
     log: Callable[[dict[str, Any]], None],
     *,
-    env: Optional[Mapping[str, str]] = None,
+    env: Mapping[str, str],
     make_forge_settings: Optional[Callable[[RepoSettings], tuple[Optional[ForgeAdapter], str]]] = None,
     make_pm_settings: Optional[Callable[[RepoSettings], tuple[Optional[PmAdapter], str]]] = None,
 ) -> list[SyncOutcome]:

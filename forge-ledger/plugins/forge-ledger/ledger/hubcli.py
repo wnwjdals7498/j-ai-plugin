@@ -126,8 +126,12 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
     target = _register_target(args.repo)
     ref = None
     if target is not None:
-        settings = hub_settings(target, env)
-        ref = repo_ref(settings, _git_remote_url(target))
+        try:
+            settings = hub_settings(target, env)
+            ref = repo_ref(settings, _git_remote_url(target))
+        except (RepoResolveError, UnsupportedError, ValueError, OSError):
+            if args.repo:
+                raise
     state_dir = default_state_dir(env)
     with sync_lock(state_dir) as acquired:
         if not acquired:
@@ -138,6 +142,8 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
             save_registry(state_dir, [*load_registry(state_dir), str(target)])
             register_repo(store, ref, env)
         paths = [str(target)] if args.repo else load_registry(state_dir)
+        if not args.repo and target is not None and ref is None and str(target) not in paths:
+            paths.append(str(target))
         outcomes = _sync(store, paths, env, now, err)
     say("\n".join(map(_outcome_line, outcomes)) if outcomes else render_text({"repos": []}))
     return 2 if any(outcome.result == "failed" for outcome in outcomes) else 0
