@@ -510,8 +510,11 @@ def _record_missing_path(
         extra["repo"] = f"{repo.owner}/{repo.name}"
         # `os.path.isdir`는 읽을 수 없는 경로에 예외를 내지 않는다.
         if not any(os.path.isdir(local_path) for local_path in repo.local_paths):
-            profiles = load_profiles(env)
-            if not profiles.rules and not profiles.repos:
+            try:
+                profiles = load_profiles(env)
+            except (ValueError, OSError):
+                profiles = None
+            if profiles is not None and not profiles.rules and not profiles.repos:
                 forge_url = env.get("FORGE_LEDGER_GITEA_URL", "").strip()
                 if repo.forge == "gitea" and forge_url:
                     sources.append(("forge", repo.forge, store.source_id("forge", forge_url)))

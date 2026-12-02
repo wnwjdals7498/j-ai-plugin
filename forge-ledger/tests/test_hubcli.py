@@ -4,6 +4,7 @@ import io
 import json
 import os
 import secrets
+import sqlite3
 import shutil
 import subprocess
 import sys
@@ -413,10 +414,25 @@ repos:
         from datetime import datetime, timezone
 
         settings = resolve_settings(self.repo, self.env, exact_root=True)
-        first = replace(settings, profile="named", forge_conn=Connection("gitea", token_env="FIRST"))
-        second = replace(settings, profile="named", forge_conn=Connection("gitea", token_env="SECOND"))
+        first = replace(
+            settings,
+            profile="named",
+            forge_conn=Connection("gitea", token_env="FIRST"),
+            tracker_conn=Connection("plane", token_env="FIRST"),
+        )
+        second = replace(
+            settings,
+            profile="named",
+            forge_conn=Connection("gitea", token_env="SECOND"),
+            tracker_conn=Connection("plane", token_env="SECOND"),
+        )
         env = {**self.env, "FIRST": "first-value", "SECOND": "second-value"}
         made = []
+        pm_made = []
+
+        def make_pm(kind, supplied, workspace):
+            pm_made.append(factory.connection_env(kind.tracker_conn, supplied)["FORGE_LEDGER_PLANE_TOKEN"])
+            return object(), self.plane.base_url
 
         def make(kind, supplied):
             token = factory.connection_env(kind.forge_conn, supplied)["FORGE_LEDGER_GITEA_TOKEN"]
@@ -433,11 +449,12 @@ repos:
         with (
             patch("ledger.hubcli.sync_paths", side_effect=run),
             patch("ledger.hubcli.make_forge", side_effect=make),
-            patch("ledger.hubcli.make_pm", return_value=(None, "")),
+            patch("ledger.hubcli.make_pm", side_effect=make_pm),
             patch("ledger.hubcli.make_worklog_store", return_value=None),
         ):
             _sync(HubStore(self.state_dir), [], env, lambda: datetime.now(timezone.utc), io.StringIO())
         self.assertEqual(made, ["first-value", "second-value"])
+        self.assertEqual(pm_made, ["first-value", "second-value"])
 
     def test_sync_profiles_use_their_own_servers_and_credentials(self) -> None:
         from datetime import datetime, timezone
@@ -469,9 +486,20 @@ repos:
         env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
         env.update({f"CRED_{index}": value for index, value in enumerate(credentials)})
         events = io.StringIO()
-        outcomes = _sync(
-            HubStore(self.state_dir), [str(repo) for repo in repos], env, lambda: datetime.now(timezone.utc), events
-        )
+        from ledger.hubsync import sync_repo
+
+        observed: dict[str, list[str | None]] = {}
+
+        def observe(store, ref, *args, **kwargs):
+            before = len(self.plane.requests)
+            result = sync_repo(store, ref, *args, **kwargs)
+            observed[ref.name] = [request.headers.get("X-API-Key") for request in self.plane.requests[before:]]
+            return result
+
+        with patch("ledger.hubsync.sync_repo", side_effect=observe):
+            outcomes = _sync(
+                HubStore(self.state_dir), [str(repo) for repo in repos], env, lambda: datetime.now(timezone.utc), events
+            )
         self.assertTrue(all(outcome.result == "ok" for outcome in outcomes))
         counts_by_identity = [
             sum(request[2].get("Authorization") == f"token {value}" for request in self.gitea.requests)
@@ -479,6 +507,14 @@ repos:
         ]
         expected_counts = [4, 4, 4]
         self.assertEqual(counts_by_identity, expected_counts)
+        for index, name in enumerate(("one", "two")):
+            self.assertGreater(len(observed[name]), 0)
+            self.assertTrue(all(value == credentials[index] for value in observed[name]))
+        counts_by_plane_identity = [
+            sum(request.headers.get("X-API-Key") == value for request in self.plane.requests)
+            for value in credentials[:2]
+        ]
+        self.assertTrue(all(count > 0 for count in counts_by_plane_identity))
         crossed_requests = [
             request
             for server, allowed in ((self.plane, credentials[:2]), (other, credentials[2:]))
@@ -534,6 +570,71 @@ repos:
         self.assertEqual(rc, 1)
         self.assertNotIn(url, err)
         self.assertNotIn(credential, err)
+
+    def test_unsupported_error_redacts_named_connection(self) -> None:
+        from ledger.errors import UnsupportedError
+
+        repo = self._git_repo("redact-unsupported", "git@host:o/unsupported.git")
+        profile = self._profiles([(repo, "memory")])
+        url = self.plane.base_url
+        profile.write_text(
+            profile.read_text(encoding="utf-8").replace(
+                "      workspace: forge\n", f"      workspace: forge\n      url: {url}\n      token_env: NAMED_TOKEN\n"
+            ),
+            encoding="utf-8",
+        )
+        credential = secrets.token_urlsafe(24)
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile), "NAMED_TOKEN": credential}
+        with patch("ledger.hubcli._run_sync", side_effect=UnsupportedError(f"{url} {credential}")):
+            rc, _, err = self._cli("sync", env=env)
+        self.assertEqual(rc, 5)
+        self.assertNotIn(url, err)
+        self.assertNotIn(credential, err)
+
+    def test_broken_profile_missing_path_does_not_stop_next_repo(self) -> None:
+        from ledger.hubstore import HubStore, save_registry
+        from ledger.hubsync import hub_settings
+
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
+        good = self._git_repo("zz-after-missing", "git@host:o/good.git")
+        self._write_ledger(good)
+        settings = hub_settings(good, self.env)
+        store = HubStore(self.state_dir)
+        missing = str(self.repo)
+        [row] = store.repos()
+        previous = [store.last_source_id(row.id, role) for role in ("forge", "tracker")]
+        with sqlite3.connect(store.path) as conn:
+            source_count = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        shutil.rmtree(self.repo)
+        save_registry(self.state_dir, [missing, str(good)])
+        profile = self.tmp / "broken.yml"
+        profile.write_text("profiles: [invalid\n", encoding="utf-8")
+        env = {
+            **self.env,
+            "FORGE_LEDGER_PROFILES_FILE": str(profile),
+            "FORGE_LEDGER_GITEA_URL": "http://new-forge.invalid",
+            "FORGE_LEDGER_PLANE_URL": "http://new-pm.invalid",
+        }
+        self.gitea.requests.clear()
+        self.plane.requests.clear()
+        with (
+            patch("ledger.hubcli.load_profiles"),
+            patch("ledger.hubsync.hub_settings", return_value=settings),
+            patch("ledger.hubcli.make_forge", side_effect=lambda kind, supplied: factory.make_forge("gitea", self.env)),
+            patch(
+                "ledger.hubcli.make_pm", side_effect=lambda kind, supplied, ws: factory.make_pm("plane", self.env, ws)
+            ),
+        ):
+            rc, out, err = self._cli("sync", env=env)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("o/good gitea: ok", out)
+        self.assertEqual([store.last_source_id(row.id, role) for role in ("forge", "tracker")], previous)
+        with sqlite3.connect(store.path) as conn:
+            after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        self.assertEqual(after, source_count)
+        self.assertTrue(self.gitea.requests)
+        self.assertTrue(self.plane.requests)
+        self.assertTrue(all("/good" in request[1] for request in self.gitea.requests))
 
     def test_sync_quiet_has_no_stdout(self) -> None:
         code, out, err = self._cli("sync", "--repo", str(self.repo), "--quiet")

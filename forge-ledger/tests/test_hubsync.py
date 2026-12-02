@@ -661,6 +661,29 @@ class SyncPathsTest(_SyncCase):
             after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
         self.assertEqual((ids, before, requests), (previous, after, []))
 
+    def test_unreadable_profile_uses_history_without_creating_sources(self) -> None:
+        gone = self._synced_then_removed("unreadable", ("HUB",))
+        repo_id = self._ids()["unreadable"]
+        previous = [self.store.last_source_id(repo_id, role) for role in ("forge", "tracker")]
+        with sqlite3.connect(self.store.path) as conn:
+            before = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        requests: list[str] = []
+        with patch("ledger.hubsync.load_profiles", side_effect=OSError("unreadable")):
+            outcomes = sync_paths(
+                self.store,
+                [gone],
+                lambda: (requests.append("forge"), ""),
+                lambda ws: (requests.append("tracker"), ""),
+                _now,
+                self.events.append,
+                env={"FORGE_LEDGER_GITEA_URL": "http://other.invalid"},
+            )
+        with sqlite3.connect(self.store.path) as conn:
+            after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        self.assertEqual([self.store.last_source_id(repo_id, role) for role in ("forge", "tracker")], previous)
+        self.assertEqual((after, requests), (before, []))
+        self.assertEqual([outcome.result for outcome in outcomes], ["skipped", "skipped"])
+
     def test_missing_path_uses_role_history_without_making_connections(self) -> None:
         gone = self._synced_then_removed("gone", ("HUB",))
         repo_id = self._ids()["gone"]
@@ -676,6 +699,7 @@ class SyncPathsTest(_SyncCase):
             encoding="utf-8",
         )
         missing_requests: list[str] = []
+        runs_before = self._run_count()
         outcomes = sync_paths(
             self.store,
             [gone, str(self.tmp / "empty")],
@@ -698,6 +722,14 @@ class SyncPathsTest(_SyncCase):
             (skipped_source_ids, source_count_after, missing_requests), (existing_ids, source_count_before, [])
         )
         self.assertEqual(outcomes[-1].source, "")
+        self.assertIsNone(self.store.last_run(empty_id, "forge"))
+        self.assertIsNone(self.store.last_run(empty_id, "tracker"))
+        line = self.events[-1]
+        self.assertEqual(
+            (line["repo"], line["source"], line["correlation_id"], line["error_kind"]),
+            ("o/empty", "", "", "path_missing"),
+        )
+        self.assertEqual(self._run_count(), runs_before + 2)
 
     def test_path_missing_without_plane_workspace_records_gitea_only(self) -> None:
         gone = self._synced_then_removed("gone", ())
