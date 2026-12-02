@@ -210,6 +210,16 @@ class HubStore:
             ).fetchone()
             return int(row["id"])
 
+    def last_source_id(self, repo_id: int, role: str) -> Optional[int]:
+        """저장소와 역할의 마지막 소스 번호를 읽는다."""
+        with _open(self.path) as conn:
+            row = conn.execute(
+                """SELECT r.source_id FROM sync_run AS r JOIN source AS s ON s.id = r.source_id
+                WHERE r.repo_id = ? AND s.kind = ? ORDER BY r.id DESC LIMIT 1""",
+                (repo_id, role),
+            ).fetchone()
+        return None if row is None else int(row["source_id"])
+
     def upsert_repo(
         self,
         owner: str,

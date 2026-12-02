@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -403,6 +404,137 @@ repos:
             for content in stored:
                 self.assertNotIn(token.encode(), content)
 
+    def test_sync_cache_separates_credentials(self) -> None:
+        from dataclasses import replace
+        from ledger.hubcli import _sync
+        from ledger.hubstore import HubStore
+        from ledger.settings import resolve_settings
+        from ledger.profiles import Connection
+        from datetime import datetime, timezone
+
+        settings = resolve_settings(self.repo, self.env, exact_root=True)
+        first = replace(settings, profile="named", forge_conn=Connection("gitea", token_env="FIRST"))
+        second = replace(settings, profile="named", forge_conn=Connection("gitea", token_env="SECOND"))
+        env = {**self.env, "FIRST": "first-value", "SECOND": "second-value"}
+        made = []
+
+        def make(kind, supplied):
+            token = factory.connection_env(kind.forge_conn, supplied)["FORGE_LEDGER_GITEA_TOKEN"]
+            made.append(token)
+            return object(), self.gitea.base_url
+
+        def run(store, paths, forge, pm, now, log, **kwargs):
+            select = kwargs["adapters_for"]
+            select(first)
+            select(second)
+            select(first)
+            return []
+
+        with (
+            patch("ledger.hubcli.sync_paths", side_effect=run),
+            patch("ledger.hubcli.make_forge", side_effect=make),
+            patch("ledger.hubcli.make_pm", return_value=(None, "")),
+            patch("ledger.hubcli.make_worklog_store", return_value=None),
+        ):
+            _sync(HubStore(self.state_dir), [], env, lambda: datetime.now(timezone.utc), io.StringIO())
+        self.assertEqual(made, ["first-value", "second-value"])
+
+    def test_sync_profiles_use_their_own_servers_and_credentials(self) -> None:
+        from datetime import datetime, timezone
+        from ledger.hubcli import _sync
+        from ledger.hubstore import HubStore
+
+        other = FakePlaneServer()
+        self.addCleanup(other.close)
+        other.projects = dict(self.plane.projects)
+        repos = [self._git_repo(name, f"git@host:o/{name}.git") for name in ("one", "two", "three")]
+        credentials = [secrets.token_urlsafe(24) for _ in repos]
+        profile = self.tmp / "connections.yml"
+        content = "profiles:\n"
+        for index, url in enumerate((self.plane.base_url, self.plane.base_url, other.base_url)):
+            content += (
+                f"  p{index}:\n    storage: agent-memory\n    worklog: off\n"
+                f"    tracker:\n      kind: plane\n      url: {url}\n      workspace: forge\n"
+                f"      token_env: CRED_{index}\n    forge:\n      kind: gitea\n"
+                f"      url: {self.gitea.base_url}\n      token_env: CRED_{index}\n"
+                "    instructions:\n      record: [save]\n      search: find\n"
+            )
+        content += "repos:\n"
+        for index, repo in enumerate(repos):
+            content += (
+                f"  - path: {repo}\n    profile: p{index}\n    tracker: plane\n    forge: gitea\n"
+                "    plane:\n      projects:\n        - key: HUB\n          title: 계획\n          default: true\n"
+            )
+        profile.write_text(content, encoding="utf-8")
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        env.update({f"CRED_{index}": value for index, value in enumerate(credentials)})
+        events = io.StringIO()
+        outcomes = _sync(
+            HubStore(self.state_dir), [str(repo) for repo in repos], env, lambda: datetime.now(timezone.utc), events
+        )
+        self.assertTrue(all(outcome.result == "ok" for outcome in outcomes))
+        counts_by_identity = [
+            sum(request[2].get("Authorization") == f"token {value}" for request in self.gitea.requests)
+            for value in credentials
+        ]
+        expected_counts = [4, 4, 4]
+        self.assertEqual(counts_by_identity, expected_counts)
+        crossed_requests = [
+            request
+            for server, allowed in ((self.plane, credentials[:2]), (other, credentials[2:]))
+            for request in server.requests
+            if request.headers.get("X-API-Key") not in allowed
+        ]
+        self.assertEqual(crossed_requests, [])
+        for credential in credentials:
+            self.assertNotIn(credential, events.getvalue())
+
+    def test_named_tracker_does_not_change_standard_worklog_connection(self) -> None:
+        second = FakePlaneServer()
+        self.addCleanup(second.close)
+        second.projects = {"p1": {"id": "p1", "identifier": "HUB", "name": "허브"}}
+        repo = self._git_repo("named-worklog", "git@host:o/named.git")
+        profile = self._profiles([(repo, "memory")])
+        text = profile.read_text(encoding="utf-8").replace(
+            "      workspace: forge\n",
+            f"      workspace: forge\n      url: {second.base_url}\n      token_env: NAMED_TOKEN\n",
+        )
+        profile.write_text(text, encoding="utf-8")
+        credential = secrets.token_urlsafe(24)
+        env = {
+            **self.env,
+            "FORGE_LEDGER_PROFILES_FILE": str(profile),
+            "FORGE_LEDGER_PLANE_WORKSPACE": "forge",
+            "NAMED_TOKEN": credential,
+        }
+        rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(second.requests)
+        self.assertTrue(self.plane.requests)
+        self.assertTrue(all(req.headers.get("X-API-Key") == credential for req in second.requests))
+        self.assertTrue(all(req.headers.get("X-API-Key") == self.plane_token for req in self.plane.requests))
+        self.assertEqual(sum(json.loads(line)["source"] == "worklog" for line in err.splitlines()), 1)
+
+    def test_hub_service_error_redacts_named_connection(self) -> None:
+        from ledger.errors import ServiceError
+
+        repo = self._git_repo("redact", "git@host:o/redact.git")
+        profile = self._profiles([(repo, "memory")])
+        url = self.plane.base_url
+        profile.write_text(
+            profile.read_text(encoding="utf-8").replace(
+                "      workspace: forge\n", f"      workspace: forge\n      url: {url}\n      token_env: NAMED_TOKEN\n"
+            ),
+            encoding="utf-8",
+        )
+        credential = secrets.token_urlsafe(24)
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile), "NAMED_TOKEN": credential}
+        with patch("ledger.hubcli._run_sync", side_effect=ServiceError(f"{url} {credential}")):
+            rc, _, err = self._cli("sync", env=env)
+        self.assertEqual(rc, 1)
+        self.assertNotIn(url, err)
+        self.assertNotIn(credential, err)
+
     def test_sync_quiet_has_no_stdout(self) -> None:
         code, out, err = self._cli("sync", "--repo", str(self.repo), "--quiet")
         self.assertEqual((code, out), (0, ""))
@@ -423,6 +555,10 @@ repos:
         code, out, err = self._cli("sync", "--repo", str(self.repo))
         self.assertEqual(code, 2, err)
         self.assertIn("o/n gitea: failed (auth)", out)
+        event = json.loads(err.splitlines()[0])
+        self.assertEqual((event["source"], event["error_kind"]), ("gitea", "auth"))
+        self.assertNotIn(self.gitea.base_url, err)
+        self.assertNotIn(self.gitea_token, err)
         self.assertEqual(self._status()["o/n"]["sources"]["gitea"]["state"], "failed")
 
     def test_sync_unresolvable_remote_exit_one(self) -> None:

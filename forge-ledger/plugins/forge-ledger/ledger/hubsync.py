@@ -19,8 +19,8 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Protocol, Sequenc
 
 from ledger.adapters import ForgeAdapter, PmAdapter, WorklogStore
 from ledger.config import LedgerConfig, PlaneProject, load_config, load_settings_config_text
-from ledger.flows import Repo
 from ledger.errors import AuthError, UnavailableError, UnsupportedError
+from ledger.flows import Repo
 from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, url_digest
 from ledger.profiles import load_profiles
 from ledger.settings import (
@@ -29,9 +29,9 @@ from ledger.settings import (
     RepoSettings,
     _read_config,
     guard_command,
+    normalize_remote,
     resolve_settings,
     select_profile,
-    normalize_remote,
     selected_remote,
 )
 
@@ -337,7 +337,16 @@ def _run_source(
         result, error_kind = work(adapter, partial(_apply, store, source_id, repo_id, now))
         api_calls = adapter.calls - calls_before
     store.finish_run(run_id, result, api_calls, error_kind, _stamp(now))
-    _emit(log, now, source, result, int((time.monotonic() - started) * 1000), f"run-{run_id}", api_calls)
+    _emit(
+        log,
+        now,
+        source,
+        result,
+        int((time.monotonic() - started) * 1000),
+        f"run-{run_id}",
+        api_calls,
+        {"error_kind": error_kind} if error_kind else None,
+    )
     return SyncOutcome(f"{ref.owner}/{ref.name}", source, result, api_calls, error_kind)
 
 
@@ -486,8 +495,6 @@ def _close_tracker_rows(store: HubStore, repo_id: int, ref: RepoRef, pm_url: str
 def _record_missing_path(
     store: HubStore,
     path: str,
-    forge_for: Callable[[], tuple[Optional[ForgeAdapter], str]],
-    pm_for: Callable[[str], tuple[Optional[PmAdapter], str]],
     now: _Now,
     log: _Log,
 ) -> list[SyncOutcome]:
@@ -496,23 +503,22 @@ def _record_missing_path(
     저장소의 경로가 모두 사라졌을 때만 소스마다 건너뛴 `sync_run`을 남긴다. 남은 복제본의 결과를 덮지 않기 위해서다.
     """
     extra = {"error_kind": "path_missing"}
-    sources: list[tuple[str, str, str]] = []
+    sources: list[tuple[str, str, int]] = []
     repo = store.find_repo_by_path(str(Path(path)))
     if repo is not None:
         extra["repo"] = f"{repo.owner}/{repo.name}"
         # `os.path.isdir`는 읽을 수 없는 경로에 예외를 내지 않는다.
         if not any(os.path.isdir(local_path) for local_path in repo.local_paths):
-            forge_url = forge_for()[1] if repo.forge == "gitea" else ""
-            if forge_url:
-                sources.append(("forge", repo.forge, forge_url))
-            if repo.tracker_workspace and repo.tracker == "plane":
-                sources.append(("tracker", repo.tracker, pm_for(repo.tracker_workspace)[1]))
+            for role, name in (("forge", repo.forge), ("tracker", repo.tracker)):
+                source_id = store.last_source_id(repo.id, role)
+                if source_id is not None:
+                    sources.append((role, name, source_id))
     if repo is None or not sources:
         _emit(log, now, "", "skipped", 0, "", 0, extra)
         return [SyncOutcome(extra.get("repo", path), "", "skipped", 0, "path_missing")]
     outcomes: list[SyncOutcome] = []
-    for role, source, base_url in sources:
-        run_id = store.start_run(store.source_id(role, base_url), repo.id, _stamp(now))
+    for role, source, source_id in sources:
+        run_id = store.start_run(source_id, repo.id, _stamp(now))
         store.finish_run(run_id, "skipped", 0, "path_missing", _stamp(now))
         _emit(log, now, source, "skipped", 0, f"run-{run_id}", 0, extra)
         outcomes.append(SyncOutcome(extra["repo"], source, "skipped", 0, "path_missing"))
@@ -528,6 +534,9 @@ def sync_paths(
     log: Callable[[dict[str, Any]], None],
     *,
     env: Mapping[str, str],
+    adapters_for: Optional[
+        Callable[[RepoSettings], tuple[Optional[ForgeAdapter], str, Optional[PmAdapter], str]]
+    ] = None,
     make_forge_settings: Optional[Callable[[RepoSettings], tuple[Optional[ForgeAdapter], str]]] = None,
     make_pm_settings: Optional[Callable[[RepoSettings], tuple[Optional[PmAdapter], str]]] = None,
 ) -> list[SyncOutcome]:
@@ -547,7 +556,7 @@ def sync_paths(
                 else None
             )
         except (RepoResolveError, OSError, ValueError, UnsupportedError):
-            _emit(log, now, "", "failed", 0, "", 0)
+            _emit(log, now, "", "failed", 0, "", 0, {"error_kind": "error"})
             outcomes.append(SyncOutcome(path, "", "failed", 0, "error"))
             continue
         if ref is not None:
@@ -555,12 +564,15 @@ def sync_paths(
                 ref = registration_ref(store, ref, env, settings=settings)
                 guard_repo_roles(ref)
             except RepoResolveError:
-                _emit(log, now, "", "failed", 0, "", 0)
+                _emit(log, now, "", "failed", 0, "", 0, {"error_kind": "error"})
                 outcomes.append(SyncOutcome(path, "", "failed", 0, "error"))
                 continue
         if ref is None:
-            outcomes.extend(_record_missing_path(store, path, forge_for, pm_for, now, log))
+            outcomes.extend(_record_missing_path(store, path, now, log))
         else:
+            if settings is not None and adapters_for is not None:
+                outcomes.extend(sync_repo(store, ref, *adapters_for(settings), now, log, env, settings=settings))
+                continue
             forge = make_forge_settings(settings) if settings is not None and make_forge_settings else forge_for()
             pm = (
                 make_pm_settings(settings)

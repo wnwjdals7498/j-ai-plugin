@@ -14,8 +14,8 @@ from typing import Any, Callable, Mapping, Optional, TextIO
 
 from ledger.dashboard import DashboardApp, serve
 from ledger.flows import git_toplevel
-from ledger.errors import ServiceError, UnsupportedError
-from ledger.factory import make_forge, make_pm
+from ledger.errors import ServiceError, UnsupportedError, redact_connection_error
+from ledger.factory import connection_env, make_forge, make_pm
 from ledger.hubstore import HubStore, load_registry, save_registry
 from ledger.hubsync import (
     RepoResolveError,
@@ -37,7 +37,7 @@ from ledger.hubsync import (
 )
 from ledger.hubview import render_text, summary
 from ledger.logcli import make_worklog_store
-from ledger.ratelimit import default_state_dir
+from ledger.ratelimit import bucket_name, default_state_dir
 from ledger.profiles import load_profiles
 from ledger.settings import RepoSettings
 
@@ -82,20 +82,23 @@ def _outcome_line(outcome: SyncOutcome) -> str:
 
 
 def _sync(store: HubStore, paths: list[str], env: Mapping[str, str], now: _Now, err: TextIO) -> list[SyncOutcome]:
-    forge_cache: dict[Any, Any] = {}
-    pm_cache: dict[Any, Any] = {}
+    cache: dict[tuple[str, str, str, str], Any] = {}
 
-    def forge_for(settings: RepoSettings) -> Any:
-        key = settings.forge_conn
-        if key not in forge_cache:
-            forge_cache[key] = make_forge("gitea" if settings.profile == "default" else settings, env)
-        return forge_cache[key]
-
-    def pm_for(settings: RepoSettings) -> Any:
-        key = (settings.tracker_conn, settings.hub_workspace)
-        if key not in pm_cache:
-            pm_cache[key] = make_pm("plane" if settings.profile == "default" else settings, env, settings.hub_workspace)
-        return pm_cache[key]
+    def adapters_for(settings: RepoSettings) -> Any:
+        forge_env = connection_env(settings.forge_conn, env)
+        tracker_env = connection_env(settings.tracker_conn, env)
+        forge_url = forge_env.get("FORGE_LEDGER_GITEA_URL", "").strip()
+        forge_token = forge_env.get("FORGE_LEDGER_GITEA_TOKEN", "").strip()
+        pm_url = tracker_env.get("FORGE_LEDGER_PLANE_URL", "").strip()
+        pm_token = tracker_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip()
+        workspace = settings.tracker_conn.workspace or settings.hub_workspace
+        forge_key = (settings.forge, forge_url, "", bucket_name(forge_url, forge_token))
+        pm_key = (settings.tracker, pm_url, workspace, bucket_name(pm_url, pm_token))
+        if forge_key not in cache:
+            cache[forge_key] = make_forge("gitea" if settings.profile == "default" else settings, env)
+        if pm_key not in cache:
+            cache[pm_key] = make_pm("plane" if settings.profile == "default" else settings, env, workspace)
+        return (*cache[forge_key], *cache[pm_key])
 
     outcomes = sync_paths(
         store,
@@ -105,8 +108,7 @@ def _sync(store: HubStore, paths: list[str], env: Mapping[str, str], now: _Now, 
         now,
         json_logger(err),
         env=env,
-        make_forge_settings=forge_for,
-        make_pm_settings=pm_for,
+        adapters_for=adapters_for,
     )
     pm = make_worklog_store(env)
     if pm is not None:
@@ -181,6 +183,15 @@ def _run_dashboard(args: argparse.Namespace, env: Mapping[str, str], now: _Now, 
     return serve(app, bind, args.port, sync_once, out, threading.Event())
 
 
+def _redact_hub_error(message: str, env: Mapping[str, str]) -> str:
+    try:
+        profiles = load_profiles(env).profiles.values()
+        connections = [conn for profile in profiles for conn in (profile.tracker_conn, profile.forge_conn)]
+    except (ValueError, OSError):
+        connections = []
+    return redact_connection_error(message, env, connections)
+
+
 def run_hub(
     args: argparse.Namespace,
     env: Mapping[str, str],
@@ -200,10 +211,10 @@ def run_hub(
         print("지원하지 않는 명령", file=err)
         return 1
     except UnsupportedError as exc:
-        print(str(exc), file=err)
+        print(_redact_hub_error(str(exc), env), file=err)
         return 5
     except (RepoResolveError, ServiceError) as exc:  # 문구에 주소·토큰이 없는 예외
-        print(str(exc), file=err)
+        print(_redact_hub_error(str(exc), env), file=err)
     except (OSError, ValueError, sqlite3.Error) as exc:  # 문구에 무엇이 섞일지 모르므로 종류만 남긴다
         print(f"허브 명령 실패: {type(exc).__name__}", file=err)
     return 0 if args.command == "status" else 1

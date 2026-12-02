@@ -564,7 +564,7 @@ class SyncPathsTest(_SyncCase):
         gone = self._synced_then_removed("gone", ("HUB",))
         outcomes = self._sync_paths([gone + "/"])
         self.assertEqual([o.error_kind for o in outcomes], ["path_missing", "path_missing"])
-        self.assertEqual((self.forge_made, self.workspaces), (1, ["ws"]))
+        self.assertEqual((self.forge_made, self.workspaces), (0, []))
         conn = sqlite3.connect(self.store.path)
         try:
             [(sources,)] = conn.execute("SELECT COUNT(*) FROM source").fetchall()
@@ -572,26 +572,44 @@ class SyncPathsTest(_SyncCase):
             conn.close()
         self.assertEqual(sources, 2)  # 첫 대조와 같은 주소의 source를 쓴다
 
+    def test_missing_path_uses_role_history_without_making_connections(self) -> None:
+        gone = self._synced_then_removed("gone", ("HUB",))
+        repo_id = self._ids()["gone"]
+        existing_ids = [self.store.last_source_id(repo_id, role) for role in ("forge", "tracker")]
+        empty_id = self.store.upsert_repo("o", "empty", str(self.tmp / "empty"), "ws")
+        self.assertIsNone(self.store.last_source_id(empty_id, "tracker"))
+        with sqlite3.connect(self.store.path) as conn:
+            source_count_before = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        missing_requests: list[str] = []
+        outcomes = sync_paths(
+            self.store,
+            [gone, str(self.tmp / "empty")],
+            lambda: (missing_requests.append("forge"), ""),
+            lambda ws: (missing_requests.append("tracker"), ""),
+            _now,
+            self.events.append,
+            env={},
+            adapters_for=lambda settings: (None, "", None, ""),
+        )
+        with sqlite3.connect(self.store.path) as conn:
+            skipped_source_ids = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT source_id FROM sync_run WHERE repo_id = ? AND result = 'skipped' ORDER BY id", (repo_id,)
+                )
+            ]
+            source_count_after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        self.assertEqual(
+            (skipped_source_ids, source_count_after, missing_requests), (existing_ids, source_count_before, [])
+        )
+        self.assertEqual(outcomes[-1].source, "")
+
     def test_path_missing_without_plane_workspace_records_gitea_only(self) -> None:
         gone = self._synced_then_removed("gone", ())
         outcomes = self._sync_paths([gone])
         self.assertEqual(outcomes, [SyncOutcome("o/gone", "gitea", "skipped", 0, "path_missing")])
         self.assertEqual(self.workspaces, [])
         self.assertIsNone(self.store.last_run(self._ids()["gone"], "tracker"))
-
-    def test_path_missing_without_any_source_still_names_repo_in_log(self) -> None:
-        gone = self._synced_then_removed("gone", ())
-        runs_before = self._run_count()
-        outcomes = sync_paths(
-            self.store, [gone], lambda: (None, ""), lambda _: (None, ""), _now, self.events.append, env={}
-        )
-        self.assertEqual(outcomes, [SyncOutcome("o/gone", "", "skipped", 0, "path_missing")])
-        self.assertEqual(self._run_count(), runs_before)
-        [line] = self.events
-        self.assertEqual(
-            (line["repo"], line["source"], line["correlation_id"], line["error_kind"]),
-            ("o/gone", "", "", "path_missing"),
-        )
 
     def test_gone_clone_does_not_hide_live_clone_result(self) -> None:
         clones = [_git_repo(self.tmp / name, "git@host:o/n.git") for name in ("a", "b")]
@@ -799,7 +817,8 @@ class LogTest(_SyncCase):
         lines = [json.loads(line) for line in text.splitlines()]
         self.assertEqual(len(lines), 2)
         for line in lines:
-            self.assertEqual(set(line), LOG_KEYS)
+            self.assertEqual(set(line), LOG_KEYS | {"error_kind"})
+            self.assertIn(line["error_kind"], ("unavailable", "auth"))
             self.assertIsInstance(line["duration_ms"], int)
             self.assertEqual((line["ts"], line["component"], line["action"]), ("2026-11-25T01:02:03Z", "sync", "sync"))
         self.assertEqual(
@@ -873,13 +892,18 @@ class WorklogSyncTest(_SyncCase):
         from ledger.hubstore import SCHEMA_VERSION
         from ledger.hubsync import mark_worklog_full, worklog_full_due
 
-        mark_worklog_full(self.state_dir, _now(), PM_URL)
-        path = self.state_dir / "hub-worklog.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(data["schema"], SCHEMA_VERSION)
-        del data["schema"]
-        path.write_text(json.dumps(data), encoding="utf-8")
-        self.assertTrue(worklog_full_due(self.state_dir, _now(), PM_URL))
+        for schema in (None, SCHEMA_VERSION - 1):
+            with self.subTest(schema=schema):
+                mark_worklog_full(self.state_dir, _now(), PM_URL)
+                self.assertFalse(worklog_full_due(self.state_dir, _now(), PM_URL))
+                path = self.state_dir / "hub-worklog.json"
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if schema is None:
+                    del data["schema"]
+                else:
+                    data["schema"] = schema
+                path.write_text(json.dumps(data), encoding="utf-8")
+                self.assertTrue(worklog_full_due(self.state_dir, _now(), PM_URL))
 
     def test_worklog_run_records_adapter_calls(self) -> None:
         from ledger.hubsync import sync_worklog
