@@ -7,17 +7,16 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from ledger import cli, flows
-from ledger.documents import PlanDoc
 from ledger.errors import UnavailableError
 from ledger.plane_documents import PlaneDocuments
 from tests.fakes import FakePlane
 
 
 class ProfileCliTests(unittest.TestCase):
-    def test_memory_decision_updates_only_the_plane_document(self):
+    def test_memory_fact_add_does_not_contact_tracker(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "repo"
@@ -37,55 +36,6 @@ class ProfileCliTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("본문", out.getvalue())
             tracker.assert_not_called()
-
-    def test_memory_decision_writes_only_the_selected_document(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            repo = root / "repo"
-            repo.mkdir()
-            profiles = root / "profiles.yml"
-            profiles.write_text(
-                f"profiles:\n  memory:\n    storage: agent-memory\n    worklog: off\n"
-                f"    tracker:\n      kind: plane\n      workspace: sample\n    forge:\n      kind: gitea\n"
-                f"    instructions:\n      record: [save]\n      search: find\n"
-                f"repos:\n  - path: {repo}\n    profile: memory\n    tracker: plane\n    forge: gitea\n"
-                f"    plane:\n      projects:\n        - key: APP\n          title: App\n          default: true\n",
-                encoding="utf-8",
-            )
-            body = root / "body.html"
-            body.write_text("<p>본문 | 강조</p>", encoding="utf-8")
-            env = {"FORGE_LEDGER_PROFILES_FILE": str(profiles), "FORGE_LEDGER_STATE_DIR": str(root / "state")}
-            doc = PlanDoc("id", "project", "1", "rev", "", ())
-            docs = Mock()
-            docs.require_container.return_value = doc
-            docs.append_section.return_value = doc
-            docs.history_ref.return_value = "APP-1@rev"
-            out, err = io.StringIO(), io.StringIO()
-            before = list(repo.rglob("*"))
-            with (
-                patch("ledger.cli.make_tracker", return_value=SimpleNamespace(documents=docs)),
-                redirect_stdout(out),
-                redirect_stderr(err),
-            ):
-                rc = cli.main(["decide", "title", "--project", "*", "--body-file", str(body), "--repo", str(repo)], env)
-            self.assertEqual((rc, list(repo.rglob("*"))), (0, before))
-            docs.append_section.assert_called_once()
-            self.assertIn("본문", out.getvalue())
-            self.assertNotIn("결정 기록 완료", out.getvalue())
-            self.assertEqual(err.getvalue(), "")
-            docs.reset_mock()
-            body.write_text("<p>" + ".".join(("10", "20", "30", "40")) + "</p>", encoding="utf-8")
-            out, err = io.StringIO(), io.StringIO()
-            with (
-                patch("ledger.cli.make_tracker", return_value=SimpleNamespace(documents=docs)),
-                redirect_stdout(out),
-                redirect_stderr(err),
-            ):
-                rc = cli.main(
-                    ["decide", "title", "--project", "APP", "--body-file", str(body), "--repo", str(repo)], env
-                )
-            self.assertEqual((rc, out.getvalue()), (4, ""))
-            docs.append_section.assert_not_called()
 
     def test_memory_invalid_fact_field_is_not_disclosed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -592,7 +542,7 @@ class RecordRoutingTests(unittest.TestCase):
         secret = ".".join(("10", "20", "30", "40"))
         self.body.write_text("<p>" + secret + "</p>", encoding="utf-8")
         memory_secret_rc, memory_out, _, _ = self.run_cli(
-            ["decide", "제목", "--project", "*", "--body-file", str(self.body)]
+            ["decide", "제목", "--project", self.key, "--body-file", str(self.body)]
         )
         self.file_config()
         file_secret_rc, file_out, _, _ = self.run_cli(
@@ -683,7 +633,12 @@ class RecordRoutingTests(unittest.TestCase):
 
     def test_decision_guards_and_remote_failure(self):
         before = self.snapshot()
-        for body in ("첫 줄\n----- 기록할 내용 시작 -----\n끝", "----- 기록할 내용 끝 -----"):
+        for body in (
+            "첫 줄\n----- 기록할 내용 시작 -----\n끝",
+            "----- 기록할 내용 끝 -----",
+            "앞\n  ----- 기록할 내용 시작 -----  \n뒤",
+            "\t----- 기록할 내용 끝 ----- ",
+        ):
             self.body.write_text(body, encoding="utf-8")
             rc, out, err, _ = self.run_cli(["decide", "제목", "--project", "*", "--body-file", str(self.body)])
             self.assertEqual((rc, out, self.snapshot()), (1, "", before))

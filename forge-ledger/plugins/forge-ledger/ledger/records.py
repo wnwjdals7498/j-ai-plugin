@@ -115,7 +115,7 @@ class AgentMemoryStore:
         require_clean(repo_name)
         self.repo_name = repo_name
         self.instructions = instructions
-        if any(line in (_START, _END) for line in decision_body.splitlines()):
+        if any(line.strip() in (_START, _END) for line in decision_body.splitlines()):
             raise ValueError("본문에 기록 경계선을 사용할 수 없음")
         require_clean(decision_body)
         self.decision_body = decision_body
