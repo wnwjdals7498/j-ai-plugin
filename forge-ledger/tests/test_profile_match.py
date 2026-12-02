@@ -11,8 +11,11 @@ from ledger.settings import normalize_remote, select_profile, selected_remote
 
 class ProfileMatchTests(unittest.TestCase):
     def test_remote_equivalence_and_path_boundaries(self):
-        variants = ["https://USER@HOST:443/Group/Sub/Repo.git/", "ssh://git@host:22/group/sub/repo",
-                    "git@HOST:group/sub/repo.git"]
+        variants = [
+            "https://USER@HOST:443/Group/Sub/Repo.git/",
+            "ssh://git@host:22/group/sub/repo",
+            "git@HOST:group/sub/repo.git",
+        ]
         self.assertEqual({normalize_remote(s) for s in variants}, {"host/group/sub/repo"})
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -49,8 +52,10 @@ class ProfileMatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             subprocess.run(["git", "init", "-q", str(root)], check=True)
+
             def git(*args):
                 subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
             git("remote", "add", "origin", "https://host/group/sub/repo.git")
             git("remote", "add", "other", "git@host:other/repo.git")
             file = ProfileFile({}, (Match("host/group/*", "", "one"),), (), ())

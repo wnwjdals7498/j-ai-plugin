@@ -32,7 +32,12 @@ class GitQueryError(ValueError):
 def _git(path: Path, *args: str) -> tuple[int, str, str]:
     try:
         proc = subprocess.run(  # nosec B603 B607 # 고정된 git 명령
-            ["git", *args], cwd=path, capture_output=True, text=True, check=False, timeout=30,
+            ["git", *args],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
             env={**os.environ, "LC_ALL": "C"},
         )
     except (OSError, subprocess.SubprocessError, UnicodeError):
@@ -86,7 +91,7 @@ def _path(value: str, env: Mapping[str, str]) -> Path:
 
 def select_profile(repo: Repo, file: ProfileFile, env: Mapping[str, str]) -> Selection:
     root = repo.root.resolve(strict=False)
-    needs_remote = any(item.remote for item in (*file.repos, *file.rules))
+    needs_remote = any(item.remote for item in file.repos) or any(rule.remote for rule in file.rules)
     raw = selected_remote(root) if needs_remote else None
     remote = normalize_remote(raw) if raw else None
 
