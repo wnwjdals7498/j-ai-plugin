@@ -497,6 +497,7 @@ def _record_missing_path(
     path: str,
     now: _Now,
     log: _Log,
+    env: Mapping[str, str],
 ) -> list[SyncOutcome]:
     """사라진 경로를 기록한다. 로그에는 경로 대신 `owner/name`을 쓴다.
 
@@ -509,10 +510,19 @@ def _record_missing_path(
         extra["repo"] = f"{repo.owner}/{repo.name}"
         # `os.path.isdir`는 읽을 수 없는 경로에 예외를 내지 않는다.
         if not any(os.path.isdir(local_path) for local_path in repo.local_paths):
-            for role, name in (("forge", repo.forge), ("tracker", repo.tracker)):
-                source_id = store.last_source_id(repo.id, role)
-                if source_id is not None:
-                    sources.append((role, name, source_id))
+            profiles = load_profiles(env)
+            if not profiles.rules and not profiles.repos:
+                forge_url = env.get("FORGE_LEDGER_GITEA_URL", "").strip()
+                if repo.forge == "gitea" and forge_url:
+                    sources.append(("forge", repo.forge, store.source_id("forge", forge_url)))
+                if repo.tracker == "plane" and repo.tracker_workspace:
+                    pm_url = env.get("FORGE_LEDGER_PLANE_URL", "").strip()
+                    sources.append(("tracker", repo.tracker, store.source_id("tracker", pm_url)))
+            else:
+                for role, name in (("forge", repo.forge), ("tracker", repo.tracker)):
+                    source_id = store.last_source_id(repo.id, role)
+                    if source_id is not None:
+                        sources.append((role, name, source_id))
     if repo is None or not sources:
         _emit(log, now, "", "skipped", 0, "", 0, extra)
         return [SyncOutcome(extra.get("repo", path), "", "skipped", 0, "path_missing")]
@@ -568,7 +578,7 @@ def sync_paths(
                 outcomes.append(SyncOutcome(path, "", "failed", 0, "error"))
                 continue
         if ref is None:
-            outcomes.extend(_record_missing_path(store, path, now, log))
+            outcomes.extend(_record_missing_path(store, path, now, log, env))
         else:
             if settings is not None and adapters_for is not None:
                 outcomes.extend(sync_repo(store, ref, *adapters_for(settings), now, log, env, settings=settings))

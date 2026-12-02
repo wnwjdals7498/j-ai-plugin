@@ -469,7 +469,15 @@ class SyncPathsTest(_SyncCase):
             self.workspaces.append(workspace)
             return self.pm, PM_URL
 
-        return sync_paths(self.store, paths, make_forge, make_pm, _now, self.events.append, env={})
+        return sync_paths(
+            self.store,
+            paths,
+            make_forge,
+            make_pm,
+            _now,
+            self.events.append,
+            env={"FORGE_LEDGER_GITEA_URL": FORGE_URL, "FORGE_LEDGER_PLANE_URL": PM_URL},
+        )
 
     def _synced_then_removed(self, name: str, keys: tuple[str, ...]) -> str:
         """한 번 대조한 저장소의 폴더를 지우고 그 경로를 돌려준다."""
@@ -572,6 +580,87 @@ class SyncPathsTest(_SyncCase):
             conn.close()
         self.assertEqual(sources, 2)  # 첫 대조와 같은 주소의 source를 쓴다
 
+    def test_missing_default_uses_current_standard_addresses(self) -> None:
+        from ledger.hubstore import url_digest
+
+        for mode in ("absent", "empty_selectors"):
+            with self.subTest(mode=mode):
+                gone = self._synced_then_removed(mode, ("HUB",))
+                profile = self.tmp / f"{mode}.yml"
+                if mode == "empty_selectors":
+                    profile.write_text(
+                        "profiles:\n  named:\n    storage: repo-ledger\n    worklog: off\n    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n",
+                        encoding="utf-8",
+                    )
+                env = {
+                    "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                    "FORGE_LEDGER_GITEA_URL": "http://new-forge.invalid",
+                    "FORGE_LEDGER_PLANE_URL": "http://new-pm.invalid",
+                }
+                requests: list[str] = []
+                outcomes = sync_paths(
+                    self.store,
+                    [gone],
+                    lambda: (requests.append("forge"), ""),
+                    lambda ws: (requests.append("tracker"), ""),
+                    _now,
+                    self.events.append,
+                    env=env,
+                )
+                repo_id = self._ids()[mode]
+                with sqlite3.connect(self.store.path) as conn:
+                    rows = conn.execute(
+                        "SELECT s.kind, s.base_url_digest FROM sync_run r JOIN source s ON s.id = r.source_id "
+                        "WHERE r.repo_id = ? AND r.result = 'skipped' ORDER BY r.id",
+                        (repo_id,),
+                    ).fetchall()
+                self.assertEqual(
+                    rows,
+                    [
+                        ("forge", url_digest(env["FORGE_LEDGER_GITEA_URL"])),
+                        ("tracker", url_digest(env["FORGE_LEDGER_PLANE_URL"])),
+                    ],
+                )
+                self.assertEqual(requests, [])
+                self.assertEqual([outcome.result for outcome in outcomes], ["skipped", "skipped"])
+
+    def test_missing_with_rules_uses_history_without_new_source(self) -> None:
+        gone = self._synced_then_removed("rules", ("HUB",))
+        repo_id = self._ids()["rules"]
+        previous = [self.store.last_source_id(repo_id, role) for role in ("forge", "tracker")]
+        profile = self.tmp / "rules.yml"
+        profile.write_text(
+            f"profiles:\n  named:\n    storage: repo-ledger\n    worklog: off\n    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            f"rules:\n  - path: {gone}\n    profile: named\n",
+            encoding="utf-8",
+        )
+        env = {
+            "FORGE_LEDGER_PROFILES_FILE": str(profile),
+            "FORGE_LEDGER_GITEA_URL": "http://new-forge.invalid",
+            "FORGE_LEDGER_PLANE_URL": "http://new-pm.invalid",
+        }
+        with sqlite3.connect(self.store.path) as conn:
+            before = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        requests: list[str] = []
+        sync_paths(
+            self.store,
+            [gone],
+            lambda: (requests.append("forge"), ""),
+            lambda ws: (requests.append("tracker"), ""),
+            _now,
+            self.events.append,
+            env=env,
+        )
+        with sqlite3.connect(self.store.path) as conn:
+            ids = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT source_id FROM sync_run WHERE repo_id = ? AND result = 'skipped' ORDER BY id", (repo_id,)
+                )
+            ]
+            after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        self.assertEqual((ids, before, requests), (previous, after, []))
+
     def test_missing_path_uses_role_history_without_making_connections(self) -> None:
         gone = self._synced_then_removed("gone", ("HUB",))
         repo_id = self._ids()["gone"]
@@ -580,6 +669,12 @@ class SyncPathsTest(_SyncCase):
         self.assertIsNone(self.store.last_source_id(empty_id, "tracker"))
         with sqlite3.connect(self.store.path) as conn:
             source_count_before = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        profile = self.tmp / "history-profile.yml"
+        profile.write_text(
+            f"profiles:\n  named:\n    storage: repo-ledger\n    worklog: off\n    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            f"rules:\n  - path: {gone}\n    profile: named\n",
+            encoding="utf-8",
+        )
         missing_requests: list[str] = []
         outcomes = sync_paths(
             self.store,
@@ -588,7 +683,7 @@ class SyncPathsTest(_SyncCase):
             lambda ws: (missing_requests.append("tracker"), ""),
             _now,
             self.events.append,
-            env={},
+            env={"FORGE_LEDGER_PROFILES_FILE": str(profile)},
             adapters_for=lambda settings: (None, "", None, ""),
         )
         with sqlite3.connect(self.store.path) as conn:
