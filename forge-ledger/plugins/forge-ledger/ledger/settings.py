@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
-from ledger.flows import Repo
-from ledger.config import PlaneProject, load_settings_config_text
+from ledger.flows import Repo, resolve_path
+from ledger.config import LedgerConfig, UnknownAdapterKind, PlaneProject, load_settings_config_text
 from ledger.profiles import (
     Connection,
     HookPolicy,
@@ -24,7 +24,7 @@ from ledger.profiles import (
     render_search_hint,
 )
 from ledger.ratelimit import default_state_dir
-from ledger.errors import UnsupportedError
+from ledger.errors import FlowError, UnsupportedError
 
 
 @dataclass(frozen=True)
@@ -102,7 +102,7 @@ def _path(value: str, env: Mapping[str, str]) -> Path:
         if not home:
             raise ValueError("HOME 설정 없음")
         value = home + value[1:]
-    return Path(value).resolve(strict=False)
+    return resolve_path(Path(value))
 
 
 def select_profile(repo: Repo, file: ProfileFile, env: Mapping[str, str]) -> Selection:
@@ -134,6 +134,19 @@ def select_profile(repo: Repo, file: ProfileFile, env: Mapping[str, str]) -> Sel
     if names:
         return Selection(next(iter(names)), "rule")
     return Selection("default", "default")
+
+
+@dataclass
+class ResolvedRepo(Repo):
+    config: Optional[LedgerConfig]
+    config_error: Optional[str]
+
+    def require_config(self) -> LedgerConfig:
+        if self.config_error is not None:
+            raise ValueError(self.config_error)
+        if self.config is None:
+            raise FlowError("초기화되지 않은 저장소: .ledger/ledger.yml 없음")
+        return self.config
 
 
 @dataclass(frozen=True)
@@ -194,6 +207,8 @@ def resolve_settings(
     selection = select_profile(repo, profiles, env)
     profile = profiles.profiles[selection.name]
     path = repo.root / ".ledger" / "ledger.yml"
+    config = None
+    config_error = None
     tracker = profile.tracker_conn.kind
     forge = profile.forge_conn.kind
     projects: tuple[PlaneProject, ...] = ()
@@ -219,9 +234,12 @@ def resolve_settings(
                     raise ValueError("repository config conflicts with profile")
                 projects = tuple(config.projects)
                 workspace = config.workspace
-        except (ValueError, OSError):
+        except UnknownAdapterKind:
+            raise
+        except ValueError as exc:
             if not defer_default_config_errors or selection.name != "default":
                 raise
+            config_error = str(exc)
     if tracker_conn.kind != tracker:
         tracker_conn = Connection(kind=tracker)
     forge_conn = profile.forge_conn if profile.forge_conn.kind == forge else Connection(kind=forge)
@@ -231,7 +249,7 @@ def resolve_settings(
         else None
     )
     return RepoSettings(
-        repo,
+        ResolvedRepo(repo.root, repo.name, config, config_error),
         selection.name,
         selection.reason,
         profile.storage,
@@ -263,5 +281,5 @@ def guard_command(settings: RepoSettings, command: str, subcommand: str) -> None
         or (command == "migrate" and subcommand in {"preview", "apply"})
     ):
         raise UnsupportedError(f"지원하지 않음: Linear 프로젝트에서는 'ledger {name}'을 아직 지원하지 않습니다")
-    if command == "hub" and settings.forge == "gitlab":
+    if command in {"init", "hub"} and settings.forge == "gitlab":
         raise UnsupportedError(f"지원하지 않음: GitLab 저장소에서는 'ledger {name}'을 아직 지원하지 않습니다")

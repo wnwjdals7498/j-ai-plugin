@@ -4,7 +4,7 @@
 
 ## 컴퓨터마다 설정
 
-프로필 파일은 저장소 밖에 두고 권한 `0600`을 권장합니다. 파일 경로의 우선순위는 `FORGE_LEDGER_PROFILES_FILE`, `XDG_CONFIG_HOME/forge-ledger/profiles.yml`, `HOME/.config/forge-ledger/profiles.yml`입니다. 파일에 토큰 값을 쓰지 마세요. 연결에 `url`을 적으면 그 연결의 토큰이 들어 있는 환경 변수 이름을 `token_env`에 함께 적어야 합니다.
+프로필 파일은 저장소 밖에 두고 권한 `0600`을 권장합니다. 파일 경로의 우선순위는 `FORGE_LEDGER_PROFILES_FILE`, `XDG_CONFIG_HOME/forge-ledger/profiles.yml`, `HOME/.config/forge-ledger/profiles.yml`입니다. `FORGE_LEDGER_PROFILES_FILE`과 `XDG_CONFIG_HOME`은 절대 경로로 지정하세요. 파일에 토큰 값을 쓰지 마세요. 연결에 `url`을 적으면 그 연결의 토큰이 들어 있는 환경 변수 이름을 `token_env`에 함께 적어야 합니다.
 
 다음은 복사 가능한 완전한 파일입니다. `~/profile-test`는 저장소 밖의 경로 규칙이며 `~/profile-test/sample`은 저장소 항목입니다. 실제 환경에 맞게 경로와 지시문을 바꾸세요. Plane과 Gitea의 주소와 인증은 각각 표준 환경 변수 `FORGE_LEDGER_PLANE_URL`, `FORGE_LEDGER_PLANE_WORKSPACE`, `FORGE_LEDGER_PLANE_TOKEN`, `FORGE_LEDGER_GITEA_URL`, `FORGE_LEDGER_GITEA_TOKEN`을 사용합니다. `example-memory`는 메모리 도구의 가상 이름입니다.
 
@@ -53,7 +53,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show
 
 다른 경로는 명령 끝에 `--repo <경로>`를 붙입니다. 출력의 프로필, 판정 근거, 저장 방식, 일지 대상, 훅 정책, 설정과 상태 폴더를 확인하세요. `ledger profile show`는 토큰 값을 출력하지 않습니다.
 
-현재 메모리 저장 방식의 일부 명령은 `ledger init --profile`을 안내하지만 이 초기화 형식은 아직 구현되지 않았으며 4단계에서 제공됩니다. 현재는 위 예시처럼 항목을 직접 작성하세요. GitLab의 새 `userConfig`와 번들 MCP(도구 연결 규격) 변경은 3단계에서 제공됩니다. Linear와 GitLab 연결이 필요한 명령은 아직 지원하지 않으며 종료 코드 5를 반환합니다. 설정 오류는 종료 코드 1을 반환합니다.
+메모리 저장소를 등록하려면 위 예시처럼 프로필 파일의 `repos` 항목을 직접 작성하세요. GitLab의 새 `userConfig`와 번들 MCP(도구 연결 규격) 변경은 3단계에서 제공됩니다. Linear와 GitLab 연결이 필요한 명령은 아직 지원하지 않으며 종료 코드 5를 반환합니다. 설정 오류는 종료 코드 1을 반환합니다.
 
 ## 기록과 일지
 

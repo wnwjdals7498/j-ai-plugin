@@ -22,7 +22,7 @@ from ledger.config import LedgerConfig, PlaneProject, load_config, load_settings
 from ledger.errors import AuthError, UnavailableError, UnsupportedError
 from ledger.flows import Repo
 from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, url_digest
-from ledger.profiles import load_profiles
+from ledger.profiles import REPO_ENTRY_GUIDE, load_profiles
 from ledger.settings import (
     GitExecutionError,
     GitQueryError,
@@ -96,7 +96,7 @@ def hub_settings(path: Path, env: Mapping[str, str]) -> RepoSettings:
         raise
     guard_command(settings, "hub", "sync")
     if settings.storage == "agent-memory" and not settings.has_repo_entry:
-        raise MissingRepoEntryError("저장소 항목이 없음: ledger init --profile 안내를 참고하세요")
+        raise MissingRepoEntryError(REPO_ENTRY_GUIDE)
     return settings
 
 

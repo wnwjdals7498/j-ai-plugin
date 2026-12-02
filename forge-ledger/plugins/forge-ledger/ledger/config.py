@@ -13,6 +13,17 @@ _PROJECT_KEYS = {"key", "title", "default"}
 _SCREENS_KEYS = {"tool", "team", "files"}
 
 
+class _UnknownKey(MiniYamlError):
+    def __init__(self, prefix: str, key: str):
+        self.location = prefix or "repository config"
+        dotted = f"{prefix}.{key}" if prefix else key
+        super().__init__(f"unknown key: {dotted}")
+
+
+class UnknownAdapterKind(MiniYamlError):
+    """설정 판정 시 인증이나 저장보다 먼저 거부할 도구 종류."""
+
+
 @dataclass
 class PlaneProject:
     """Single Plane project attached to a repository."""
@@ -47,8 +58,7 @@ class LedgerConfig:
 def _check_allowed_keys(mapping: dict[str, Any], allowed: set[str], prefix: str) -> None:
     for key in mapping:
         if key not in allowed:
-            dotted = f"{prefix}.{key}" if prefix else key
-            raise MiniYamlError(f"unknown key: {dotted}")
+            raise _UnknownKey(prefix, key)
 
 
 def _require_str(mapping: dict[str, Any], key: str, dotted: str) -> str:
@@ -76,11 +86,18 @@ def load_config_text(text: str) -> LedgerConfig:
 
 def load_settings_config_text(text: str) -> LedgerConfig:
     """Parse repository settings, including known future adapters."""
-    return _load_config_text(text, future=True)
+    try:
+        return _load_config_text(text, future=True)
+    except _UnknownKey as exc:
+        raise MiniYamlError(f"unknown key in {exc.location}") from None
 
 
 def _load_config_text(text: str, *, future: bool) -> LedgerConfig:
     raw = loads(text)
+    if future:
+        for key, allowed in (("tracker", ("plane", "linear")), ("forge", ("gitea", "gitlab"))):
+            if key in raw and raw[key] not in allowed:
+                raise UnknownAdapterKind(f"알 수 없는 값: {key}")
     _check_allowed_keys(raw, _SETTINGS_TOP_KEYS if future else _TOP_KEYS, "")
 
     if "method_version" not in raw:
@@ -92,9 +109,6 @@ def _load_config_text(text: str, *, future: bool) -> LedgerConfig:
     tracker = _optional_str(raw, "tracker", "plane", "tracker") if future else "plane"
     forge = _optional_str(raw, "forge", "gitea", "forge") if future else "gitea"
     if future:
-        for key, value, allowed in (("tracker", tracker, ("plane", "linear")), ("forge", forge, ("gitea", "gitlab"))):
-            if value not in allowed:
-                raise MiniYamlError(f"알 수 없는 값: {key}: {value}")
         if ("linear" if tracker == "plane" else "plane") in raw:
             raise MiniYamlError("conflicting tracker blocks")
     block_name = tracker if future else "plane"
@@ -199,6 +213,7 @@ def render_config(cfg: LedgerConfig) -> str:
     lines: list[str] = [
         "# 비밀값과 접속 주소는 넣지 않는다",
         _with_comment(f"method_version: {cfg.method_version}", "작성방식 규격 버전"),
+        *([f"forge: {cfg.forge}"] if cfg.forge != "gitea" else []),
         "plane:",
         _with_comment(f"  workspace: {_yaml_scalar(cfg.workspace)}", "워크스페이스 이름"),
         _with_comment("  projects:", "이 저장소에 붙은 Plane 프로젝트(D5)"),

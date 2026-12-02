@@ -16,10 +16,10 @@ _PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
 if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
-from ledger.config import load_config  # noqa: E402
 from ledger.flows import Repo, default_project, project_from_settings  # noqa: E402
 from ledger.factory import connection_env, make_tracker  # noqa: E402
 from ledger.records import make_record_store  # noqa: E402
+from ledger.profiles import REPO_ENTRY_GUIDE  # noqa: E402
 from ledger.settings import RepoSettings, resolve_settings  # noqa: E402
 from ledger.work import render_next  # noqa: E402
 from ledger.history import parse_history  # noqa: E402
@@ -64,14 +64,14 @@ def child_env_with_options(env: Mapping[str, str]) -> dict[str, str]:
     return child
 
 
-def summary(repo_root: Path) -> str:
+def summary(repo_root: Path, repo: Optional[Repo] = None) -> str:
     """Return a single-line summary for a repository containing `.ledger/`."""
     ledger_dir = repo_root / ".ledger"
     config_path = ledger_dir / "ledger.yml"
     if not ledger_dir.is_dir() or not config_path.is_file():
         return ""
 
-    cfg = load_config(config_path)
+    cfg = (repo or Repo.at(repo_root)).require_config()
     try:
         default_key = cfg.default_project().key
     except LookupError:
@@ -145,8 +145,7 @@ def _refresh_prepared(
     if (
         settings.tracker != "plane"
         or settings.forge != "gitea"
-        or not settings.projects
-        or (settings.storage == "agent-memory" and not settings.has_repo_entry)
+        or (settings.storage == "agent-memory" and (not settings.has_repo_entry or not settings.projects))
     ):
         return False
     tracker_env = connection_env(settings.tracker_conn, child_env)
@@ -235,11 +234,11 @@ def _print_summary(
     except Exception:
         text = None
     if text is None:
-        text = summary(repo_root) if settings.storage == "repo-ledger" else ""
+        text = summary(repo_root, settings.repo) if settings.storage == "repo-ledger" else ""
     if settings.profile != "default":
         text = "\n".join(part for part in (f"forge-ledger 프로필: {settings.profile}", text) if part)
     if settings.storage == "agent-memory" and not settings.has_repo_entry:
-        text = "\n".join(part for part in (text, "ledger init --profile 안내: 저장소 항목이 필요합니다") if part)
+        text = "\n".join(part for part in (text, REPO_ENTRY_GUIDE) if part)
     search_text = settings.search_line
     pending_text = f"작업 일지 미전송 {pending}건" if pending else ""
     # 작업 일지 줄이 뒤에 붙을 자리를 남겨 둔다.
@@ -248,7 +247,7 @@ def _print_summary(
     if settings.tracker == "plane" and settings.projects and tracker_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip():
         try:
             tracker = make_tracker(settings, child_env).tracker
-            repo = Repo.at(repo_root)
+            repo = settings.repo
             extra = render_next(
                 tracker,
                 default_project(repo, tracker)

@@ -313,13 +313,13 @@ rules:
                 with patch("ledger.cli.make_tracker") as client, redirect_stdout(out), redirect_stderr(err):
                     rc = cli.main(args + ["--repo", str(repo)], env)
                 self.assertEqual((rc, out.getvalue()), (1, ""))
-                self.assertIn("ledger init --profile", err.getvalue())
+                self.assertIn("docs/profiles.md", err.getvalue())
                 client.assert_not_called()
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 rc = cli.main(["init", "--repo", str(repo)], env)
             self.assertEqual(rc, 1)
-            self.assertIn("ledger init --profile", err.getvalue())
+            self.assertIn("docs/profiles.md", err.getvalue())
             self.assertEqual(snapshot(), before)
 
     def test_profile_show_reports_selection_without_credentials(self):
@@ -508,6 +508,69 @@ class RecordRoutingTests(unittest.TestCase):
             rc = cli.main([*args, "--repo", str(self.repo)], self.env)
         return rc, out.getvalue(), err.getvalue(), tracker
 
+    def test_mixed_file_commands_use_resolved_plane_projects(self):
+        from ledger.plane_tracker import PlaneTracker
+
+        self.file_config()
+        config = self.repo / ".ledger" / "ledger.yml"
+        config.write_text(config.read_text() + "forge: gitlab\n")
+        bundle = SimpleNamespace(tracker=PlaneTracker(self.plane), documents=self.docs)
+        for args in (["next"], ["plan", "check", "--json"], ["plan", "new", "새 계획", "--key", "NEW"]):
+            with self.subTest(args=args), patch("ledger.cli.make_tracker", return_value=bundle):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = cli.main([*args, "--repo", str(self.repo)], self.env)
+                self.assertNotIn("아직 지원하지 않음", err.getvalue())
+                if args[:2] == ["plan", "check"]:
+                    self.assertIn("results", out.getvalue())
+                else:
+                    self.assertEqual(rc, 0, err.getvalue())
+        self.assertIn("forge: gitlab", config.read_text())
+
+    def test_gitlab_file_init_stops_before_project_creation(self):
+        self.memory_profile(entry=False)
+        self.profile.write_text(self.profile.read_text().replace("storage: agent-memory", "storage: repo-ledger"))
+        before = self.snapshot()
+        rc, out, err, factory = self.run_cli(["init"])
+        self.assertEqual(rc, 5, err)
+        self.assertEqual((out, self.snapshot(), self.plane.calls), ("", before, []))
+        factory.assert_not_called()
+
+    def test_unknown_file_kinds_precede_auth_and_writes(self):
+        self.file_config()
+        config = self.repo / ".ledger" / "ledger.yml"
+        initial = config.read_text()
+        for field in ("tracker", "forge"):
+            config.write_text(initial + f"{field}: unknown\n")
+            for args in (["next"], ["fact", "add", "내용"]):
+                with (
+                    self.subTest(field=field, args=args),
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(io.StringIO()),
+                ):
+                    self.assertEqual(cli.main([*args, "--repo", str(self.repo)], self.env), 1)
+                    self.assertFalse((config.parent / "facts.md").exists())
+
+    def test_unresolvable_repository_path_is_not_disclosed(self):
+        loop = self.root / secrets.token_hex(12)
+        loop.symlink_to(loop)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = cli.main(["profile", "show", "--repo", str(loop)], self.env)
+        self.assertEqual(rc, 1)
+        self.assertNotIn(loop.name, err.getvalue())
+
+    def test_early_diagnostics_omit_input_and_unrecognized_config_key(self):
+        marker = secrets.token_hex(12)
+        self.file_config()
+        config = self.repo / ".ledger" / "ledger.yml"
+        config.write_text(config.read_text() + f"{marker}: ignored\n")
+        for args in ([marker], ["profile", "show"], ["work", "start", "APP-1"]):
+            with self.subTest(args=args):
+                rc, _, err, _ = self.run_cli(args)
+                self.assertEqual(rc, 1)
+                self.assertNotIn(marker, err)
+
     def test_memory_next_configured_and_unsupported(self):
         from ledger.plane_tracker import PlaneTracker
         from ledger.settings import resolve_settings
@@ -669,7 +732,7 @@ class RecordRoutingTests(unittest.TestCase):
         self.memory_profile(entry=False)
         rc, _, err, _ = self.run_cli(["decide", "제목", "--project", "*", "--body-file", str(self.body)])
         self.assertEqual(rc, 1)
-        self.assertIn("--profile", err)
+        self.assertIn("repos", err)
         self.memory_profile()
         self.plane.fail_on["update_item_description"] = UnavailableError("down")
         rc, out, _, _ = self.run_cli(["decide", "제목", "--project", "*", "--body-file", str(self.body)])

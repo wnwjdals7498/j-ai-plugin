@@ -217,7 +217,7 @@ class HooksTest(unittest.TestCase):
                 ):
                     self.assertEqual(session_start.main(), 0)
                 tracker.assert_not_called()
-                self.assertEqual("--profile" in out.getvalue(), show == "on")
+                self.assertEqual("docs/profiles.md" in out.getvalue(), show == "on")
                 self.assertEqual(
                     self.envfile.read_text(),
                     "export FORGE_LEDGER_PLANE_URL=https://personal.invalid\n"
@@ -823,6 +823,24 @@ class HooksTest(unittest.TestCase):
         self._record_run(HubStore(self.state_dir), repo_id, "tracker", NOW - timedelta(seconds=600))
         self.assertEqual(self._refresh({"FORGE_LEDGER_GITEA_TOKEN": "tok"}), (False, []))
 
+    def test_refresh_registered_gitea_without_plane_projects(self) -> None:
+        (self.repo / ".ledger" / "ledger.yml").unlink()
+        save_registry(self.state_dir, [str(self.repo)])
+        env = {"FORGE_LEDGER_GITEA_TOKEN": "sample"}
+        self.assertTrue(self._refresh(env)[0])
+        profile = self.tmp_path / "profiles.yml"
+        profile.write_text(
+            "profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+        )
+        self.assertTrue(self._refresh({**env, "FORGE_LEDGER_PROFILES_FILE": str(profile)})[0])
+
+    def test_session_summary_for_plane_with_gitlab(self) -> None:
+        config = self.repo / ".ledger" / "ledger.yml"
+        config.write_text(config.read_text() + "forge: gitlab\n")
+        result = run_hook("session_start.py", {}, env={**self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo)})
+        self.assertIn("Plane 프로젝트 3개(기본 CORE)", result.stdout)
+
     def test_maybe_refresh_without_runs_needs_registration_and_token(self) -> None:
         env = {"CLAUDE_PLUGIN_OPTION_PLANE_API_KEY": "tok"}
         self.assertEqual(self._refresh(env), (False, []))  # 등록 전
@@ -937,7 +955,7 @@ class HooksTest(unittest.TestCase):
             "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
             "  other:\n    storage: repo-ledger\n    worklog: plane\n"
             "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
-            "    secret_check_mcp: [\"  example-memory  \"]\n"
+            '    secret_check_mcp: ["  example-memory  "]\n'
             f"rules:\n  - path: {self.repo}\n    profile: selected\n",
             encoding="utf-8",
         )
@@ -974,7 +992,10 @@ class HooksTest(unittest.TestCase):
         other_env = {**env, "CLAUDE_PROJECT_DIR": str(self.tmp_path / "elsewhere")}
         self.assertEqual(invoke("mcp__example-memory__save", {"text": token}, other_env).returncode, 2)
 
-        for invalid in ("profiles: [broken", profile.read_text(encoding="utf-8").replace('["  example-memory  "]', '[""]')):
+        for invalid in (
+            "profiles: [broken",
+            profile.read_text(encoding="utf-8").replace('["  example-memory  "]', '[""]'),
+        ):
             profile.write_text(invalid, encoding="utf-8")
             write = invoke("MultiEdit", {"file_path": r"C:\\r\\.ledger\\x", "edits": [{"new_string": token}]}, env)
             builtin = invoke("mcp__plugin_forge-ledger_plane__save", {"text": token}, env)

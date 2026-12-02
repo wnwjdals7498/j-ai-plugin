@@ -11,6 +11,9 @@ from . import miniyaml
 from .config import PlaneProject
 
 
+REPO_ENTRY_GUIDE = "프로필 파일의 repos 항목을 직접 작성하세요. 예시는 docs/profiles.md에 있습니다."
+
+
 def profiles_path(env: Mapping[str, str]) -> Optional[Path]:
     explicit = env.get("FORGE_LEDGER_PROFILES_FILE")
     if explicit:

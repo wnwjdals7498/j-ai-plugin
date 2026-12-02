@@ -11,7 +11,6 @@ from typing import Mapping, NoReturn, Optional
 from ledger import flows, work
 from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
-from ledger.config import load_config
 from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
 from ledger.hubcli import HUB_COMMANDS, add_hub_parsers, run_hub
 from ledger.logcli import add_log_parser, run_log
@@ -19,7 +18,7 @@ from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
 from ledger.factory import make_tracker
 from ledger.documents import UnitDocSource
-from ledger.profiles import Connection
+from ledger.profiles import REPO_ENTRY_GUIDE, Connection
 from ledger.records import make_record_store
 from ledger.secrets import find_secrets
 from ledger.settings import guard_command, resolve_settings
@@ -214,10 +213,7 @@ def _run_plan_check(
     as_json: bool,
     token: Optional[str],
 ) -> int:
-    cfg_path = repo.root / ".ledger" / "ledger.yml"
-    if not cfg_path.is_file():
-        raise flows.FlowError("초기화되지 않은 저장소: .ledger/ledger.yml 없음")
-    cfg = load_config(cfg_path)
+    cfg = repo.require_config()
 
     if project is not None:
         if not any(p.key == project for p in cfg.projects):
@@ -260,8 +256,8 @@ def main(
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 0
-    except _CliInputError as exc:
-        _emit_error(str(exc), token)
+    except _CliInputError:
+        _emit_error("명령 인자가 잘못되었습니다. --help로 사용법을 확인하세요", token)
         return 1
 
     if args.command == "log":
@@ -309,25 +305,27 @@ def main(
         repo = settings.repo
         subcommand = getattr(args, f"{args.command}_command", "")
         if args.command == "init" and settings.storage == "agent-memory":
-            raise ValueError("agent-memory 초기화는 ledger init --profile을 사용하세요")
+            raise ValueError(REPO_ENTRY_GUIDE)
         if args.command == "init" and settings.tracker == "linear" and (repo.root / ".ledger" / "ledger.yml").exists():
             raise flows.FlowError("이미 초기화된 저장소입니다: .ledger/ledger.yml")
         guard_command(settings, args.command, subcommand)
         if settings.storage == "agent-memory" and args.command == "next" and not settings.has_repo_entry:
-            raise flows.FlowError("저장소 항목이 없음: ledger init --profile 안내를 참고하세요")
+            raise flows.FlowError(REPO_ENTRY_GUIDE)
         if args.command == "fact":
             print(make_record_store(settings).add_fact(args.text, args.ref, date.today()))
             return 0
         if args.command == "decide" and settings.storage == "agent-memory" and not settings.has_repo_entry:
-            raise flows.FlowError("저장소 항목이 없음: ledger init --profile 안내를 참고하세요")
+            raise flows.FlowError(REPO_ENTRY_GUIDE)
         bundle = make_tracker(settings, effective_env, templates=_TEMPLATES_DIR, check_workspace=True)
         today = date.today()
 
         if args.command == "next":
             tracker: WorkTracker = bundle.tracker
-            if settings.storage == "repo-ledger":
-                flows._load_repo_config(repo)
-            project = flows.project_from_settings(settings, tracker)
+            project = (
+                flows.default_project(repo, tracker)
+                if settings.storage == "repo-ledger"
+                else flows.project_from_settings(settings, tracker)
+            )
             print(work.render_next(tracker, project, make_record_store(settings), datetime.now(timezone.utc)))
             return 0
 
@@ -392,6 +390,9 @@ def main(
     except ServiceError as exc:
         emit(str(exc))
         return 2
-    except (flows.FlowError, work.WorkError, MiniYamlError, OSError, ValueError) as exc:
+    except OSError as exc:
+        emit(str(exc) if connections else "설정을 읽을 수 없습니다")
+        return 1
+    except (flows.FlowError, work.WorkError, MiniYamlError, ValueError) as exc:
         emit(str(exc))
         return 1

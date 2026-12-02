@@ -110,7 +110,7 @@ class HubCliTest(unittest.TestCase):
             for mock in (lock, store, forge, pm, limiter):
                 mock.assert_not_called()
             if mode == "rule":
-                self.assertIn("--profile", err)
+                self.assertIn("docs/profiles.md", err)
         self.assertEqual((self.gitea.requests, self.plane.requests), ([], []))
 
     def test_mixed_registered_profiles_continue_after_future(self) -> None:

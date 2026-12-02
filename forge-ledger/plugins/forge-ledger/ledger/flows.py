@@ -15,6 +15,7 @@ from ledger.errors import FlowError as FlowError, SecretFound as SecretFound
 from ledger.history import HistoryEntry, format_entry, new_decision_id, parse_history
 from ledger.records import AgentMemoryStore, RepoLedgerStore, _safe_field, require_clean
 from ledger.secrets import find_secrets
+from ledger.profiles import REPO_ENTRY_GUIDE
 from ledger.sections import split_md_sections
 from ledger.spec import DOC_BY_CODE, METHOD_VERSION, TEMPLATE_FOR
 
@@ -24,6 +25,16 @@ if TYPE_CHECKING:
 _MAX_KEY_LEN = 12
 
 
+def resolve_path(path: Path) -> Path:
+    try:
+        try:
+            return path.resolve(strict=True)
+        except FileNotFoundError:
+            return path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        raise ValueError("저장소 경로를 확인할 수 없습니다") from None
+
+
 @dataclass
 class Repo:
     """로컬 작업 저장소 정보."""
@@ -31,10 +42,16 @@ class Repo:
     root: Path
     name: str
 
+    def require_config(self) -> LedgerConfig:
+        path = self.root / ".ledger" / "ledger.yml"
+        if not path.is_file():
+            raise FlowError("초기화되지 않은 저장소: .ledger/ledger.yml 없음")
+        return load_config(path)
+
     @classmethod
     def at(cls, root: Path) -> Repo:
         """root를 그대로 저장소 루트로 쓴다."""
-        resolved = root.resolve()
+        resolved = resolve_path(root)
         return cls(root=resolved, name=resolved.name)
 
     @classmethod
@@ -43,7 +60,7 @@ class Repo:
 
         큰 저장소의 하위 폴더가 `.ledger/`를 가질 수 있다. 없으면 git 최상위이고, git 저장소가 아니면 `start`다.
         """
-        current = start.resolve()
+        current = resolve_path(start)
         top = git_toplevel(start)
         if top is None:
             return cls.at(current)
@@ -107,13 +124,6 @@ def _ledger_dir(repo: Repo) -> Path:
     return repo.root / ".ledger"
 
 
-def _load_repo_config(repo: Repo) -> LedgerConfig:
-    path = _ledger_dir(repo) / "ledger.yml"
-    if not path.is_file():
-        raise FlowError("초기화되지 않은 저장소: .ledger/ledger.yml 없음")
-    return load_config(path)
-
-
 def _require_registered_key(cfg: LedgerConfig, key: str) -> None:
     if not any(p.key == key for p in cfg.projects):
         raise FlowError(f"등록되지 않은 프로젝트 키: {key}")
@@ -127,7 +137,7 @@ def _existing_history_ids(history_path: Path) -> set[str]:
 
 def default_project(repo: Repo, tracker: WorkTracker) -> ProjectInfo:
     """설정된 기본 프로젝트를 작업 관리 도구에서 찾는다."""
-    cfg = _load_repo_config(repo)
+    cfg = repo.require_config()
     try:
         key = cfg.default_project().key
     except LookupError as exc:
@@ -255,7 +265,7 @@ def plan_new(
     _check_secrets(raw_title, title)
     if not title:
         raise FlowError(f"제목에 {store.display_name} 프로젝트 이름으로 쓸 수 있는 글자가 없습니다")
-    cfg = _load_repo_config(repo)
+    cfg = repo.require_config()
     _check_secrets(cfg.workspace)
     if any(p.key == key for p in cfg.projects):
         raise FlowError(f"이미 붙은 키: {key}")
@@ -317,7 +327,7 @@ def plan_get(repo: Repo, docs: DocumentStore, key: str, code: str) -> str:
             raise FlowError(f"절 없음: {code}")
         return md_sections[code]
 
-    cfg = _load_repo_config(repo)
+    cfg = repo.require_config()
     _require_registered_key(cfg, key)
     section = docs.require_container(key, doc.container).section(code)
     if section is None:
@@ -337,7 +347,7 @@ def plan_put(repo: Repo, docs: DocumentStore, key: str, code: str, body_html: st
     if found:
         raise SecretFound(f"비밀값 감지: {', '.join(found)}")
 
-    cfg = _load_repo_config(repo)
+    cfg = repo.require_config()
     _require_registered_key(cfg, key)
     document = docs.require_container(key, doc.container)
     try:
@@ -360,7 +370,7 @@ def _decision_target(projects: Sequence[PlaneProject], project: str) -> str:
 
 def decision_item(repo: Repo, docs: DocumentStore, projects: str) -> tuple[str, PlanDoc]:
     """결정이 들어갈 문서와 프로젝트 키를 읽는다."""
-    target_key = _decision_target(_load_repo_config(repo).projects, projects)
+    target_key = _decision_target(repo.require_config().projects, projects)
     return target_key, docs.require_container(target_key, "DECISION")
 
 
@@ -434,7 +444,7 @@ def decide_for_settings(
     if any(ch in title for ch in ("|", "\n", "\r")):
         raise FlowError("제목에 사용할 수 없는 문자가 있음")
     if not settings.has_repo_entry:
-        raise FlowError("저장소 항목이 없음: ledger init --profile 안내를 참고하세요")
+        raise FlowError(REPO_ENTRY_GUIDE)
     target = _decision_target(settings.projects, project)
     memory = AgentMemoryStore(
         settings.repo.name, settings.instructions, search_line=settings.search_line, decision_body=body

@@ -77,7 +77,7 @@ class ConfigTest(unittest.TestCase):
             ("linear:\n  workspace: x\n  team: y\n  projects:\n    - key: x\n", r"linear\.projects\[\]\.title"),
             (
                 "linear:\n  workspace: x\n  team: y\n  projects:\n    - key: x\n      extra: x\n",
-                r"linear\.projects\[\]\.extra",
+                r"unknown key in linear\.projects\[\]",
             ),
         ):
             with self.subTest(suffix=suffix), self.assertRaisesRegex(MiniYamlError, message):
