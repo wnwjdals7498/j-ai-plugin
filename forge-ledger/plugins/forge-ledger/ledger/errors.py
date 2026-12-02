@@ -18,25 +18,26 @@ def redact_connection_error(message: str, env: Mapping[str, str], connections: S
         urls.add(conn.url)
         if conn.token_env:
             values.add(env.get(conn.token_env, ""))
-    hosts = set()
+    hosts: set[str] = set()
+    addresses: set[str] = set()
     for url in urls:
         url = url.strip()
         if url:
-            values.update((url, url.rstrip("/")))
+            addresses.update((url, url.rstrip("/")))
             try:
-                hosts.add(urlsplit(url).netloc)
+                parsed = urlsplit(url)
+                hosts.add(parsed.netloc)
+                if parsed.hostname:
+                    hosts.add(parsed.hostname)
             except ValueError:
                 pass
     single = " ".join(message.splitlines()).strip()
-    alternatives = [(v.strip(), False) for v in values if v.strip()]
-    alternatives.extend((host, True) for host in hosts if host and host not in values)
-    alternatives.sort(key=lambda item: len(item[0]), reverse=True)
-    patterns = [
-        rf"(?<![\w.-]){re.escape(value)}(?![\w-]|\.\w)" if is_host else re.escape(value)
-        for value, is_host in alternatives
-    ]
-    if patterns:
-        single = re.sub("|".join(patterns), "[REDACTED]", single)
+    alternatives = [(len(value.strip()), re.escape(value.strip())) for value in values if value.strip()]
+    alternatives.extend((len(url), rf"(?i:{re.escape(url)})") for url in addresses if url)
+    alternatives.extend((len(host), rf"(?<![\w.-])(?i:{re.escape(host)})(?![\w-]|\.\w)") for host in hosts if host)
+    if alternatives:
+        pattern = "|".join(expr for _, expr in sorted(alternatives, reverse=True))
+        single = re.sub(pattern, "[REDACTED]", single)
     if find_secrets(single):
         return "오류 메시지에 민감 정보가 포함되어 생략함"
     return single or "알 수 없는 오류"
