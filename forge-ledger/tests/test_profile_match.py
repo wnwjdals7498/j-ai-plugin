@@ -48,6 +48,18 @@ class ProfileMatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 select_profile(Repo.at(repo_path), duplicate_entries, env)
 
+    def test_remote_rules_and_non_repository(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            selectors = ProfileFile({}, (Match("host/group/repo.1", "", "one"),), (), ())
+            self.assertEqual(select_profile(Repo.at(root), selectors, {}).name, "default")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "remote", "add", "origin", "ssh://user@host/group/repoX1"], cwd=root, check=True)
+            self.assertEqual(select_profile(Repo.at(root), selectors, {}).name, "default")
+            with patch("ledger.settings.subprocess.run", side_effect=subprocess.TimeoutExpired("git", 30)):
+                with self.assertRaises(ValueError):
+                    select_profile(Repo.at(root), selectors, {})
+
     def test_git_remote_selection_and_failures(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
