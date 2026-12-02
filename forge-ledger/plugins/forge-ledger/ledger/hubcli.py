@@ -14,7 +14,7 @@ from typing import Any, Callable, Mapping, Optional, TextIO
 
 from ledger.dashboard import DashboardApp, serve
 from ledger.flows import git_toplevel
-from ledger.errors import ServiceError
+from ledger.errors import ServiceError, UnsupportedError
 from ledger.factory import make_forge, make_pm
 from ledger.hubstore import HubStore, load_registry, save_registry
 from ledger.hubsync import (
@@ -26,13 +26,17 @@ from ledger.hubsync import (
     worklog_full_due,
     project_root,
     register_repo,
-    resolve_repo,
+    repo_ref,
+    hub_settings,
+    _git_remote_url,
     sync_lock,
     sync_paths,
 )
 from ledger.hubview import render_text, summary
 from ledger.logcli import make_worklog_store
 from ledger.ratelimit import default_state_dir
+from ledger.profiles import load_profiles
+from ledger.settings import RepoSettings
 
 HUB_COMMANDS = ("sync", "status", "dashboard")
 
@@ -75,8 +79,31 @@ def _outcome_line(outcome: SyncOutcome) -> str:
 
 
 def _sync(store: HubStore, paths: list[str], env: Mapping[str, str], now: _Now, err: TextIO) -> list[SyncOutcome]:
+    forge_cache: dict[Any, Any] = {}
+    pm_cache: dict[Any, Any] = {}
+
+    def forge_for(settings: RepoSettings) -> Any:
+        key = settings.forge_conn
+        if key not in forge_cache:
+            forge_cache[key] = make_forge("gitea" if settings.profile == "default" else settings, env)
+        return forge_cache[key]
+
+    def pm_for(settings: RepoSettings) -> Any:
+        key = (settings.tracker_conn, settings.hub_workspace)
+        if key not in pm_cache:
+            pm_cache[key] = make_pm("plane" if settings.profile == "default" else settings, env, settings.hub_workspace)
+        return pm_cache[key]
+
     outcomes = sync_paths(
-        store, paths, lambda: make_forge("gitea", env), lambda ws: make_pm("plane", env, ws), now, json_logger(err)
+        store,
+        paths,
+        lambda: make_forge("gitea", env),
+        lambda ws: make_pm("plane", env, ws),
+        now,
+        json_logger(err),
+        env=env,
+        make_forge_settings=forge_for,
+        make_pm_settings=pm_for,
     )
     pm = make_worklog_store(env)
     if pm is not None:
@@ -95,17 +122,21 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
         if not args.quiet:
             print(text, file=out)
 
+    load_profiles(env)
+    target = _register_target(args.repo)
+    ref = None
+    if target is not None:
+        settings = hub_settings(target, env)
+        ref = repo_ref(settings, _git_remote_url(target))
     state_dir = default_state_dir(env)
     with sync_lock(state_dir) as acquired:
         if not acquired:
             say(_BUSY_TEXT)
             return 0
         store = HubStore(state_dir)
-        target = _register_target(args.repo)
-        if target is not None:
-            ref = resolve_repo(target)
+        if target is not None and ref is not None:
             save_registry(state_dir, [*load_registry(state_dir), str(target)])
-            register_repo(store, ref)
+            register_repo(store, ref, env)
         paths = [str(target)] if args.repo else load_registry(state_dir)
         outcomes = _sync(store, paths, env, now, err)
     say("\n".join(map(_outcome_line, outcomes)) if outcomes else render_text({"repos": []}))
@@ -155,6 +186,9 @@ def run_hub(
             return _run_dashboard(args, env, now, out, err)
         print("지원하지 않는 명령", file=err)
         return 1
+    except UnsupportedError as exc:
+        print(str(exc), file=err)
+        return 5
     except (RepoResolveError, ServiceError) as exc:  # 문구에 주소·토큰이 없는 예외
         print(str(exc), file=err)
     except (OSError, ValueError, sqlite3.Error) as exc:  # 문구에 무엇이 섞일지 모르므로 종류만 남긴다

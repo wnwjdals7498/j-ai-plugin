@@ -259,7 +259,9 @@ def guard_command(settings: RepoSettings, command: str, subcommand: str) -> None
     ):
         raise UnsupportedError(f"지원하지 않음: agent-memory 저장 방식에서는 'ledger {name}'을 지원하지 않습니다")
     if settings.tracker == "linear" and (
-        command in {"plan", "decide", "work", "next", "init"}
+        command in {"plan", "decide", "work", "next", "init", "hub"}
         or (command == "migrate" and subcommand in {"preview", "apply"})
     ):
         raise UnsupportedError(f"지원하지 않음: Linear 프로젝트에서는 'ledger {name}'을 아직 지원하지 않습니다")
+    if command == "hub" and settings.forge == "gitlab":
+        raise UnsupportedError(f"지원하지 않음: GitLab 저장소에서는 'ledger {name}'을 아직 지원하지 않습니다")

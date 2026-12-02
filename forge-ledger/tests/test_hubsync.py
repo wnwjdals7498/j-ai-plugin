@@ -140,7 +140,8 @@ class _SyncCase(unittest.TestCase):
         root = self.tmp / "work"
         if keys:
             _write_ledger(root, keys)
-        return RepoRef(str(root), "o", "n", "ws" if keys else "", keys)
+        projects = tuple(PlaneProject(key, f"{key} 제목", index == 0) for index, key in enumerate(keys))
+        return RepoRef(str(root), "o", "n", "ws" if keys else "", keys, projects=projects)
 
     def _sync(
         self,

@@ -35,6 +35,167 @@ class _CountingLimiter:
 
 
 class HubCliTest(unittest.TestCase):
+    def _profiles(self, entries: list[tuple[Path, str]], *, rule: Path | None = None) -> Path:
+        path = self.tmp / "profiles.yml"
+        text = """profiles:
+  memory:
+    storage: agent-memory
+    worklog: off
+    tracker:
+      kind: plane
+      workspace: forge
+    forge:
+      kind: gitea
+    instructions:
+      record: [save]
+      search: find
+  future:
+    storage: agent-memory
+    worklog: off
+    tracker:
+      kind: linear
+      workspace: future
+    forge:
+      kind: gitlab
+    instructions:
+      record: [save]
+      search: find
+"""
+        if rule is not None:
+            text += f"rules:\n  - path: {rule}\n    profile: memory\n"
+        if entries:
+            text += "repos:\n"
+        for repo, kind in entries:
+            text += f"  - path: {repo}\n    profile: {kind}\n"
+            if kind == "future":
+                text += "    tracker: linear\n    forge: gitlab\n    linear:\n      team: APP\n"
+                text += "      project_id: abc\n      project_name: Example\n"
+            else:
+                text += "    tracker: plane\n    forge: gitea\n    plane:\n      projects:\n"
+                text += "        - key: HUB\n          title: 계획\n          default: true\n"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def _snapshot(self, roots: tuple[Path, ...]) -> list[tuple[str, str, bytes]]:
+        return [
+            (str(path), "dir" if path.is_dir() else "file", b"" if path.is_dir() else path.read_bytes())
+            for root in roots
+            if root.exists()
+            for path in [root, *sorted(root.rglob("*"))]
+        ]
+
+    def test_preflight_rejections_leave_state_untouched(self) -> None:
+        repo = self._git_repo("manual-preflight", "git@host:o/manual.git")
+        profile = self._profiles([], rule=repo)
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        for mode in ("rule", "future", "invalid"):
+            if mode == "future":
+                self._profiles([(repo, "future")])
+            elif mode == "invalid":
+                profile.write_text("profiles: [invalid\n", encoding="utf-8")
+            before = self._snapshot((repo, self.state_dir))
+            with (
+                patch("ledger.hubcli.sync_lock") as lock,
+                patch("ledger.hubcli.HubStore") as store,
+                patch("ledger.hubcli.make_forge") as forge,
+                patch("ledger.hubcli.make_pm") as pm,
+                patch("ledger.factory.make_shared_limiter") as limiter,
+            ):
+                rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+            self.assertEqual(rc, 5 if mode == "future" else 1, err)
+            self.assertEqual(self._snapshot((repo, self.state_dir)), before)
+            for mock in (lock, store, forge, pm, limiter):
+                mock.assert_not_called()
+            if mode == "rule":
+                self.assertIn("--profile", err)
+        self.assertEqual((self.gitea.requests, self.plane.requests), ([], []))
+
+    def test_mixed_registered_profiles_continue_after_future(self) -> None:
+        bad = self._git_repo("bad-profile", "git@host:o/bad.git")
+        good = self._git_repo("good-profile", "git@host:o/good.git")
+        profile = self._profiles([(bad, "memory"), (good, "memory")])
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        for repo in (bad, good):
+            rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+            self.assertEqual(rc, 0, err)
+        self._profiles([(bad, "future"), (good, "memory")])
+        self.gitea.requests.clear()
+        self.plane.requests.clear()
+        rc, out, _ = self._cli("sync", env=env)
+        self.assertEqual(rc, 2)
+        self.assertIn("o/good gitea: ok", out)
+        self.assertNotIn("o/bad gitea:", out)
+        self.assertTrue(self.gitea.requests)
+        self.assertFalse(any("/bad" in str(request) for request in self.gitea.requests))
+
+    def test_file_and_manual_workspace_are_registered_from_settings(self) -> None:
+        from ledger.hubstore import HubStore
+        from ledger.hubsync import repo_ref
+        from ledger.settings import resolve_settings
+
+        manual = self._git_repo("manual-workspace", "git@host:o/manual.git")
+        profile = self._profiles([(manual, "memory")])
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile), "FORGE_LEDGER_PLANE_WORKSPACE": "standard"}
+        text = profile.read_text(encoding="utf-8").replace("      workspace: forge\n", "")
+        text = text.replace(
+            "repos:\n",
+            "  file:\n    storage: repo-ledger\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n      workspace: profile\n"
+            "    forge:\n      kind: gitea\n"
+            "    instructions:\n      record: [save]\n      search: find\n"
+            f"repos:\n  - path: {self.repo}\n    profile: file\n",
+        )
+        profile.write_text(text, encoding="utf-8")
+        file_ref = repo_ref(resolve_settings(self.repo, env, exact_root=True), "git@host:o/n.git")
+        manual_ref = repo_ref(resolve_settings(manual, env, exact_root=True), "git@host:o/manual.git")
+        self.assertEqual((file_ref.tracker_workspace, manual_ref.tracker_workspace), ("forge", "standard"))
+        for repo in (self.repo, manual):
+            rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+            self.assertEqual(rc, 0, err)
+        rows = {row.name: row.tracker_workspace for row in HubStore(self.state_dir).repos()}
+        self.assertEqual(rows, {"n": "forge", "manual": "standard"})
+
+    def test_manual_repo_registration_uses_profile_projects(self) -> None:
+        repo = self._git_repo("manual", "git@host:o/manual.git")
+        profile = self.tmp / "profiles.yml"
+        profile.write_text(
+            f"""profiles:
+  memory:
+    storage: agent-memory
+    worklog: off
+    tracker:
+      kind: plane
+      workspace: forge
+    forge:
+      kind: gitea
+    instructions:
+      record: [save]
+      search: find
+repos:
+  - path: {repo}
+    profile: memory
+    tracker: plane
+    forge: gitea
+    plane:
+      projects:
+        - key: HUB
+          title: 계획
+          default: true
+""",
+            encoding="utf-8",
+        )
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        code, _, err = self._cli("sync", "--repo", str(repo), env=env)
+        self.assertEqual(code, 0, err)
+        from ledger.hubstore import HubStore
+
+        store = HubStore(self.state_dir)
+        [row] = store.repos()
+        [project] = store.entities(row.id, "tracker_project")
+        project_attrs = project.attrs
+        self.assertEqual(project_attrs["title"], "계획")
+        self.assertTrue(project_attrs["default"])
+
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

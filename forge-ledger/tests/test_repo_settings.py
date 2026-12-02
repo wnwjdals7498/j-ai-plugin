@@ -1,11 +1,24 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
-from ledger.settings import resolve_settings
+from ledger.errors import UnsupportedError
+from ledger.settings import guard_command, resolve_settings
 
 
 class RepoSettingsTests(unittest.TestCase):
+    def test_hub_guard_checks_future_connections_only_for_hub(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = resolve_settings(Path(tmp), {"HOME": tmp})
+            gitlab = replace(settings, forge="gitlab")
+            guard_command(gitlab, "decide", "")
+            with self.assertRaisesRegex(UnsupportedError, "GitLab.*ledger hub sync"):
+                guard_command(gitlab, "hub", "sync")
+            linear = replace(gitlab, tracker="linear")
+            with self.assertRaisesRegex(UnsupportedError, "Linear.*ledger hub sync"):
+                guard_command(linear, "hub", "sync")
+
     def test_storage_authority_and_future_kinds(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
