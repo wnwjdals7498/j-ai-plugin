@@ -9,8 +9,11 @@ from ledger.records import AgentMemoryStore, RepoLedgerStore
 from ledger.flows import SecretFound
 
 
-def snapshot(root: Path) -> dict[str, bytes]:
-    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+def snapshot(root: Path) -> dict[str, tuple[str, bytes]]:
+    return {
+        str(p.relative_to(root)): ("file", p.read_bytes()) if p.is_file() else ("dir", b"")
+        for p in root.rglob("*")
+    }
 
 
 class RecordStoreTest(unittest.TestCase):
