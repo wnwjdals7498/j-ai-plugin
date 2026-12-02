@@ -313,9 +313,8 @@ def main(
         if args.command == "init" and settings.tracker == "linear" and (repo.root / ".ledger" / "ledger.yml").exists():
             raise flows.FlowError("이미 초기화된 저장소입니다: .ledger/ledger.yml")
         guard_command(settings, args.command, subcommand)
-        # 작업 10에서 next의 임시 거부를 해제한다.
-        if settings.storage == "agent-memory" and args.command == "next":
-            raise UnsupportedError("지원하지 않음: agent-memory 저장 방식은 아직 연결되지 않았습니다")
+        if settings.storage == "agent-memory" and args.command == "next" and not settings.has_repo_entry:
+            raise flows.FlowError("저장소 항목이 없음: ledger init --profile 안내를 참고하세요")
         if args.command == "fact":
             print(make_record_store(settings).add_fact(args.text, args.ref, date.today()))
             return 0
@@ -326,7 +325,10 @@ def main(
 
         if args.command == "next":
             tracker: WorkTracker = bundle.tracker
-            print(work.render_next(tracker, flows.default_project(repo, tracker), repo, datetime.now(timezone.utc)))
+            if settings.storage == "repo-ledger":
+                flows._load_repo_config(repo)
+            project = flows.project_from_settings(settings, tracker)
+            print(work.render_next(tracker, project, make_record_store(settings), datetime.now(timezone.utc)))
             return 0
 
         if args.command == "work":

@@ -138,6 +138,17 @@ def default_project(repo: Repo, tracker: WorkTracker) -> ProjectInfo:
     return project
 
 
+def project_from_settings(settings: RepoSettings, tracker: WorkTracker) -> ProjectInfo:
+    """판정된 설정의 기본 프로젝트를 작업 관리 도구에서 찾는다."""
+    key = next((project.key for project in settings.projects if project.default), None)
+    if key is None:
+        raise FlowError("기본 프로젝트가 설정되지 않음")
+    project = tracker.find_project(key)
+    if project is None:
+        raise FlowError(f"{tracker.display_name} 프로젝트 없음: {key}")
+    return project
+
+
 def _copy_ledger_templates(templates: Path, ledger_dir: Path) -> None:
     src_root = templates / "ledger"
     for src in sorted(src_root.rglob("*")):

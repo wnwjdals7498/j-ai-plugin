@@ -9,13 +9,13 @@ import re
 import socket
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Optional, cast
+from typing import Optional, Union, cast
 
 from ledger.adapters import ItemChange, ItemRef, ProjectInfo, StateKind, WorkTracker
 from ledger.errors import ServiceError, WorkError as WorkError
 from ledger.flows import Repo
 from ledger.migrate import parse_comment_time
-from ledger.records import RepoLedgerStore, _line as _line, require_clean as require_clean
+from ledger.records import RecordStore, RepoLedgerStore, _line as _line, require_clean as require_clean
 from ledger.statusmap import STATUS_MAP
 
 CLAIM_STALE_MINUTES = 30
@@ -346,7 +346,9 @@ def fact_add(repo: Repo, text: str, ref: str, today: date) -> str:
     return RepoLedgerStore(repo.root).add_fact(text, ref, today)
 
 
-def render_next(t: WorkTracker, project: ProjectInfo, repo: Repo, now: datetime, *, limit: int = 1500) -> str:
+def render_next(
+    t: WorkTracker, project: ProjectInfo, repo: Union[RecordStore, Repo], now: datetime, *, limit: int = 1500
+) -> str:
     """점유와 착수 가능 항목, 최근 결정과 사실을 제한된 길이로 표시한다."""
     sections: list[list[str]] = [[], [], [], []]
     for item in t.list_active_items(project):
@@ -373,10 +375,16 @@ def render_next(t: WorkTracker, project: ProjectInfo, repo: Repo, now: datetime,
             if "paused" in item.labels or blocked or item.has_children:
                 continue
             sections[1].append(f"- {title}")
-    store = RepoLedgerStore(repo.root)
-    sections[2] = store.recent_decisions(3) or []
-    sections[3] = store.recent_facts(3) or []
+    store: RecordStore = RepoLedgerStore(repo.root) if isinstance(repo, Repo) else repo
+    decisions = store.recent_decisions(3)
+    facts = store.recent_facts(3)
+    hint = store.search_hint() if decisions is None and facts is None else None
+    sections[2] = decisions or []
+    sections[3] = facts or []
     headings = ("점유 중", "착수 가능", "최근 결정", "최근 사실")
+    if hint is not None:
+        sections = sections[:2]
+        headings = headings[:2]
     totals = [len(section) for section in sections]
 
     def output() -> str:
@@ -384,12 +392,14 @@ def render_next(t: WorkTracker, project: ProjectInfo, repo: Repo, now: datetime,
         for heading, lines, total in zip(headings, sections, totals):
             omitted = total - len(lines)
             blocks.append("\n".join([heading, *lines, *([f"… 외 {omitted}건"] if omitted else [])]))
+        if hint is not None:
+            blocks.append(hint)
         return "\n".join(blocks)
 
     while len(output()) > limit:
         candidates = [i for i, lines in enumerate(sections) if lines]
         if not candidates:
-            return ""
+            return hint if hint is not None else ""
         largest = max(candidates, key=lambda i: len(sections[i][-1]))
         sections[largest].pop()
     return output()

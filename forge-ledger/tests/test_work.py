@@ -858,6 +858,43 @@ class WorkCliTest(unittest.TestCase):
 
 
 class NextTest(unittest.TestCase):
+    def test_next_reserves_complete_search_line(self) -> None:
+        from ledger.flows import Repo
+        from ledger.profiles import Instructions
+        from ledger.records import AgentMemoryStore, RepoLedgerStore
+
+        t = _Tracker()
+        tracker = PlaneTracker(t)
+        project = tracker.find_project("FL")
+        hint = "찾기 " + "가" * 400
+        store = AgentMemoryStore("example-memory", Instructions(record=("save",), search=hint))
+        for n in range(40):
+            t.create_item(t.project_id, "작업" + str(n) + "가" * 80, "", [], state=t.project_id + "-state-unstarted")
+        out = work.render_next(tracker, project, store, NOW)
+        self.assertEqual(out.splitlines().count(hint), 1)
+        self.assertNotIn("최근 사실", out)
+        self.assertLessEqual(len(out), 1500)
+        self.assertEqual(work.render_next(tracker, project, store, NOW, limit=1), hint)
+        empty = PlaneTracker(_Tracker())
+        self.assertEqual(work.render_next(empty, empty.find_project("FL"), store, NOW).splitlines().count(hint), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_repo = Repo.at(Path(tmp))
+            legacy_text = work.render_next(tracker, project, RepoLedgerStore(legacy_repo.root), NOW)
+            self.assertEqual(work.render_next(tracker, project, repo=legacy_repo, now=NOW), legacy_text)
+
+    def test_no_default_project_does_not_query_tracker(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from ledger import flows
+        from ledger.config import PlaneProject
+
+        tracker = Mock()
+        settings = SimpleNamespace(projects=(PlaneProject("FL", "프로젝트", False),))
+        with self.assertRaises(flows.FlowError) as error:
+            flows.project_from_settings(settings, tracker)
+        self.assertEqual(str(error.exception), "기본 프로젝트가 설정되지 않음")
+        tracker.find_project.assert_not_called()
+
     def test_next_matches_old_output_on_real_fixtures(self) -> None:
         from ledger.flows import Repo
 

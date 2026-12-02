@@ -312,7 +312,8 @@ rules:
                 out, err = io.StringIO(), io.StringIO()
                 with patch("ledger.cli.make_tracker") as client, redirect_stdout(out), redirect_stderr(err):
                     rc = cli.main(args + ["--repo", str(repo)], env)
-                self.assertEqual((rc, out.getvalue()), (5, ""))
+                self.assertEqual((rc, out.getvalue()), (1, ""))
+                self.assertIn("ledger init --profile", err.getvalue())
                 client.assert_not_called()
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
@@ -506,6 +507,21 @@ class RecordRoutingTests(unittest.TestCase):
         ):
             rc = cli.main([*args, "--repo", str(self.repo)], self.env)
         return rc, out.getvalue(), err.getvalue(), tracker
+
+    def test_memory_next_configured_and_unsupported(self):
+        from ledger.plane_tracker import PlaneTracker
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch("ledger.cli.make_tracker", return_value=SimpleNamespace(tracker=PlaneTracker(self.plane))):
+            with redirect_stdout(out), redirect_stderr(err):
+                configured_plane_rc = cli.main(["next", "--repo", str(self.repo)], self.env)
+        self.assertIn("find", out.getvalue())
+        self.memory_profile(tracker="linear", entry=False)
+        out, err = io.StringIO(), io.StringIO()
+        with patch("ledger.cli.make_tracker") as tracker_factory, redirect_stdout(out), redirect_stderr(err):
+            valid_linear_rc = cli.main(["next", "--repo", str(self.repo)], self.env)
+        tracker_factory.assert_not_called()
+        self.assertEqual((configured_plane_rc, valid_linear_rc), (0, 5))
 
     def test_memory_decision_updates_only_the_plane_document(self):
         content = "<p>본문 | # --- `표시`</p>\n<p>둘째 줄</p>"
