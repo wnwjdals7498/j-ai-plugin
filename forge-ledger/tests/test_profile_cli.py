@@ -1,5 +1,6 @@
 import io
 import secrets
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -15,6 +16,10 @@ class ProfileCliTests(unittest.TestCase):
             root = Path(tmp)
             repo = root / "repo"
             repo.mkdir()
+            url = "https://example.invalid/tracker"
+            remote = "https://example.invalid/group/project.git"
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", remote], check=True)
             other = root / "other"
             other.mkdir()
             config = root / "profiles.yml"
@@ -32,6 +37,8 @@ class ProfileCliTests(unittest.TestCase):
     tracker:
       kind: linear
       workspace: sample
+      url: {url}
+      token_env: SAMPLE_TOKEN
     forge:
       kind: gitlab
       token_env: SAMPLE_TOKEN
@@ -54,6 +61,8 @@ class ProfileCliTests(unittest.TestCase):
 rules:
   - path: {repo}
     profile: future
+  - remote: example.invalid/group/*
+    profile: future
 """
             config.write_text(profile, encoding="utf-8")
             requests = []
@@ -75,17 +84,17 @@ rules:
                 self.assertIn("규칙", out)
                 for expected in (
                     "repo-ledger",
-                    "off",
-                    "session_summary",
-                    "auto_sync",
-                    "stop_worklog",
                     "example-memory",
                     "example-extra",
                     str(config),
                     str(state_dir),
                 ):
                     self.assertIn(expected, out)
+                for line in ("일지 대상: off", "session_summary: off", "auto_sync: on", "stop_worklog: off"):
+                    self.assertIn(line, out.splitlines())
                 self.assertNotIn(token, out)
+                self.assertNotIn(url, out)
+                self.assertNotIn(remote, out)
                 self.assertNotIn("private-instruction", out)
                 self.assertNotIn("private-search", out)
                 rc, out, _ = run(["--repo", str(other), "profile", "show"])
