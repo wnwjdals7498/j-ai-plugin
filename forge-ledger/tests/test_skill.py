@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
 from ledger.secrets import find_secrets
+from ledger.profiles import load_profiles
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugins" / "forge-ledger"
@@ -13,6 +15,31 @@ COMMANDS = PLUGIN / "commands"
 
 
 class SkillTest(unittest.TestCase):
+    def test_profile_guidance_and_release_version(self) -> None:
+        plugin_version = json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text())["version"]
+        marketplace = json.loads((ROOT.parent / ".claude-plugin/marketplace.json").read_text())
+        marketplace_plugin_version = next(p["version"] for p in marketplace["plugins"] if p["name"] == "forge-ledger")
+        self.assertEqual(plugin_version, "0.2.0")
+        self.assertEqual(marketplace_plugin_version, plugin_version)
+        guide = (PLUGIN / "docs/profiles.md").read_text(encoding="utf-8")
+        self.assertIn("ledger profile show", guide)
+        self.assertIn("example-memory", guide)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profiles.yml"
+            path.write_text(guide.split("```yaml\n", 1)[1].split("```", 1)[0], encoding="utf-8")
+            first_yaml_env = {"FORGE_LEDGER_PROFILES_FILE": str(path), "HOME": tmp}
+            profiles = load_profiles(first_yaml_env)
+            self.assertEqual(load_profiles(first_yaml_env).repos[0].projects[0].key, "APP")
+        profile = profiles.profiles["sample"]
+        self.assertEqual((profile.storage, profile.worklog), ("agent-memory", "agent-memory"))
+        self.assertEqual((profile.tracker_conn.kind, profile.forge_conn.kind), ("plane", "gitea"))
+        self.assertEqual(profile.secret_check_mcp, ("example-memory",))
+        self.assertEqual((profiles.rules[0].path, profiles.rules[0].profile), ("~/profile-test", "sample"))
+        repo = profiles.repos[0]
+        self.assertEqual((repo.path, repo.profile, repo.tracker, repo.forge),
+                         ("~/profile-test/sample", "sample", "plane", "gitea"))
+        self.assertEqual((repo.projects[0].title, repo.projects[0].default), ("계획", True))
+
     def test_skill_frontmatter(self) -> None:
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         fm = text.split("---")[1]
