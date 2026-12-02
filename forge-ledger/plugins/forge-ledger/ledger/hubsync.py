@@ -49,6 +49,10 @@ class RepoResolveError(Exception):
     """로컬 경로에서 저장소 정보를 읽지 못했다."""
 
 
+class MissingRepoEntryError(RepoResolveError):
+    """메모리 저장소에 필요한 프로필 저장소 항목이 없다."""
+
+
 @dataclass(frozen=True)
 class RepoRef:
     path: str
@@ -91,7 +95,7 @@ def hub_settings(path: Path, env: Mapping[str, str]) -> RepoSettings:
         raise
     guard_command(settings, "hub", "sync")
     if settings.storage == "agent-memory" and not settings.has_repo_entry:
-        raise RepoResolveError("저장소 항목이 없음: ledger init --profile 안내를 참고하세요")
+        raise MissingRepoEntryError("저장소 항목이 없음: ledger init --profile 안내를 참고하세요")
     return settings
 
 

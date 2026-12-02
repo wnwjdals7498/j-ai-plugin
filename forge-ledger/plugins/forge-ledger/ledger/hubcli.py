@@ -19,6 +19,7 @@ from ledger.factory import make_forge, make_pm
 from ledger.hubstore import HubStore, load_registry, save_registry
 from ledger.hubsync import (
     RepoResolveError,
+    MissingRepoEntryError,
     SyncOutcome,
     json_logger,
     mark_worklog_full,
@@ -128,10 +129,11 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
     if target is not None:
         try:
             settings = hub_settings(target, env)
-            ref = repo_ref(settings, _git_remote_url(target))
-        except (RepoResolveError, UnsupportedError, ValueError, OSError):
+        except (MissingRepoEntryError, UnsupportedError):
             if args.repo:
                 raise
+        else:
+            ref = repo_ref(settings, _git_remote_url(target))
     state_dir = default_state_dir(env)
     with sync_lock(state_dir) as acquired:
         if not acquired:

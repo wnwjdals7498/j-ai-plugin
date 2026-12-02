@@ -167,8 +167,9 @@ class HubCliTest(unittest.TestCase):
 
     def test_explicit_broken_default_ledger_keeps_legacy_message(self) -> None:
         (self.repo / ".ledger" / "ledger.yml").write_text("method_version: x\n", encoding="utf-8")
-        rc, _, err = self._cli("sync", "--repo", str(self.repo))
-        self.assertEqual((rc, err), (1, "ledger.yml을 읽지 못했다\n"))
+        for args, cwd in ((("sync", "--repo", str(self.repo)), None), (("sync",), self.repo)):
+            rc, out, err = self._cli(*args, cwd=cwd)
+            self.assertEqual((rc, out, err), (1, "", "ledger.yml을 읽지 못했다\n"))
 
     def test_explicit_broken_profile_is_not_ledger_error(self) -> None:
         profile = self.tmp / "bad-profile.yml"
@@ -360,12 +361,10 @@ repos:
 
     def test_sync_unresolvable_remote_exit_one(self) -> None:
         broken = self._git_repo("broken", "https://host/only")
-        code, out, err = self._cli("sync", "--repo", str(broken))
-        self.assertEqual((code, out), (1, ""))
-        self.assertIn("원격 주소", err)
-        code, out, _ = self._cli("sync", cwd=broken)
-        self.assertEqual(code, 2)
-        self.assertIn(f"{broken} -: failed", out)
+        for args, cwd in ((("sync", "--repo", str(broken)), None), (("sync",), broken)):
+            code, out, err = self._cli(*args, cwd=cwd)
+            self.assertEqual((code, out), (1, ""), args)
+            self.assertIn("원격 주소", err)
         self.assertEqual(load_registry(self.state_dir), [])
         self.assertEqual(self._status(), {})
 
