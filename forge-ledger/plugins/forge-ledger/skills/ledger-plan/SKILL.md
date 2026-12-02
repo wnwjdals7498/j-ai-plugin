@@ -5,6 +5,18 @@ description: 신규 착수·큰 기능의 작업 계획서(PRD·구현 문서)�
 
 # ledger-plan
 
+## 시작 전 프로필 확인
+
+먼저 아래 명령을 실행해 대상 저장소의 프로필을 판정한다. 대상이 현재 저장소와 다르면 `profile show --repo <경로>`로 해당 저장소를 지정한다.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show
+```
+
+판정에 실패하거나 저장 방식이 `agent-memory`이면 스킬을 중단한다. 판정 실패 시 안전한 오류를 알리고, `agent-memory`이면 이 스킬이 지원되지 않음을 알린다. 성공하고 저장 방식이 `repo-ledger`일 때만 계속한다.
+
+프로필 설정 안내는 `${CLAUDE_PLUGIN_ROOT}/docs/profiles.md`를 참고한다.
+
 신규 프로젝트 착수나 큰 기능을 시작할 때 Plane 단위 문서와 저장소 `.ledger/` 문서를 차례로 작성·점검한다.
 
 ## 참고 문서
