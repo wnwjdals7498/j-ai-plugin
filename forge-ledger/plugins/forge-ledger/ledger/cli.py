@@ -297,8 +297,13 @@ def main(
             print(f"상태 폴더: {settings.state_dir}")
             return 0
         start = Path(args.repo) if args.repo else Path.cwd()
-        options = {"exact_root": args.command == "init" and bool(args.repo), "strict_config": args.command == "work"}
-        settings = resolve_settings(start, effective_env, **options, defer_default_config_errors=args.command != "work")
+        settings = resolve_settings(
+            start,
+            effective_env,
+            exact_root=args.command == "init" and bool(args.repo),
+            strict_config=args.command == "work",
+            defer_default_config_errors=args.command != "work",
+        )
         connections = [settings.tracker_conn, settings.forge_conn]
         repo = settings.repo
         subcommand = getattr(args, f"{args.command}_command", "")
@@ -307,6 +312,7 @@ def main(
         if args.command == "init" and settings.tracker == "linear" and (repo.root / ".ledger" / "ledger.yml").exists():
             raise flows.FlowError("이미 초기화된 저장소입니다: .ledger/ledger.yml")
         guard_command(settings, args.command, subcommand)
+        # 작업 9·10에서 저장소 연결 시 임시 거부를 해제한다.
         if settings.storage == "agent-memory" and args.command in {"fact", "decide", "next"}:
             raise UnsupportedError("지원하지 않음: agent-memory 저장 방식은 아직 연결되지 않았습니다")
         if args.command == "fact":

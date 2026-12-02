@@ -5,12 +5,165 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from ledger import cli
 
 
 class ProfileCliTests(unittest.TestCase):
+    def test_named_linear_init_and_commands_reject_without_side_effects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            profiles = root / "profiles.yml"
+            profiles.write_text(
+                f"profiles:\n  future:\n    storage: repo-ledger\n    worklog: off\n"
+                f"    tracker:\n      kind: linear\n      workspace: sample\n"
+                f"    forge:\n      kind: gitlab\nrules:\n  - path: {repo}\n    profile: future\n",
+                encoding="utf-8",
+            )
+            env = {"FORGE_LEDGER_PROFILES_FILE": str(profiles), "FORGE_LEDGER_STATE_DIR": str(root / "state")}
+
+            def snapshot():
+                return sorted(
+                    (str(p.relative_to(root)), p.read_bytes() if p.is_file() else None) for p in root.rglob("*")
+                )
+
+            before = snapshot()
+            for args in (["init"], ["next"], ["plan", "check"]):
+                with self.subTest(args=args):
+                    out, err = io.StringIO(), io.StringIO()
+                    with (
+                        patch("ledger.cli.make_tracker") as client,
+                        patch("urllib.request.urlopen") as requests,
+                        patch("fcntl.flock") as lock,
+                        redirect_stdout(out),
+                        redirect_stderr(err),
+                    ):
+                        rc = cli.main(args + ["--repo", str(repo)], env)
+                    self.assertEqual((rc, out.getvalue(), snapshot()), (5, "", before))
+                    self.assertIn("지원하지 않음: Linear", err.getvalue())
+                    client.assert_not_called()
+                    requests.assert_not_called()
+                    lock.assert_not_called()
+
+    def test_plane_decide_accepts_gitlab_forge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            config = repo / ".ledger" / "ledger.yml"
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                "method_version: 1\nforge: gitlab\nplane:\n  workspace: example\n"
+                "  projects:\n    - key: APP\n      title: App\n      default: true\n",
+                encoding="utf-8",
+            )
+            body = root / "body.html"
+            body.write_text("body", encoding="utf-8")
+            env = {"FORGE_LEDGER_STATE_DIR": str(root / "state")}
+            bundle = SimpleNamespace(documents=object())
+            result = SimpleNamespace(ref_id="D1", projects="APP")
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("ledger.cli.make_tracker", return_value=bundle) as client,
+                patch("ledger.cli.flows.decide", return_value=result) as decide,
+                patch("urllib.request.urlopen") as requests,
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                rc = cli.main(
+                    ["decide", "title", "--project", "APP", "--body-file", str(body), "--repo", str(repo)], env
+                )
+            self.assertEqual((rc, err.getvalue()), (0, ""))
+            self.assertIn("결정 기록 완료", out.getvalue())
+            self.assertEqual(client.call_args.args[0].forge, "gitlab")
+            decide.assert_called_once()
+            requests.assert_not_called()
+
+    def test_linear_profile_show_and_fact_remain_available(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            config = repo / ".ledger" / "ledger.yml"
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                "method_version: 1\ntracker: linear\nlinear:\n  workspace: example\n"
+                "  team: APP\n  projects:\n    - key: id\n      title: App\n",
+                encoding="utf-8",
+            )
+            env = {"FORGE_LEDGER_STATE_DIR": str(root / "state")}
+            for args in (["profile", "show"], ["fact", "add", "fact"]):
+                out, err = io.StringIO(), io.StringIO()
+                with patch("urllib.request.urlopen") as requests, redirect_stdout(out), redirect_stderr(err):
+                    rc = cli.main(args + ["--repo", str(repo)], env)
+                self.assertEqual((rc, err.getvalue()), (0, ""))
+                self.assertTrue(out.getvalue())
+                requests.assert_not_called()
+
+    def test_unknown_kinds_are_errors_for_work_and_named_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            config = repo / ".ledger" / "ledger.yml"
+            config.parent.mkdir(parents=True)
+            profiles = root / "profiles.yml"
+            env = {"FORGE_LEDGER_PROFILES_FILE": str(profiles), "FORGE_LEDGER_STATE_DIR": str(root / "state")}
+
+            def snapshot():
+                return sorted(
+                    (str(p.relative_to(root)), p.read_bytes() if p.is_file() else None) for p in root.rglob("*")
+                )
+
+            for key in ("tracker", "forge"):
+                config.write_text(f"method_version: 1\n{key}: unknown\nplane:\n  workspace: sample\n", encoding="utf-8")
+                for named in (False, True):
+                    profiles.write_text(
+                        f"profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n"
+                        f"    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+                        f"rules:\n  - path: {repo if named else root / 'other'}\n    profile: sample\n",
+                        encoding="utf-8",
+                    )
+                    args = ["next"] if named else ["work", "note", "APP-1", "--did", "a", "--next", "b"]
+                    before = snapshot()
+                    out, err = io.StringIO(), io.StringIO()
+                    with (
+                        patch("ledger.cli.make_tracker") as client,
+                        patch("urllib.request.urlopen") as requests,
+                        patch("fcntl.flock") as lock,
+                        redirect_stdout(out),
+                        redirect_stderr(err),
+                    ):
+                        rc = cli.main(args + ["--repo", str(repo)], env)
+                    self.assertEqual((rc, out.getvalue(), snapshot()), (1, "", before))
+                    self.assertIn("알 수 없는 값", err.getvalue())
+                    client.assert_not_called()
+                    requests.assert_not_called()
+                    lock.assert_not_called()
+
+            config.write_text("method_version: 1\nplane:\n  workspace: sample\n", encoding="utf-8")
+            profiles.write_text(
+                f"profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n"
+                f"    tracker:\n      kind: unknown\n    forge:\n      kind: gitea\n"
+                f"rules:\n  - path: {repo}\n    profile: sample\n",
+                encoding="utf-8",
+            )
+            before = snapshot()
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("ledger.cli.make_tracker") as client,
+                patch("urllib.request.urlopen") as requests,
+                patch("fcntl.flock") as lock,
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                rc = cli.main(["next", "--repo", str(repo)], env)
+            self.assertEqual((rc, out.getvalue(), snapshot()), (1, "", before))
+            client.assert_not_called()
+            requests.assert_not_called()
+            lock.assert_not_called()
+
     def test_linear_commands_reject_before_inputs_or_connections(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
