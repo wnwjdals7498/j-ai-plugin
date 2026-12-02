@@ -8,7 +8,7 @@ from typing import Optional, Protocol, Sequence, TYPE_CHECKING
 
 from ledger.errors import SecretFound, WorkError
 from ledger.facts import Fact, next_fact_id, parse_facts, upsert_fact
-from ledger.history import HistoryEntry, append_entry, format_entry, parse_history
+from ledger.history import KINDS, HistoryEntry, append_entry, format_entry, parse_history
 from ledger.profiles import Instructions, render_instruction, render_search_hint
 from ledger.secrets import find_exposures
 
@@ -117,7 +117,17 @@ class AgentMemoryStore:
 
     def add_history(self, entry: HistoryEntry) -> str:
         require_clean(entry.date, entry.kind, entry.ref_id, entry.projects, entry.title, entry.detail)
-        format_entry(entry)
+        # 파일 이력과 같은 종류 및 필드 형식을 검증한다.
+        try:
+            format_entry(entry)
+        except ValueError:
+            fields = ("date", "kind", "ref_id", "projects", "title", "detail")
+            field = (
+                "kind"
+                if entry.kind not in KINDS
+                else next((name for name in fields if any(c in getattr(entry, name) for c in "|\n\r")), "entry")
+            )
+            raise ValueError(f"유효하지 않은 이력 필드: {field}") from None
         return record_notice(
             self.instructions,
             "이력",
