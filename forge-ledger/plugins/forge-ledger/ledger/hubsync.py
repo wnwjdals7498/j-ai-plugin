@@ -11,7 +11,7 @@ import re
 import time
 import urllib.parse
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
 from pathlib import Path
@@ -31,6 +31,7 @@ from ledger.settings import (
     guard_command,
     resolve_settings,
     select_profile,
+    normalize_remote,
     selected_remote,
 )
 
@@ -364,8 +365,64 @@ def _repo_tracker_workspace(store: HubStore, ref: RepoRef, env: Mapping[str, str
     return repo.tracker_workspace if unreadable else ""
 
 
-def register_repo(store: HubStore, ref: RepoRef, env: Mapping[str, str]) -> tuple[int, str]:
+def registration_ref(
+    store: HubStore,
+    ref: RepoRef,
+    env: Mapping[str, str],
+    *,
+    settings: Optional[RepoSettings] = None,
+    registry: Sequence[str] = (),
+) -> RepoRef:
+    """기존 경로의 역할과 다른 복제본의 연결을 확인한다. 호출자는 대조 잠금을 보유한다."""
+    rows = store.repos()
+    path_rows = [row for row in rows if ref.path in row.local_paths]
+    if len(path_rows) > 1 or any((row.owner, row.name) != (ref.owner, ref.name) for row in path_rows):
+        raise RepoResolveError("저장소 등록 충돌: 경로의 소속을 구분할 수 없습니다")
+    explicit = (
+        (ref.forge, ref.tracker) != ("gitea", "plane")
+        or (
+            settings is not None
+            and (settings.config_path is not None or settings.has_repo_entry or settings.profile != "default")
+        )
+        or (Path(ref.path) / ".ledger" / "ledger.yml").is_file()
+    )
+    if path_rows and not explicit:
+        ref = replace(ref, forge=path_rows[0].forge, tracker=path_rows[0].tracker)
+    matches = [row for row in rows if (row.owner, row.name) == (ref.owner, ref.name)]
+    if any((row.forge, row.tracker) != (ref.forge, ref.tracker) for row in matches):
+        raise RepoResolveError("저장소 등록 충돌: 같은 이름의 연결을 구분할 수 없습니다")
+    other_paths = {path for row in matches for path in row.local_paths if path != ref.path}
+    other_paths.update(path for path in registry if path != ref.path)
+    if other_paths:
+        target_remote = normalize_remote(_git_remote_url(Path(ref.path)))
+        for path in other_paths:
+            if not Path(path).is_dir():
+                if not path_rows and any(path in row.local_paths for row in matches):
+                    raise RepoResolveError("저장소 등록 충돌: 기존 연결을 확인할 수 없습니다")
+                continue
+            try:
+                remote = _git_remote_url(Path(path))
+                owner, name = parse_remote(remote)
+                if (owner, name) != (ref.owner, ref.name):
+                    continue
+                if normalize_remote(remote) != target_remote:
+                    raise RepoResolveError("저장소 등록 충돌: 같은 이름의 다른 연결은 지원하지 않습니다")
+                if settings is not None:
+                    other = hub_settings(Path(path), env)
+                    if (settings.forge_conn, settings.tracker_conn) != (other.forge_conn, other.tracker_conn):
+                        raise RepoResolveError("저장소 등록 충돌: 같은 이름의 다른 연결은 지원하지 않습니다")
+            except RepoResolveError:
+                raise
+            except (OSError, ValueError, UnsupportedError):
+                raise RepoResolveError("저장소 등록 충돌: 기존 연결을 확인할 수 없습니다") from None
+    return ref
+
+
+def register_repo(
+    store: HubStore, ref: RepoRef, env: Mapping[str, str], *, settings: Optional[RepoSettings] = None
+) -> tuple[int, str]:
     """경로를 저장소에 등록한다. (repo_id, 저장소의 Plane 워크스페이스)를 돌려준다."""
+    ref = registration_ref(store, ref, env, settings=settings)
     workspace = _repo_tracker_workspace(store, ref, env)
     return store.upsert_repo(ref.owner, ref.name, ref.path, workspace, forge=ref.forge, tracker=ref.tracker), workspace
 
@@ -380,8 +437,10 @@ def sync_repo(
     now: Callable[[], datetime],
     log: Callable[[dict[str, Any]], None],
     env: Mapping[str, str],
+    *,
+    settings: Optional[RepoSettings] = None,
 ) -> list[SyncOutcome]:
-    repo_id, workspace = register_repo(store, ref, env)
+    repo_id, workspace = register_repo(store, ref, env, settings=settings)
     outcomes = [
         _run_source(
             store,
@@ -439,10 +498,10 @@ def _record_missing_path(
         extra["repo"] = f"{repo.owner}/{repo.name}"
         # `os.path.isdir`는 읽을 수 없는 경로에 예외를 내지 않는다.
         if not any(os.path.isdir(local_path) for local_path in repo.local_paths):
-            forge_url = forge_for()[1]
+            forge_url = forge_for()[1] if repo.forge == "gitea" else ""
             if forge_url:
                 sources.append(("forge", repo.forge, forge_url))
-            if repo.tracker_workspace:
+            if repo.tracker_workspace and repo.tracker == "plane":
                 sources.append(("tracker", repo.tracker, pm_for(repo.tracker_workspace)[1]))
     if repo is None or not sources:
         _emit(log, now, "", "skipped", 0, "", 0, extra)
@@ -487,6 +546,15 @@ def sync_paths(
             _emit(log, now, "", "failed", 0, "", 0)
             outcomes.append(SyncOutcome(path, "", "failed", 0, "error"))
             continue
+        if ref is not None:
+            try:
+                ref = registration_ref(store, ref, env, settings=settings)
+                if ref.forge != "gitea" or ref.tracker != "plane":
+                    raise RepoResolveError("지원하지 않는 저장소 역할")
+            except RepoResolveError:
+                _emit(log, now, "", "failed", 0, "", 0)
+                outcomes.append(SyncOutcome(path, "", "failed", 0, "error"))
+                continue
         if ref is None:
             outcomes.extend(_record_missing_path(store, path, forge_for, pm_for, now, log))
         else:
@@ -496,7 +564,7 @@ def sync_paths(
                 if settings is not None and make_pm_settings
                 else pm_for(ref.tracker_workspace)
             )
-            outcomes.extend(sync_repo(store, ref, *forge, *pm, now, log, env))
+            outcomes.extend(sync_repo(store, ref, *forge, *pm, now, log, env, settings=settings))
     return outcomes
 
 

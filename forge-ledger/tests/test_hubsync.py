@@ -24,6 +24,7 @@ from ledger.hubsync import (
     json_logger,
     parse_remote,
     resolve_repo,
+    register_repo,
     sync_lock,
     sync_paths,
     sync_repo,
@@ -482,6 +483,40 @@ class SyncPathsTest(_SyncCase):
 
     def _ids(self) -> dict[str, int]:
         return {repo.name: repo.id for repo in self.store.repos()}
+
+    def test_reregister_preserves_roles_and_rejects_collisions(self) -> None:
+        root = _git_repo(self.tmp / "preserved", "git@host:o/n.git")
+        original_roles = ("gitlab", "linear")
+        self.store.upsert_repo("o", "n", str(root), "ws", forge=original_roles[0], tracker=original_roles[1])
+        existing_id = self.store.repos()[0].id
+        repo_id, _ = register_repo(self.store, RepoRef(str(root), "o", "n", "", ()), {})
+        self.assertEqual(repo_id, existing_id)
+        self.assertEqual([(r.forge, r.tracker) for r in self.store.repos()], [original_roles])
+        collision_writes: list[str] = []
+        missing_path_requests: list[str] = []
+        with patch.object(self.store, "upsert_repo", side_effect=lambda *a, **k: collision_writes.append("write")):
+            sync_paths(
+                self.store,
+                [str(root)],
+                lambda: (missing_path_requests.append("forge"), ""),
+                lambda ws: (missing_path_requests.append("tracker"), ""),
+                _now,
+                self.events.append,
+                env={},
+            )
+        shutil.rmtree(root)
+        sync_paths(
+            self.store,
+            [str(root)],
+            lambda: (missing_path_requests.append("forge"), ""),
+            lambda ws: (missing_path_requests.append("tracker"), ""),
+            _now,
+            self.events.append,
+            env={},
+        )
+        same_path_rows = [r for r in self.store.repos() if str(root) in r.local_paths]
+        self.assertEqual((collision_writes, missing_path_requests), ([], []))
+        self.assertEqual([(r.forge, r.tracker) for r in same_path_rows], [original_roles])
 
     def test_path_missing_skipped(self) -> None:
         gone = self._synced_then_removed("gone", ("HUB",))

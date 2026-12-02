@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any, Mapping
 from unittest.mock import patch
@@ -309,6 +309,54 @@ repos:
     def test_status_empty_message(self) -> None:
         code, out, err = self._cli("status")
         self.assertEqual((code, out, err), (0, _EMPTY_TEXT + "\n", ""))
+
+    def test_reregister_preserves_roles_and_rejects_collisions(self) -> None:
+        from ledger.hubstore import HubStore, REGISTRY_NAME
+
+        reregister_rc = self._cli("sync", "--repo", str(self.repo))[0]
+        self.assertEqual(reregister_rc, 0)
+        original_rows = HubStore(self.state_dir).repos()
+        reregister_rc = self._cli("sync", "--repo", str(self.repo))[0]
+        registered_path_count = load_registry(self.state_dir).count(str(self.repo))
+        self.assertEqual((reregister_rc, registered_path_count), (0, 1))
+        self.assertEqual(HubStore(self.state_dir).repos(), original_rows)
+        collision = self._git_repo("collision", "git@other-host:o/n.git")
+        store = HubStore(self.state_dir)
+        registry_before = (self.state_dir / REGISTRY_NAME).read_bytes()
+        rows_before = store.repos()
+        self.gitea.requests.clear()
+        self.plane.requests.clear()
+        collision_rc, _, collision_err = self._cli("sync", "--repo", str(collision))
+        registry_after = (self.state_dir / REGISTRY_NAME).read_bytes()
+        rows_after = store.repos()
+        collision_requests = self.gitea.requests + self.plane.requests
+        self.assertEqual(collision_rc, 1)
+        self.assertIn("충돌", collision_err)
+        self.assertEqual((registry_after, rows_after, collision_requests), (registry_before, rows_before, []))
+
+    def test_collision_is_rechecked_after_lock(self) -> None:
+        from ledger.hubstore import HubStore, REGISTRY_NAME, save_registry
+
+        other = self._git_repo("first", "git@other-host:o/n.git")
+        state: dict[str, Any] = {}
+
+        @contextmanager
+        def concurrent_registration(state_dir: Path) -> Any:
+            with sync_lock(state_dir) as acquired:
+                store = HubStore(state_dir)
+                store.upsert_repo("o", "n", str(other), "")
+                save_registry(state_dir, [str(other)])
+                state["registry"] = (state_dir / REGISTRY_NAME).read_bytes()
+                state["rows"] = store.repos()
+                yield acquired
+
+        with patch("ledger.hubcli.sync_lock", concurrent_registration):
+            rc, _, err = self._cli("sync", "--repo", str(self.repo))
+        self.assertEqual(rc, 1)
+        self.assertIn("충돌", err)
+        self.assertEqual((self.state_dir / REGISTRY_NAME).read_bytes(), state["registry"])
+        self.assertEqual(HubStore(self.state_dir).repos(), state["rows"])
+        self.assertEqual((self.gitea.requests, self.plane.requests), ([], []))
 
     def test_sync_then_status_json(self) -> None:
         code, out, err = self._cli("sync", "--repo", str(self.repo))
