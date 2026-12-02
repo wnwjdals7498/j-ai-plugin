@@ -8,7 +8,7 @@ from typing import Optional, Protocol, Sequence, TYPE_CHECKING
 
 from ledger.errors import SecretFound, WorkError
 from ledger.facts import Fact, next_fact_id, parse_facts, upsert_fact
-from ledger.history import KINDS, HistoryEntry, append_entry, format_entry, parse_history
+from ledger.history import KINDS, HistoryEntry, append_entry, empty_history, format_entry, parse_history
 from ledger.profiles import Instructions, render_instruction, render_search_hint
 from ledger.secrets import find_exposures
 
@@ -49,6 +49,12 @@ class RepoLedgerStore:
         fact_id = next_fact_id(facts)
         upsert_fact(path, Fact(fact_id, "Active", today.isoformat(), text, ref))
         return fact_id
+
+    def ensure_history(self) -> None:
+        path = self.root / ".ledger" / "history.md"
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(empty_history(), encoding="utf-8")
 
     def add_history(self, entry: HistoryEntry) -> str:
         require_clean(entry.date, entry.kind, entry.ref_id, entry.projects, entry.title, entry.detail)
@@ -102,11 +108,17 @@ def record_notice(instructions: Instructions, kind: str, repo: str, fields: Sequ
 
 
 class AgentMemoryStore:
-    def __init__(self, repo_name: str, instructions: Instructions, *, search_line: Optional[str] = None):
+    def __init__(
+        self, repo_name: str, instructions: Instructions, *, search_line: Optional[str] = None, decision_body: str = ""
+    ):
         _safe_field(repo_name)
         require_clean(repo_name)
         self.repo_name = repo_name
         self.instructions = instructions
+        if any(line in (_START, _END) for line in decision_body.splitlines()):
+            raise ValueError("본문에 기록 경계선을 사용할 수 없음")
+        require_clean(decision_body)
+        self.decision_body = decision_body
         self._search_line = search_line if search_line is not None else render_search_hint(instructions, repo_name)
 
     def add_fact(self, text: str, ref: str, today: date) -> str:
@@ -128,7 +140,7 @@ class AgentMemoryStore:
                 else next((name for name in fields if any(c in getattr(entry, name) for c in "|\n\r")), "entry")
             )
             raise ValueError(f"유효하지 않은 이력 필드: {field}") from None
-        return record_notice(
+        notice = record_notice(
             self.instructions,
             "이력",
             self.repo_name,
@@ -141,6 +153,9 @@ class AgentMemoryStore:
                 ("상세", entry.detail),
             ],
         )
+        if entry.kind == "decision":
+            notice = notice[: -len(_END)] + "본문:\n" + self.decision_body + "\n" + _END
+        return notice
 
     def recent_decisions(self, limit: int) -> Optional[list[str]]:
         return None

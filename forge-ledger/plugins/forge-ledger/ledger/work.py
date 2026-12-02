@@ -12,9 +12,9 @@ from datetime import date, datetime, timedelta
 from typing import Optional, cast
 
 from ledger.adapters import ItemChange, ItemRef, ProjectInfo, StateKind, WorkTracker
+from ledger.errors import ServiceError, WorkError as WorkError
 from ledger.flows import Repo
 from ledger.migrate import parse_comment_time
-from ledger.errors import ServiceError, WorkError as WorkError
 from ledger.records import RepoLedgerStore, _line as _line, require_clean as require_clean
 from ledger.statusmap import STATUS_MAP
 
@@ -111,7 +111,7 @@ def _active(records: list[_Record]) -> list[_Record]:
 
 
 def _post(t: WorkTracker, item: ItemRef, *lines: str) -> str:
-    """줄마다 문단 하나인 댓글을 남기고 id를 돌려준다."""
+    """줄마다 문단 하나인 댓글을 남기고 id를 돌려준다. 실패 후 재시도하면 댓글이 중복될 수 있다."""
     require_clean("\n".join(lines))
     return t.add_comment(item, lines)
 

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from ledger.plane_documents import PlaneDocuments, plane_project_name
-
 import io
 import subprocess
 import tempfile
@@ -28,6 +26,7 @@ from ledger.flows import (
 )
 from ledger.history import HistoryEntry, parse_history
 from ledger.plane import PlaneAuthError, PlaneConflict, PlaneError, PlaneUnavailable
+from ledger.plane_documents import PlaneDocuments, plane_project_name
 from ledger.sections import split_html_sections
 from ledger.spec import UNIT_ITEMS
 from tests.fakes import FakePlane
@@ -525,10 +524,11 @@ class FlowsTest(unittest.TestCase):
         ledger_before = ledger_path.read_bytes()
         history_before = history_path.read_bytes()
 
-        with patch("ledger.flows.append_entry", side_effect=OSError("disk full")):
+        with patch("ledger.records.RepoLedgerStore.add_history", side_effect=OSError("disk full")) as add_history:
             with self.assertRaises(OSError):
                 plan_new(self.repo, self.docs, "앱 첫 출시", "APP", TEMPLATES, date(2026, 11, 23))
 
+        add_history.assert_called_once()
         self.assertEqual(ledger_path.read_bytes(), ledger_before)
         self.assertEqual(history_path.read_bytes(), history_before)
         self.assertEqual([p["identifier"] for p in self.plane.list_projects()], ["SAMPM"])
@@ -552,11 +552,12 @@ class FlowsTest(unittest.TestCase):
     def test_plan_new_reports_when_ledger_restore_fails(self) -> None:
         init_repo(self.repo, self.docs, "forge", TEMPLATES, date(2026, 11, 23))
 
-        with patch("ledger.flows.append_entry", side_effect=OSError("disk full")):
+        with patch("ledger.records.RepoLedgerStore.add_history", side_effect=OSError("disk full")) as add_history:
             with patch.object(Path, "write_bytes", side_effect=OSError("read-only")):
                 with self.assertRaises(OSError) as ctx:
                     plan_new(self.repo, self.docs, "앱 첫 출시", "APP", TEMPLATES, date(2026, 11, 23))
 
+        add_history.assert_called_once()
         self.assertIn("ledger.yml 복원 실패", str(ctx.exception))
         self.assertIn("APP", str(ctx.exception))
         self.assertEqual([p["identifier"] for p in self.plane.list_projects()], ["SAMPM"])

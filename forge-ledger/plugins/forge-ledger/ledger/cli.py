@@ -20,6 +20,7 @@ from ledger.miniyaml import MiniYamlError
 from ledger.factory import make_tracker
 from ledger.documents import UnitDocSource
 from ledger.profiles import Connection
+from ledger.records import make_record_store
 from ledger.secrets import find_secrets
 from ledger.settings import guard_command, resolve_settings
 
@@ -312,12 +313,14 @@ def main(
         if args.command == "init" and settings.tracker == "linear" and (repo.root / ".ledger" / "ledger.yml").exists():
             raise flows.FlowError("이미 초기화된 저장소입니다: .ledger/ledger.yml")
         guard_command(settings, args.command, subcommand)
-        # 작업 9·10에서 저장소 연결 시 임시 거부를 해제한다.
-        if settings.storage == "agent-memory" and args.command in {"fact", "decide", "next"}:
+        # 작업 10에서 next의 임시 거부를 해제한다.
+        if settings.storage == "agent-memory" and args.command == "next":
             raise UnsupportedError("지원하지 않음: agent-memory 저장 방식은 아직 연결되지 않았습니다")
         if args.command == "fact":
-            print(work.fact_add(repo, args.text, args.ref, date.today()))
+            print(make_record_store(settings).add_fact(args.text, args.ref, date.today()))
             return 0
+        if args.command == "decide" and settings.storage == "agent-memory" and not settings.has_repo_entry:
+            raise flows.FlowError("저장소 항목이 없음: ledger init --profile 안내를 참고하세요")
         bundle = make_tracker(settings, effective_env, templates=_TEMPLATES_DIR, check_workspace=True)
         today = date.today()
 
@@ -370,8 +373,7 @@ def main(
 
         if args.command == "decide":
             body_html = Path(args.body_file).read_text(encoding="utf-8")
-            entry = flows.decide(repo, bundle.documents, args.title, args.project, body_html, today)
-            print(f"결정 기록 완료: {entry.ref_id} ({entry.projects})")
+            print(flows.decide_for_settings(settings, bundle.documents, args.title, args.project, body_html, today))
             return 0
 
         _emit_error("지원하지 않는 명령", token)

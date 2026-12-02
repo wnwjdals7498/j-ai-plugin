@@ -6,16 +6,20 @@ import subprocess  # nosec B404 # git 저장소 루트 조회용(shell=False)
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional, Sequence
 
 from ledger.adapters import ProjectInfo, WorkTracker
-from ledger.errors import FlowError as FlowError, SecretFound as SecretFound
-from ledger.documents import DocumentStore, PlanDoc, PlanStore
 from ledger.config import LedgerConfig, PlaneProject, load_config, save_config
-from ledger.history import HistoryEntry, append_entry, empty_history, format_entry, new_decision_id, parse_history
+from ledger.documents import DocumentStore, PlanDoc, PlanStore
+from ledger.errors import FlowError as FlowError, SecretFound as SecretFound
+from ledger.history import HistoryEntry, format_entry, new_decision_id, parse_history
+from ledger.records import AgentMemoryStore, RepoLedgerStore, _safe_field, require_clean
 from ledger.secrets import find_secrets
 from ledger.sections import split_md_sections
 from ledger.spec import DOC_BY_CODE, METHOD_VERSION, TEMPLATE_FOR
+
+if TYPE_CHECKING:
+    from ledger.settings import RepoSettings
 
 _MAX_KEY_LEN = 12
 
@@ -208,10 +212,7 @@ def init_repo(
         store.create_plan_scaffold(project_id, ["DECISION"], start_cycle=False)
 
         _copy_ledger_templates(templates, ledger_dir)
-        history_path = ledger_dir / "history.md"
-        if not history_path.exists():
-            history_path.parent.mkdir(parents=True, exist_ok=True)
-            history_path.write_text(empty_history(), encoding="utf-8")
+        RepoLedgerStore(repo.root).ensure_history()
 
         cfg = LedgerConfig(
             method_version=METHOD_VERSION,
@@ -278,7 +279,7 @@ def plan_new(
             title=f"단위 프로젝트 {key} 시작",
             detail=detail,
         )
-        append_entry(history_path, entry)
+        RepoLedgerStore(repo.root).add_history(entry)
     except Exception as exc:
         rolled = exc
         if previous_cfg_bytes is not None:
@@ -335,17 +336,20 @@ def plan_put(repo: Repo, docs: DocumentStore, key: str, code: str, body_html: st
     return updated.revision
 
 
+def _decision_target(projects: Sequence[PlaneProject], project: str) -> str:
+    if project == "*":
+        target = next((item.key for item in projects if item.default), None)
+        if target is None:
+            raise FlowError("기본 프로젝트가 설정되지 않음")
+        return target
+    if not any(item.key == project for item in projects):
+        raise FlowError(f"등록되지 않은 프로젝트 키: {project}")
+    return project
+
+
 def decision_item(repo: Repo, docs: DocumentStore, projects: str) -> tuple[str, PlanDoc]:
     """결정이 들어갈 문서와 프로젝트 키를 읽는다."""
-    cfg = _load_repo_config(repo)
-    if projects == "*":
-        try:
-            target_key = cfg.default_project().key
-        except LookupError as exc:
-            raise FlowError("기본 프로젝트가 설정되지 않음") from exc
-    else:
-        _require_registered_key(cfg, projects)
-        target_key = projects
+    target_key = _decision_target(_load_repo_config(repo).projects, projects)
     return target_key, docs.require_container(target_key, "DECISION")
 
 
@@ -353,15 +357,26 @@ def record_decision(repo: Repo, docs: DocumentStore, entry: HistoryEntry, body: 
     return append_decision(repo, docs, entry, body)[0]
 
 
-def append_decision(repo: Repo, docs: DocumentStore, entry: HistoryEntry, body: str) -> tuple[HistoryEntry, PlanDoc]:
+def _append_decision(
+    repo: Repo, docs: DocumentStore, entry: HistoryEntry, body: str, projects: Optional[Sequence[PlaneProject]]
+) -> tuple[HistoryEntry, PlanDoc]:
+    # 원격 문서를 바꾸기 전에 입력의 노출과 이력 행 형식을 검사한다.
     _check_secrets(entry.title, entry.detail, body)
     format_entry(entry)
-    target_key, doc = decision_item(repo, docs, entry.projects)
+    if projects is None:
+        target_key, doc = decision_item(repo, docs, entry.projects)
+    else:
+        target_key = _decision_target(projects, entry.projects)
+        doc = docs.require_container(target_key, "DECISION")
     updated = docs.append_section(doc, f"{entry.ref_id} {entry.title}", body)
     detail = " · ".join(part for part in (entry.detail, docs.history_ref(target_key, updated)) if part)
     recorded = replace(entry, detail=detail)
-    append_entry(_ledger_dir(repo) / "history.md", recorded)
+    RepoLedgerStore(repo.root).add_history(recorded)
     return recorded, updated
+
+
+def append_decision(repo: Repo, docs: DocumentStore, entry: HistoryEntry, body: str) -> tuple[HistoryEntry, PlanDoc]:
+    return _append_decision(repo, docs, entry, body, None)
 
 
 def decide(
@@ -371,6 +386,8 @@ def decide(
     project: str,
     body_html: str,
     today: date,
+    *,
+    _projects: Optional[Sequence[PlaneProject]] = None,
 ) -> HistoryEntry:
     """결정 항목을 Plane '[계획서] 결정'에 추가하고 history.md에 한 줄을 남긴다."""
     found = find_secrets(f"{title}\n{body_html}")
@@ -388,4 +405,33 @@ def decide(
         title=title,
         detail="",
     )
-    return record_decision(repo, docs, entry, body_html)
+    if _projects is None:
+        return record_decision(repo, docs, entry, body_html)
+    return _append_decision(repo, docs, entry, body_html, _projects)[0]
+
+
+def decide_for_settings(
+    settings: RepoSettings, docs: DocumentStore, title: str, project: str, body: str, today: date
+) -> str:
+    if settings.storage != "agent-memory":
+        # 설정을 읽지 못한 경우 기존 오류와 우선순위를 유지한다.
+        projects = settings.projects if settings.projects else None
+        entry = decide(settings.repo, docs, title, project, body, today, _projects=projects)
+        return f"결정 기록 완료: {entry.ref_id} ({entry.projects})"
+    require_clean(title, body, project, settings.repo.name)
+    _safe_field(project)
+    if any(ch in title for ch in ("|", "\n", "\r")):
+        raise FlowError("제목에 사용할 수 없는 문자가 있음")
+    if not settings.has_repo_entry:
+        raise FlowError("저장소 항목이 없음: ledger init --profile 안내를 참고하세요")
+    target = _decision_target(settings.projects, project)
+    memory = AgentMemoryStore(
+        settings.repo.name, settings.instructions, search_line=settings.search_line, decision_body=body
+    )
+    doc = docs.require_container(target, "DECISION")
+    existing = set(re.findall(r"D-\d{6}-[0-9a-fA-F]{4}", doc.raw))
+    entry = HistoryEntry(today.isoformat(), "decision", new_decision_id(today, existing), project, title, "")
+    # 기록 안내의 형식 오류는 원격 문서를 갱신하기 전에 검사한다.
+    memory.add_history(entry)
+    updated = docs.append_section(doc, f"{entry.ref_id} {title}", body)
+    return memory.add_history(replace(entry, detail=docs.history_ref(target, updated)))

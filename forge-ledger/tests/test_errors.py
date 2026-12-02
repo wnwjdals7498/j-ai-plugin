@@ -94,7 +94,7 @@ class ErrorTest(unittest.TestCase):
             (ServiceError("x"), 2),
             (ValueError("x"), 1),
         ):
-            with patch("ledger.cli.work.fact_add", side_effect=exc), redirect_stderr(io.StringIO()):
+            with patch("ledger.records.RepoLedgerStore.add_fact", side_effect=exc), redirect_stderr(io.StringIO()):
                 self.assertEqual(main(["--repo", str(self.tmp), "fact", "add", "a"], env={}), code, exc)
 
     def test_show_missing_project_by_type(self):

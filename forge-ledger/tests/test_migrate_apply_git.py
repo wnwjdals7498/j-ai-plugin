@@ -415,7 +415,7 @@ class ResumeTest(_ApplyCase):
         self.assert_no_duplicates()
 
     def test_plane_written_but_history_missing_is_resumed(self) -> None:
-        with patch("ledger.flows.append_entry", side_effect=OSError("disk full")):
+        with patch("ledger.records.RepoLedgerStore.add_history", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.apply()
         self.assertEqual([e for e in self.history() if e.detail.startswith("원래 ID")], [])
@@ -427,7 +427,7 @@ class ResumeTest(_ApplyCase):
         self.assert_no_duplicates()
 
     def test_resume_with_changed_manifest_after_plane_write_is_a_conflict(self) -> None:
-        with patch("ledger.flows.append_entry", side_effect=OSError("disk full")):
+        with patch("ledger.records.RepoLedgerStore.add_history", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.apply()
         _record(self.data, _D1)["detail"] = "그 사이에 바뀐 본문"
@@ -505,7 +505,7 @@ class IdRecoveryTest(_ApplyCase):
         self.data = {**self.data, "records": [r for r in self.data["records"] if r["key"] in (_D1, _D2)]}
         _record(self.data, _D1).update(status="승인", detail=f"예전 메모 · 대체: {decoy}")
         del _record(self.data, _D1)["replaced_by"]
-        with patch("ledger.flows.append_entry", side_effect=OSError("disk full")):
+        with patch("ledger.records.RepoLedgerStore.add_history", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.apply()  # D1의 절만 Plane에 남는다
         self.state_path.unlink(missing_ok=True)
@@ -517,7 +517,7 @@ class IdRecoveryTest(_ApplyCase):
     def test_original_id_with_markup_characters_is_still_recognised(self) -> None:
         key = f"{_P}/D<9>&x"
         self.data["records"] = [_decision(key, "2026-11-20", "승인", "표시 문자가 든 ID")]
-        with patch("ledger.flows.append_entry", side_effect=OSError("disk full")):
+        with patch("ledger.records.RepoLedgerStore.add_history", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.apply()  # Plane 절만 남는다: 절에서 표지를 알아봐야 한다
         self.state_path.unlink(missing_ok=True)
