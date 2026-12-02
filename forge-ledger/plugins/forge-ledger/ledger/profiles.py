@@ -149,7 +149,7 @@ def render_instruction(template: str, kind: str, repo: str) -> str:
 
 
 def render_search_hint(instructions: Instructions, repo: str) -> str:
-    result = render_instruction(instructions.search, "", repo)
+    result = render_instruction(instructions.search, "결정과 사실", repo)
     _line(result, "instructions.search")
     if len(result) > 512:
         raise ValueError("invalid length: instructions.search")

@@ -132,6 +132,40 @@ rules:
             settings = resolve_settings(root, {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(profile)})
             self.assertEqual(settings.search_line, f"find {root.name}")
 
+    def test_search_kind_is_rendered_once_for_settings_and_memory_store(self):
+        from ledger.records import AgentMemoryStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = root / "profiles.yml"
+            profile.write_text(
+                f"""profiles:
+  mem:
+    storage: agent-memory
+    worklog: off
+    tracker:
+      kind: plane
+    forge:
+      kind: gitea
+    instructions:
+      record: ["기록"]
+      search: "{{kind}} 찾기 {{repo}}"
+rules:
+  - path: {root}
+    profile: mem
+""",
+                encoding="utf-8",
+            )
+            env = {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+            for name in ("sample", "{kind}"):
+                with self.subTest(name=name):
+                    repo = root / name
+                    repo.mkdir()
+                    settings = resolve_settings(repo, env, exact_root=True)
+                    expected = f"결정과 사실 찾기 {name}"
+                    self.assertEqual(settings.search_line, expected)
+                    self.assertEqual(AgentMemoryStore(name, settings.instructions).search_hint(), expected)
+
     def test_config_errors_and_exact_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
