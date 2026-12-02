@@ -149,13 +149,20 @@ class StopHookTest(unittest.TestCase):
             repo.mkdir()
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
         profile = self.path / "profiles.yml"
-        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile),
-               "FORGE_LEDGER_STATE_DIR": str(self.path / "main-state"), "CLAUDE_PROJECT_DIR": str(session)}
+        env = {
+            **self.env,
+            "FORGE_LEDGER_PROFILES_FILE": str(profile),
+            "FORGE_LEDGER_STATE_DIR": str(self.path / "main-state"),
+            "CLAUDE_PROJECT_DIR": str(session),
+        }
 
         def run(values: dict) -> tuple[int, str]:
             stderr = io.StringIO()
-            with (patch("sys.stdin", io.StringIO(json.dumps(self.payload))),
-                  patch.dict("os.environ", values, clear=True), redirect_stderr(stderr)):
+            with (
+                patch("sys.stdin", io.StringIO(json.dumps(self.payload))),
+                patch.dict("os.environ", values, clear=True),
+                redirect_stderr(stderr),
+            ):
                 rc = stop.main()
             return rc, stderr.getvalue()
 
@@ -187,8 +194,12 @@ class StopHookTest(unittest.TestCase):
         future_ledger_rc, _ = run(env)
         self.assertEqual((broken_ledger_rc, future_ledger_rc), (2, 2))
         write_profile("off", "off")
-        with (patch("ledger.settings._git") as git, patch.object(stop, "LocalLog") as local_factory,
-              patch("ledger.factory.make_tracker") as tracker, patch("ledger.factory.make_forge") as forge):
+        with (
+            patch("ledger.settings._git") as git,
+            patch.object(stop, "LocalLog") as local_factory,
+            patch("ledger.factory.make_tracker") as tracker,
+            patch("ledger.factory.make_forge") as forge,
+        ):
             future_off_rc, _ = run(env)
             self.assertEqual(local_factory.call_count, 0)
             tracker.assert_not_called()
