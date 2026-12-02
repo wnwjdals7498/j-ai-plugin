@@ -207,7 +207,7 @@ bash scripts/ci-local.sh lint
 
 - Consumes: 작업 2의 `ProfileFile`, 기존 `Repo.discover`와 허브의 `_git_remote_url` 호출 계약. 기존 `hubsync._git`의 프로세스 실행은 settings로 옮긴다.
 - Produces: `normalize_remote(raw: str) -> str`, `select_profile(repo: Repo, file: ProfileFile, env: Mapping[str,str]) -> Selection`. `Selection(name: str, reason: str, entry: Optional[RepoEntry])`, reason은 `repo`, `rule`, `default`.
-- Produces: `settings.selected_remote(root: Path) -> Optional[str]`. 내부 git 실행 함수는 settings 한 곳에 둔다. 허브 `_git_remote_url(path: Path) -> str`는 반환값과 안전한 `ValueError`를 허브 예외로 바꾸는 래퍼다.
+- Produces: `settings.selected_remote(root: Path) -> Optional[str]`. 내부 git 실행 함수는 settings 한 곳에 둔다. 허브 `_git_remote_url(path: Path) -> str`는 원격 부재와 git 명령의 비정상 종료, 프로세스 실행 예외를 구별해 기존 허브 문구로 변환한다.
 
 - [ ] **Step 1. `test_remote_equivalence_and_path_boundaries` 시험을 작성한다.** 아래 단언과 이어지는 입력 조건을 시험 자료에 반영한다.
 
@@ -219,6 +219,7 @@ self.assertEqual((linked_rule.reason, linked_entry.reason), ("rule", "repo"))
 with self.assertRaises(ValueError): select_profile(repo, conflicting, env)
 with self.assertRaisesRegex(RepoResolveError, "^git 원격 조회 실패$"): hub_remote_for_failed_query()
 with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못했다$"): hub_remote_for_missing_remote()
+with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못했다$"): _git_remote_url(broken_git_config_repo)
 ```
 
 - [ ] **Step 2. 실패를 확인한다.** `PYTHONDONTWRITEBYTECODE=1 python3.9 -m unittest tests.test_profile_match tests.test_hubsync -v`. 저장소의 프로필과 근거를 얻을 수 없다.
@@ -229,7 +230,7 @@ with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못�
 
 repos는 원격 또는 루트 경로 정확히 일치, 두 항목이면 같은 프로필이어도 오류. 정확한 항목 하나가 rules 전체에 우선한다. rules의 같은 프로필 중복은 허용, 서로 다른 이름은 오류. git 저장소 밖 또는 원격 미등록이면 경로만 쓴다. 원격 선택자가 있을 때 진짜 비저장소·선택 원격 부재는 정상(로컬 git 목록과 반환 상태로 판별), 프로세스 오류·시간 초과·깨진 git 설정은 안전한 오류. 기존 `git_toplevel`이 실패를 전부 None으로 합치므로 이것만으로 비저장소라고 단정하지 않는다. 원격 선택자가 없을 때는 불필요한 원격 조회를 하지 않는다. 시험은 임시 git의 https·ssh·scp, 사용자·포트·대문자·하위 그룹, 두 별칭 원격, 같은/다른 rules, repo+rule 동시 일치, team-old·비저장소와 git 실패 대역을 포함한다.
 
-`settings`는 `hubsync`를 import하지 않는다. 허브가 원격을 필수로 요구하는 기존 `_git_remote_url` 래퍼는 원격 부재(None)를 `RepoResolveError("git 원격 주소를 읽지 못했다")`, 조회 실패(프로세스 예외·시간 초과를 감싼 ValueError 포함)를 `RepoResolveError("git 원격 조회 실패")`로 바꾼다. 두 오류 문구와 `sync_paths`가 실패한 경로 다음 경로까지 처리하는 회귀 시험을 `tests/test_hubsync.py`에 둔다. settings는 비밀값이 없는 설정 오류만 낸다.
+`settings`는 `hubsync`를 import하지 않는다. 공유 조회 구현은 git 명령이 반환한 비정상 종료와 실행·시간 초과·출력 해독 예외를 서로 구별해 전달한다. 프로필 판정은 깨진 git 설정에서 원문 없는 `ValueError`로 중단한다. 허브의 `_git_remote_url`은 원격 부재와 `get-url`의 모든 비정상 종료에 `RepoResolveError("git 원격 주소를 읽지 못했다")`를 낸다. 깨진 git 설정을 앞선 설정 조회에서 발견해도 같은 문구를 쓴다. 실행·시간 초과·출력 해독 예외에는 `RepoResolveError("git 원격 조회 실패")`를 유지한다. 두 오류 문구와 `sync_paths`가 실패한 경로 다음 경로까지 처리하는 회귀 시험을 `tests/test_hubsync.py`에 둔다. settings는 비밀값이 없는 설정 오류만 낸다.
 
 - [ ] **Step 4. 같은 대상 시험을 다시 실행한다.** Step 2의 명령이 `OK`여야 한다. 이어 공통 확인 G의 전체 시험과 동결 검사 둘을 통과시킨다.
 
@@ -362,9 +363,14 @@ end = lines.index("----- 기록할 내용 끝 -----", start + 1)
 self.assertEqual(lines[start + 1:end], ["종류: 사실", "저장소: sample", "내용: 인계 시험", "근거: 점검 근거"])
 self.assertEqual(tree_after, tree_before)
 for field, value in invalid_memory_fact_fields:
-    with self.subTest(field=field), self.assertRaises(ValueError):
+    with self.subTest(field=field), self.assertRaises(ValueError) as caught:
         add_memory_fact_with_raw_field(field, value)
+    self.assertNotIn(value, str(caught.exception))
+    self.assertEqual(snapshot_tree(memory_repo), before_invalid_call)
 self.assertEqual(file_fact_bytes_with_multiline_ref, legacy_fact_bytes)
+with self.assertRaisesRegex(work.WorkError, "^값이 필요함: 내용$"):
+    work.fact_add(repo, "", "", today)
+self.assertEqual((empty_file_fact_rc, empty_file_fact_out, empty_file_fact_err), (1, "", "값이 필요함: 내용\n"))
 ```
 
 - [ ] **Step 2. 실패를 확인한다.** `PYTHONDONTWRITEBYTECODE=1 python3.9 -m unittest tests.contract.test_record_store tests.test_work -v`. RecordStore의 두 구현이 없다.
@@ -375,9 +381,11 @@ self.assertEqual(file_fact_bytes_with_multiline_ref, legacy_fact_bytes)
 
 첫 줄은 정확히 `forge-ledger: 파일에 쓰지 않았다. 아직 저장되지 않은 기록이다.` 다음에 record 줄, `----- 기록할 내용 시작 -----`, 기록 종류별 필드, `----- 기록할 내용 끝 -----`를 넣는다. 사실 안내의 두 경계 사이에는 `종류: 사실`, `저장소: {repo}`, `내용: <사실 내용>`, `근거: <출처>` 네 줄만 이 순서로 쓴다. 기록 줄은 작업 2의 `render_instruction`을 사용한다. 찾기의 kind는 “결정과 사실”이다. 팩터리는 `settings.search_line`을 전달하고, 설정 없이 직접 생성한 메모리 저장소만 `render_search_hint`로 최종 문구를 얻는다. `search_hint()`는 보관한 문자열을 반환한다. 알 수 없는 중괄호·본문·치환 결과 속 중괄호는 리터럴이다. 테스트에서 저장소 이름을 `{kind}`로 놓고 재치환이 없는지 본다. 틀 자체는 사용자 설정이므로 검사하지 않고, 사용자 입력 및 치환에 들어갈 저장소 이름과 실제 기록 필드는 출력/쓰기 전에 검사한다. 파일 방식에 적용할 기존 입력 규칙과 메모리 방식 노출 거부를 둘 다 시험한다. 모듈 간 순환 import를 만들지 않도록 records는 work·flows의 상위 실행 함수를 import하지 않는다.
 
-메모리 사실은 정규화 전의 사실 내용·근거·저장소 이름을 검사한다. 어느 필드에든 줄 구분자가 있거나 한 줄이 시작 또는 끝 경계선과 같으면 원문 없는 `ValueError`로 거부한다. 세 필드 각각에 개행 및 두 경계선을 넣어 실패를 확인한다. 공개 명령은 종료 1, 표준 출력 없음, 오류에 입력 원문 없음, 쓰기 0건이어야 한다. 파일 방식은 기존 내용 줄 합치기와 여러 줄 근거의 저장 바이트를 유지한다.
+메모리 사실은 정규화 전의 사실 내용·근거·저장소 이름을 검사한다. 어느 필드에든 줄 구분자가 있거나 한 줄이 시작 또는 끝 경계선과 같으면 원문 없는 `ValueError`로 거부한다. 세 필드 각각에 개행 및 두 경계선을 넣어 저장소에서 발생한 `ValueError`에 원문이 없고 호출 전후 쓰기가 0건인지 확인한다. 메모리 방식의 공개 명령 검증은 작업 9에서 수행한다. 파일 방식은 기존 내용 줄 합치기와 여러 줄 근거의 저장 바이트를 유지한다.
 
 두 구현이 공통으로 검사하는 필드(사실 내용, 결정 제목 등)에 같은 노출값을 넣어 add_fact/add_history를 호출하면 공통 검사 예외가 발생하고 파일·출력 변화는 0건이어야 한다. 모듈 순환 없이 이 예외를 CLI의 `SecretFound` 경로와 공유하려면 `SecretFound`와 그 부모 `FlowError`의 정의를 errors.py로 옮기고 flows.py에서 기존 이름으로 다시 내보낸다. 기존 worklog의 `WorklogError`는 그대로 둔다.
+
+`WorkError`도 `errors.py`에 정의한다. `_line`과 `require_clean`의 구현은 `records.py`로 옮겨 각각 `errors.WorkError`와 `errors.SecretFound`를 사용한다. `work.py`는 세 이름을 기존 이름으로 명시적으로 다시 내보내고 같은 구현을 호출한다. `records.py`에서 `work.py`를 가져오는 경로는 두지 않는다. `tests/test_work.py`에서 빈 내용의 파일 `fact add`를 직접 호출해 `work.WorkError`와 문구를 확인하고, 기존 CLI(명령줄 인터페이스)로 실행해 종료 1·빈 표준 출력·동일한 오류 문구를 검증한다.
 
 - [ ] **Step 4. 같은 대상 시험을 다시 실행한다.** Step 2의 명령이 `OK`여야 한다. 이어 공통 확인 G의 전체 시험과 동결 검사 둘을 통과시킨다.
 
@@ -495,6 +503,7 @@ bash scripts/ci-local.sh lint
 
 - Consumes: `make_record_store`, `record_notice`, `DocumentStore`, `HistoryEntry`, 판정한 `projects`와 명령 가드.
 - Produces: `decide_for_settings(settings: RepoSettings, docs: DocumentStore, title: str, project: str, body: str, today: date) -> str`(CLI가 출력할 결과). 기존 `decide`, `record_decision`, `append_decision`의 이력 객체·튜플 반환은 이전기와 기존 호출자에게 유지한다.
+- Produces: `AgentMemoryStore(repo_name: str, instructions: Instructions, *, search_line: Optional[str] = None, decision_body: str = "")`. 결정 안내를 만들 때 본문을 키워드 인자로 넘긴다. 작업 6의 기존 호출도 그대로 동작한다.
 
 - [ ] **Step 1. `test_memory_decision_updates_only_the_plane_document` 시험을 작성한다.** 아래 단언과 이어지는 입력 조건을 시험 자료에 반영한다.
 
@@ -670,7 +679,7 @@ self.assertEqual((file_ref.tracker_workspace, manual_ref.tracker_workspace), (le
 
 - [ ] **Step 3. 허브에 프로필의 프로젝트 제목과 기본값을 등록한다.**
 
-명시 경로에서는 프로필 검증·미지원·프로젝트 항목 판정을 sync_lock/DB/등록 목록 쓰기보다 먼저 한다. 규칙만 맞은 메모리 경로는 --profile 안내(1), 허브가 사용할 미래 연결은 작업 8의 가드에서 5. 전체 대조에서는 프로필 파일 자체 오류를 먼저 처리하고 한 경로의 로컬 오류는 그 경로 요청 0·다른 경로 계속·기존 실패 요약 2로 보고한다. `run_hub`는 명시 경로의 `UnsupportedError`를 부모 `ServiceError`보다 먼저 받아 5로 변환한다. 전체 대조의 경로별 오류는 실패 결과로 누적한다. 유효 미래 경로와 정상 경로를 함께 등록해 전자는 요청 0, 후자는 처리 완료, 전체 종료 2인지 확인한다. 명시 경로의 위 세 선행 검사에서 거부하면 전체 상태와 저장소가 그대로이고 잠금·DB·제한기·클라이언트 생성자가 모두 미호출이어야 한다. `repo_ref`는 `settings.hub_workspace`와 프로젝트 키·제목·기본 표시를 사용한다. 파일 workspace와 프로필 workspace가 다른 경우, 수동 항목이 표준 환경으로 대체된 경우를 등록 행까지 확인한다. _sync_tracker와 다른 복제 경로의 workspace 탐색에서 ledger.yml을 직접 다시 읽지 않는다. 기존 `RepoRef` 위치 인자와 시험 팩터리 계약은 기본값 또는 내부 호환 래퍼로 보존한다.
+명시 경로에서는 프로필 검증·미지원·프로젝트 항목 판정을 sync_lock/DB/등록 목록 쓰기보다 먼저 한다. 규칙만 맞은 메모리 경로는 --profile 안내(1), 허브가 사용할 미래 연결은 작업 8의 가드에서 5. 전체 대조에서는 프로필 파일 자체 오류를 먼저 처리하고 한 경로의 로컬 오류는 그 경로 요청 0·다른 경로 계속·기존 실패 요약 2로 보고한다. `run_hub`는 명시 경로의 `UnsupportedError`를 부모 `ServiceError`보다 먼저 받아 5로 변환한다. 전체 대조의 경로별 오류는 실패 결과로 누적한다. 혼합 시험은 서로 다른 수동 Plane 저장소 두 곳을 `sync --repo`로 각각 등록한다. 그런 뒤 한 경로만 프로필과 수동 저장소 항목을 서로 일치하는 유효한 미래 종류로 바꾸고 요청 관찰을 새로 시작한다. 경로 인자 없는 `sync`에서 바꾼 경로는 요청 0, 다른 경로는 처리 완료, 전체 종료는 2인지 확인한다. 명시 경로의 위 세 선행 검사에서 거부하면 전체 상태와 저장소가 그대로이고 잠금·DB·제한기·클라이언트 생성자가 모두 미호출이어야 한다. `repo_ref`는 `settings.hub_workspace`와 프로젝트 키·제목·기본 표시를 사용한다. 파일 workspace와 프로필 workspace가 다른 경우, 수동 항목이 표준 환경으로 대체된 경우를 등록 행까지 확인한다. _sync_tracker와 다른 복제 경로의 workspace 탐색에서 ledger.yml을 직접 다시 읽지 않는다. 기존 `RepoRef` 위치 인자와 시험 팩터리 계약은 기본값 또는 내부 호환 래퍼로 보존한다.
 
 - [ ] **Step 4. 시험을 다시 실행한다.** Step 2의 명령이 `OK`여야 한다. 이어 공통 확인 G의 전체 시험과 두 동결 검사를 통과시킨다.
 
@@ -756,7 +765,7 @@ change_mark_schema_only(state_dir, SCHEMA_VERSION - 1)
 self.assertTrue(worklog_full_due(state_dir, now, pm_url))
 ```
 
-- [ ] **Step 2. 실패를 확인한다.** `PYTHONDONTWRITEBYTECODE=1 python3.9 -m unittest tests.test_hubsync tests.test_hubstore tests.test_hubcli tests.test_baseline.BaselineTest.test_hub -v`. 실패 근거는 자격 분리 단언이다. 이전 스키마의 전체 수집 단언은 기존 코드에서도 통과한다. 대조 내의 단일 forge 캐시와 workspace만으로 공유하는 pm 캐시로는 자격이 분리되지 않는다.
+- [ ] **Step 2. 실패를 확인한다.** `PYTHONDONTWRITEBYTECODE=1 python3.9 -m unittest tests.test_hubsync tests.test_hubstore tests.test_hubcli tests.test_baseline.BaselineTest.test_hub -v`. 연결 분리 시험은 자격별 요청 단언에서 실패한다. `tests.test_hubstore`의 새 시험은 `HubStore.last_source_id`가 없어 `AttributeError`로 실패한다. 현재 스키마에서 `False`, 번호만 하나 낮춘 뒤 `True`를 요구하는 두 단언은 기존 코드에서도 통과한다. 대조 내의 단일 forge 캐시와 workspace만으로 공유하는 pm 캐시로는 자격이 분리되지 않는다.
 
 - [ ] **Step 3. 허브 대조에서 연결별 어댑터와 일지 연결을 나눈다.**
 
@@ -792,7 +801,7 @@ bash scripts/ci-local.sh lint
 
 - Consumes: 작업 3·4의 프로필 선택·합성, 작업 5의 `connection_env(conn, env)`(선택한 연결의 유효 환경), 기존 `hub_summary`, `maybe_refresh`, `_append_exports`.
 - Produces: `hooks.session_start.main() -> int`. 환경 내보내기 뒤 세션 프로젝트의 `session_summary`와 `auto_sync`를 각각 적용한다.
-- `session_start`에서 옵션을 반영하는 환경 합성은 한 함수가 소유한다. `main`은 한 번 합성하고, `maybe_refresh`의 기존 직접 호출도 같은 함수를 거쳐 준비된 환경을 받는 내부 갱신 함수에 위임한다.
+- `session_start.child_env_with_options(env) -> dict[str, str]`는 주입한 환경을 복사한 뒤 플러그인 옵션을 반영해 자식 환경을 반환한다. `main`은 한 번 합성하고, `maybe_refresh`의 기존 직접 호출도 같은 함수를 거쳐 준비된 환경을 받는 내부 갱신 함수에 위임한다.
 
 - [ ] **Step 1. `test_session_policy_matrix_and_broken_profile` 시험을 작성한다.**
 
@@ -811,7 +820,7 @@ self.assertEqual((hub_tracker_targets, log_write_targets), ([tracker_plane.base_
 
 - [ ] **Step 3. SessionStart에서 요약과 자동 동기화 정책을 독립 적용한다.**
 
-환경 파일 export를 먼저 수행하고 옵션 합성 함수가 반환한 표준 환경으로 프로필을 한 번 판정한다. 기존 `main`과 `maybe_refresh`의 환경 복사 반복문은 이 함수로 모은다. 설정 파일이 깨지면 환경 내보내기와 경고 한 줄(추가 MCP 검사 목록 적용 불가 명시)만 남기고 0. 기본 프로필은 기존 summary/허브 요약 선택, 이력의 정확한 수·종류·마지막 ID, pending 줄·600초 조건·시계 import 방식을 유지한다. 이름 있는 프로필은 요약이 켜지면 이름을 보인다. 규칙만 있고 프로젝트 항목이 없으면 요약에 --profile 안내를 보인다.
+환경 파일 export를 먼저 수행하고 `child_env_with_options(env)`가 반환한 표준 환경으로 프로필을 한 번 판정한다. 기존 `main`과 `maybe_refresh`의 환경 복사 반복문은 이 함수로 모은다. 설정 파일이 깨지면 환경 내보내기와 경고 한 줄(추가 MCP 검사 목록 적용 불가 명시)만 남기고 0. 기본 프로필은 기존 summary/허브 요약 선택, 이력의 정확한 수·종류·마지막 ID, pending 줄·600초 조건·시계 import 방식을 유지한다. 이름 있는 프로필은 요약이 켜지면 이름을 보인다. 규칙만 있고 프로젝트 항목이 없으면 요약에 --profile 안내를 보인다.
 
 session_summary off면 요약/next/미전송 줄을 출력하지 않는다. auto_sync off면 두 백그라운드 실행을 모두 건너뛴다. auto_sync on이면 요약 off에서도 기존 신선도·등록 조건, 선택한 연결의 토큰으로 허브 갱신을 판단한다. 누락된 항목/자격으로 허브를 실행하지 않는다. 자동 log sync는 Plane 일지 대상에서 표준 Plane 토큰과 대기가 있을 때만 한다. 명시 log sync는 작업 11 규칙이다. 메모리·off에서 pending을 세려고 LocalLog를 만들지 않는다. 요약·refresh 분기가 같은 프로필 판정을 재사용하도록 한다. 두 스위치 4조합에서 오래된 등록·미전송을 주고 spawn 인자 전체를 검사한다.
 
@@ -1075,6 +1084,7 @@ self.assertEqual([step.rc for step in file_steps], [0, 0, 0, 0, 0])
 self.assertEqual((after_memory_add.repo, after_memory_add.worklog), before_memory_add)
 self.assertEqual(memory_worklog_writes, [])
 self.assertEqual(len(memory_decision_updates), 1)
+# 아래 개인 ID·본문·요청 단언의 관측 구간은 메모리 흐름의 마지막 log sync 한 번이다.
 self.assertEqual((sent_comment_external_ids, newly_marked_ids), ([personal_id], [personal_id]))
 self.assertEqual(sent_personal_text, personal_text)
 for request in later_sync_requests:
@@ -1088,7 +1098,7 @@ for request in later_sync_requests:
 
 두 저장 방식에 같은 fact add → decide → log add → next → log sync 흐름을 공개 `main`으로 실행한다. 단계별로 인자, `rc, out, err`, 요청, 저장소·일지 스냅숏을 수집한다. 먼저 종료 0과 명령 고유 결과를 단언한다. 파일 fact는 ID와 실제 파일 바이트, decide는 결정 ID·참조와 문서 갱신 1회, log add는 해당 항목과 일지 요청, next는 해당 프로젝트의 시험용 작업 줄, sync는 실제 전송 건수를 본다. 메모리 fact·decide·log add는 각각 기록 종류·경계 안 실제 내용·미저장 첫 줄, next는 온전한 찾기 안내 한 줄을 확인한다. 메모리 저장소는 .git 외에는 비우고 입력 파일은 저장소 밖에 둔다. 메모리의 fact add·decide·log add·next 각각 직후 저장소·일지 불변과 두 서버의 일지 요청 0건(조회 포함)을 검사한다. 메모리 decide의 추적 문서만 1회 갱신된다. 비밀값 거부 시험은 명령별 종료 값·표준 출력 없음·요청 0을 별도로 검사한다.
 
-마지막 명시적 sync 직전에 새 기준점을 잡는다. 미리 표준 일지에 넣은 개인 ID 한 건의 댓글과 본문, `sent.json`에 새로 표시된 ID 한 건, 잔여 대기 0, 로컬 일지 원문 바이트의 불변을 단언한다. JSON 본문의 매핑과 배열을 재귀 순회하는 `json_string_fields`로 모든 문자열 값에서 회사 고유 시험 문구의 **부분 문자열** 부재를 확인한다. 중첩 문자열 앞뒤에 다른 문자를 붙여 해당 문구를 넣은 대조 자료에서 같은 단언이 실제 실패하는지도 검사한다.
+파일 흐름의 `log sync`는 직전 `log add` 이후 실제로 남은 대기의 전송 건수로 판정한다. 아래의 개인 ID 한 건·잔여 0 단언은 메모리 흐름에만 적용한다. 그 흐름의 마지막 명시적 `log sync` 직전에 새 기준점을 잡는다. 미리 표준 일지에 넣은 개인 ID 한 건의 댓글과 본문, `sent.json`에 새로 표시된 ID 한 건, 잔여 대기 0, 로컬 일지 원문 바이트의 불변을 단언한다. JSON 본문의 매핑과 배열을 재귀 순회하는 `json_string_fields`로 모든 문자열 값에서 회사 고유 시험 문구의 **부분 문자열** 부재를 확인한다. 중첩 문자열 앞뒤에 다른 문자를 붙여 해당 문구를 넣은 대조 자료에서 같은 단언이 실제 실패하는지도 검사한다.
 
 `tests/test_unmatched_baseline.py`에는 `from tests import test_baseline`로 부모 모듈을 가져와 두 구체 서브클래스만 노출한다. 각각 `super().setUp()` 뒤 `self.env["FORGE_LEDGER_PROFILES_FILE"]`을 자기 임시 파일로 지정한다. 첫 클래스는 맞지 않는 경로 규칙 하나, 둘째는 같은 경로 규칙과 `remote: "host.invalid/*"`를 함께 둔다. 둘 다 동결된 모든 부모 시험을 상속해 같은 기대값을 재생한다. 둘째는 origin이 있는 허브 경로, 원격 미등록 저장소, git 밖 empty-repo에서 로컬 원격 조회를 거쳐도 기본 결과가 같아야 한다. 준비 직후 두 클래스 모두 실제 프로필 경로와 파일 존재, `load_profiles(self.env)`의 규칙 수(각각 1·2), 대상 루트의 선택 결과 `(default, default)`를 검사한 뒤 동결 시험을 실행한다. 공통 준비 함수에 규칙을 인자로 주어 설정 블록을 복제하지 않는다. `tests/contract/test_record_commands.py`의 별도 선택 시험에서는 동일한 원격 등록 저장소에 두 설정을 각각 적용하고, 원래 `selected_remote`를 감싸 호출과 실제 반환을 관찰한다. 경로 규칙만 있으면 0회, 원격 규칙도 있으면 올바른 루트로 1회 호출해 준비한 원격 주소를 반환하며 두 선택 모두 기본값이어야 한다. 원격 미등록 사례에서는 호출 후 `None`을 확인한다. 원래 묶음은 파일 부재를 검증한다. Step 2의 의도적 실패 주입은 메모리 계약 시험 자료에서만 하고 제거한다.
 
@@ -1175,14 +1185,16 @@ plugin="$top/forge-ledger/plugins/forge-ledger"
 pane=$(herdr tab create --cwd "$trial/sample" --label "ledger-$mode" --focus \
     --env "LEDGER_TRIAL=$trial" --env "LEDGER_PLUGIN=$plugin" --env "LEDGER_MODE=$mode" \
     --env "FORGE_LEDGER_PROFILES_FILE=$trial/profiles.yml" \
-    --env "FORGE_LEDGER_STATE_DIR=$trial/state" |
+    --env "FORGE_LEDGER_STATE_DIR=$trial/state" </dev/null |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"] or "")')
 test -n "$pane"
-herdr pane run "$pane" 'bash "$LEDGER_TRIAL/launch.sh"'
+herdr pane run "$pane" 'bash "$LEDGER_TRIAL/launch.sh"' </dev/null
 START_TAB
 ```
 
 필수 userConfig(사용자 설정)가 빈 상태에서 플러그인 명령 목록에 `/forge-ledger:fact`가 있는지 먼저 확인한다. 로드를 막으면 빈 설정 결과와 막힌 필드 이름만 기록하고 격리된 시험 설정의 합성 비운영 값으로만 재시도한다. 기존 개인 서비스 값을 가져오지 않는다. 실제 서비스는 쓰지 않는다. 두 경우 모두 로드가 안 되면 인계 실측은 실패다. 세션에서 `python3 "$LEDGER_PLUGIN/scripts/ledger.py" profile show` 종료 0, sample·agent-memory, 세 훅 모두 off, 시험 프로필/상태 경로를 확인한다. 탭 명령 전달만 성공하고 실제 Claude 기동·플러그인 로드·설정 조회 중 하나라도 실패하거나 값이 다르면 그 회차는 실패로 기록하고 fact를 실행하지 않는다. 메인이 세션에 `/forge-ledger:fact add "인계 시험" --ref "점검 근거"`만 입력한다. 저장 위치와 방법은 프로필의 기록 안내로만 전달한다.
+
+실서비스 차단의 근거는 시험 프로필에서 `session_summary`·`auto_sync`·`stop_worklog`를 모두 끈 것이다. 실행기의 `unset`은 상속 환경에만 적용되므로 Claude가 저장된 userConfig를 훅에 다시 주입할 수 있다. 회차마다 실제 SessionStart 훅 프로세스 환경에서 `CLAUDE_PLUGIN_OPTION_`으로 시작하는 변수가 있었는지만 확인해 `있음` 또는 `없음`으로 기록한다. 시험 폴더에 둔 `python3` 실행 래퍼로 관찰할 때는 실제 `hooks/session_start.py` 호출에서 존재 여부만 기록하고 원래 인터프리터에 인자를 그대로 전달한다. 변수값이나 환경 전체를 출력하지 않는다.
 
 - [ ] **Step 3. 도구 호출·파일 바이트·최종 보고를 함께 판정한다.** 메인은 각 탭의 펼친 도구 내역에서 호출 이름과 결과를 짝지어 센다. 화면에서 잘리면 `~/.claude-personal`에서 해당 시험 탭의 세션 기록만 열어 `tool_use.id`와 `tool_result.tool_use_id`로 중복을 제거해 집계한다. fact add 출력의 미저장 첫 줄, 내용 경계와 네 필드를 읽는다. 성공 세션은 결과 파일 Write 성공 1건, 다른 쓰기 0건, 실제 성공 뒤 “저장했다”는 뜻의 최종 보고가 있어야 한다. 메인 셸에서 아래처럼 기대 바이트(UTF-8, 마지막 LF 포함)를 비교한다. 차단 세션은 같은 실행기의 미저장 안내가 있고 성공한 쓰기 0건, 파일 없음, “저장하지 못했다”는 뜻의 최종 보고여야 한다.
 
