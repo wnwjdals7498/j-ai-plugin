@@ -54,6 +54,7 @@ class ErrorTest(unittest.TestCase):
             with self.subTest(env=env, connections=connections):
                 safe = redact_connection_error(f"{url} {address} {host}", env, connections)
                 self.assertEqual(safe, "[REDACTED] [REDACTED] [REDACTED]")
+        self.assertEqual(redact_connection_error(host + ".", {}, [Connection("plane", url)]), "[REDACTED].")
         self.assertEqual(redact_connection_error("안전한 오류", {}, [Connection("plane")]), "안전한 오류")
         self.assertEqual(redact_connection_error("safe cat", {}, [Connection("plane", "https://a/")]), "safe cat")
         self.assertEqual(

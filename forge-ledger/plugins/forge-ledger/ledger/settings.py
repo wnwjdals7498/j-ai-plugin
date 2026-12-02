@@ -24,6 +24,7 @@ from ledger.profiles import (
     render_search_hint,
 )
 from ledger.ratelimit import default_state_dir
+from ledger.errors import UnsupportedError
 
 
 @dataclass(frozen=True)
@@ -177,11 +178,16 @@ def _read_config(path: Path) -> Optional[str]:
                 raise ValueError("repository config is not a regular file")
             return stream.read().decode("utf-8")
     except (OSError, UnicodeError):
-        raise ValueError("cannot read repository config") from None
+        raise ValueError("cannot read repository config: .ledger/ledger.yml") from None
 
 
 def resolve_settings(
-    start: Path, env: Mapping[str, str], *, exact_root: bool = False, strict_config: bool = False
+    start: Path,
+    env: Mapping[str, str],
+    *,
+    exact_root: bool = False,
+    strict_config: bool = False,
+    defer_default_config_errors: bool = False,
 ) -> RepoSettings:
     repo = Repo.at(start) if exact_root else Repo.discover(start, strict_config=strict_config)
     profiles = load_profiles(env)
@@ -202,16 +208,20 @@ def resolve_settings(
             projects = selection.entry.projects
             workspace = tracker_conn.workspace
     else:
-        text = _read_config(path)
-        if text is not None:
-            config = load_settings_config_text(text)
-            tracker, forge = config.tracker, config.forge
-            if selection.name != "default" and (
-                tracker != profile.tracker_conn.kind or forge != profile.forge_conn.kind
-            ):
-                raise ValueError("repository config conflicts with profile")
-            projects = tuple(config.projects)
-            workspace = config.workspace
+        try:
+            text = _read_config(path)
+            if text is not None:
+                config = load_settings_config_text(text)
+                tracker, forge = config.tracker, config.forge
+                if selection.name != "default" and (
+                    tracker != profile.tracker_conn.kind or forge != profile.forge_conn.kind
+                ):
+                    raise ValueError("repository config conflicts with profile")
+                projects = tuple(config.projects)
+                workspace = config.workspace
+        except (ValueError, OSError):
+            if not defer_default_config_errors or selection.name != "default":
+                raise
     if tracker_conn.kind != tracker:
         tracker_conn = Connection(kind=tracker)
     forge_conn = profile.forge_conn if profile.forge_conn.kind == forge else Connection(kind=forge)
@@ -240,3 +250,16 @@ def resolve_settings(
         default_state_dir(env),
         selection.entry is not None,
     )
+
+
+def guard_command(settings: RepoSettings, command: str, subcommand: str) -> None:
+    name = f"{command} {subcommand}" if subcommand else command
+    if settings.storage == "agent-memory" and (
+        command == "plan" or (command == "migrate" and subcommand in {"preview", "apply"})
+    ):
+        raise UnsupportedError(f"지원하지 않음: agent-memory 저장 방식에서는 'ledger {name}'을 지원하지 않습니다")
+    if settings.tracker == "linear" and (
+        command in {"plan", "decide", "work", "next", "init"}
+        or (command == "migrate" and subcommand in {"preview", "apply"})
+    ):
+        raise UnsupportedError(f"지원하지 않음: Linear 프로젝트에서는 'ledger {name}'을 아직 지원하지 않습니다")

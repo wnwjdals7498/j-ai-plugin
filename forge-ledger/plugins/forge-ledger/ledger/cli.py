@@ -12,15 +12,15 @@ from ledger import flows, work
 from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
 from ledger.config import load_config
-from ledger.errors import ConflictError, ServiceError, UnsupportedError
+from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
 from ledger.hubcli import HUB_COMMANDS, add_hub_parsers, run_hub
 from ledger.logcli import add_log_parser, run_log
 from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
 from ledger.factory import make_tracker
-from ledger.plane_documents import PlaneDocuments
+from ledger.documents import UnitDocSource
 from ledger.secrets import find_secrets
-from ledger.settings import resolve_settings
+from ledger.settings import guard_command, resolve_settings
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "skills" / "ledger-plan" / "templates"
 
@@ -207,7 +207,7 @@ def _render_check_table(report: CheckReport) -> str:
 
 def _run_plan_check(
     repo: flows.Repo,
-    source: PlaneDocuments,
+    source: UnitDocSource,
     project: Optional[str],
     as_json: bool,
     token: Optional[str],
@@ -275,6 +275,11 @@ def main(
             _emit_error(str(exc), token)
             return 1
 
+    connections = []
+
+    def emit(message: str) -> None:
+        _emit_error(redact_connection_error(message, effective_env, connections), token)
+
     try:
         if args.command == "profile":
             settings = resolve_settings(Path(args.repo) if args.repo else Path.cwd(), effective_env)
@@ -290,22 +295,23 @@ def main(
             print(f"설정 파일: {settings.config_path if settings.config_path is not None else '미지정'}")
             print(f"상태 폴더: {settings.state_dir}")
             return 0
-        if args.command == "init" and args.repo:
-            repo = flows.Repo.at(Path(args.repo))  # `.ledger/`를 새로 만들 곳이라 위로 찾지 않는다
-        else:
-            repo = flows.Repo.discover(
-                Path(args.repo) if args.repo else Path.cwd(), strict_config=args.command == "work"
-            )
+        start = Path(args.repo) if args.repo else Path.cwd()
+        options = {"exact_root": args.command == "init" and bool(args.repo), "strict_config": args.command == "work"}
+        settings = resolve_settings(start, effective_env, **options, defer_default_config_errors=args.command != "work")
+        connections = [settings.tracker_conn, settings.forge_conn]
+        repo = settings.repo
+        subcommand = getattr(args, f"{args.command}_command", "")
+        if args.command == "init" and settings.storage == "agent-memory":
+            raise ValueError("agent-memory 초기화는 ledger init --profile을 사용하세요")
+        if args.command == "init" and settings.tracker == "linear" and (repo.root / ".ledger" / "ledger.yml").exists():
+            raise flows.FlowError("이미 초기화된 저장소입니다: .ledger/ledger.yml")
+        guard_command(settings, args.command, subcommand)
+        if settings.storage == "agent-memory" and args.command in {"fact", "decide", "next"}:
+            raise UnsupportedError("지원하지 않음: agent-memory 저장 방식은 아직 연결되지 않았습니다")
         if args.command == "fact":
             print(work.fact_add(repo, args.text, args.ref, date.today()))
             return 0
-        if args.command == "work":
-            cfg_path = repo.root / ".ledger" / "ledger.yml"
-            if cfg_path.exists() or cfg_path.is_symlink():
-                if not cfg_path.is_file():
-                    raise flows.FlowError("설정 파일을 읽을 수 없습니다: .ledger/ledger.yml")
-                load_config(cfg_path)
-        bundle = make_tracker("plane", effective_env, templates=_TEMPLATES_DIR, check_workspace=True)
+        bundle = make_tracker(settings, effective_env, templates=_TEMPLATES_DIR, check_workspace=True)
         today = date.today()
 
         if args.command == "next":
@@ -320,7 +326,7 @@ def main(
             cfg = flows.init_repo(
                 repo,
                 bundle.documents,
-                effective_env.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip(),
+                settings.tracker_conn.workspace,
                 _TEMPLATES_DIR,
                 today,
             )
@@ -364,17 +370,17 @@ def main(
         _emit_error("지원하지 않는 명령", token)
         return 1
     except flows.SecretFound as exc:
-        _emit_error(str(exc), token)
+        emit(str(exc))
         return 4
     except ConflictError as exc:
-        _emit_error(str(exc), token)
+        emit(str(exc))
         return 3
     except UnsupportedError as exc:
-        _emit_error(str(exc), token)
+        emit(str(exc))
         return 5
     except ServiceError as exc:
-        _emit_error(str(exc), token)
+        emit(str(exc))
         return 2
     except (flows.FlowError, work.WorkError, MiniYamlError, OSError, ValueError) as exc:
-        _emit_error(str(exc), token)
+        emit(str(exc))
         return 1

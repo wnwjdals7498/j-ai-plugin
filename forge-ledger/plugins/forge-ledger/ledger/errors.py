@@ -32,7 +32,8 @@ def redact_connection_error(message: str, env: Mapping[str, str], connections: S
     alternatives.extend((host, True) for host in hosts if host and host not in values)
     alternatives.sort(key=lambda item: len(item[0]), reverse=True)
     patterns = [
-        rf"(?<![\w.-]){re.escape(value)}(?![\w.-])" if is_host else re.escape(value) for value, is_host in alternatives
+        rf"(?<![\w.-]){re.escape(value)}(?![\w-]|\.\w)" if is_host else re.escape(value)
+        for value, is_host in alternatives
     ]
     if patterns:
         single = re.sub("|".join(patterns), "[REDACTED]", single)

@@ -11,6 +11,109 @@ from ledger import cli
 
 
 class ProfileCliTests(unittest.TestCase):
+    def test_linear_commands_reject_before_inputs_or_connections(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            config = repo / ".ledger" / "ledger.yml"
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                "method_version: 1\ntracker: linear\nlinear:\n  workspace: future\n"
+                "  team: APP\n  projects:\n    - key: id\n      title: App\n",
+                encoding="utf-8",
+            )
+            env = {"FORGE_LEDGER_STATE_DIR": str(root / "state")}
+
+            def snapshot():
+                return sorted(
+                    (str(p.relative_to(root)), p.read_bytes() if p.is_file() else None) for p in root.rglob("*")
+                )
+
+            before = snapshot()
+            commands = [
+                ["plan", "new", "title", "--key", "APP"],
+                ["plan", "check"],
+                ["plan", "get", "APP", "D"],
+                ["plan", "put", "APP", "D", "--from", "missing"],
+                ["decide", "title", "--project", "*", "--body-file", "missing"],
+                ["migrate", "preview", "missing"],
+                ["migrate", "apply", "missing"],
+                ["next"],
+            ]
+            for args in commands:
+                out, err = io.StringIO(), io.StringIO()
+                with patch("ledger.cli.make_tracker") as client, patch("urllib.request.urlopen") as requests:
+                    with redirect_stdout(out), redirect_stderr(err):
+                        rc = cli.main(args + ["--repo", str(repo)], env)
+                self.assertEqual((rc, out.getvalue(), snapshot()), (5, "", before))
+                self.assertIn("지원하지 않음: Linear", err.getvalue())
+                client.assert_not_called()
+                requests.assert_not_called()
+
+    def test_guard_precedes_credentials_input_and_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            config = root / "profiles.yml"
+            config.write_text(
+                f"""profiles:
+  memory:
+    storage: agent-memory
+    worklog: off
+    tracker:
+      kind: plane
+    forge:
+      kind: gitea
+    instructions:
+      record: [save]
+      search: find
+rules:
+  - path: {repo}
+    profile: memory
+""",
+                encoding="utf-8",
+            )
+            env = {"FORGE_LEDGER_PROFILES_FILE": str(config), "FORGE_LEDGER_STATE_DIR": str(root / "state")}
+
+            def snapshot():
+                return sorted(
+                    (str(p.relative_to(root)), p.read_bytes() if p.is_file() else None) for p in root.rglob("*")
+                )
+
+            before = snapshot()
+            commands = [
+                ["plan", "new", "title", "--key", "APP"],
+                ["plan", "check"],
+                ["plan", "get", "APP", "D"],
+                ["plan", "put", "APP", "D", "--from", "missing"],
+                ["migrate", "preview", "missing"],
+                ["migrate", "apply", "missing"],
+            ]
+            for args in commands:
+                out, err = io.StringIO(), io.StringIO()
+                with patch("ledger.cli.make_tracker") as client, redirect_stdout(out), redirect_stderr(err):
+                    rc = cli.main(args + ["--repo", str(repo)], env)
+                self.assertEqual((rc, out.getvalue()), (5, ""))
+                self.assertIn("지원하지 않음: agent-memory 저장 방식에서는", err.getvalue())
+                client.assert_not_called()
+            for args in (
+                ["fact", "add", "fact"],
+                ["decide", "title", "--project", "*", "--body-file", "missing"],
+                ["next"],
+            ):
+                out, err = io.StringIO(), io.StringIO()
+                with patch("ledger.cli.make_tracker") as client, redirect_stdout(out), redirect_stderr(err):
+                    rc = cli.main(args + ["--repo", str(repo)], env)
+                self.assertEqual((rc, out.getvalue()), (5, ""))
+                client.assert_not_called()
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = cli.main(["init", "--repo", str(repo)], env)
+            self.assertEqual(rc, 1)
+            self.assertIn("ledger init --profile", err.getvalue())
+            self.assertEqual(snapshot(), before)
+
     def test_profile_show_reports_selection_without_credentials(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

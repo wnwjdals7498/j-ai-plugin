@@ -668,12 +668,34 @@ class WorkCliTest(unittest.TestCase):
                 self.assertEqual(code, 1, err)
                 self.assertEqual(self.server.requests, [])
                 self.assertNotIn("Traceback", err)
+                if content.startswith(b"\xff"):
+                    self.assertIn("ledger.yml", err)
+
+    def test_valid_linear_work_and_next_rejected_before_client(self) -> None:
+        path = self.repo / ".ledger" / "ledger.yml"
+        path.parent.mkdir()
+        path.write_text(
+            "method_version: 1\ntracker: linear\nlinear:\n  workspace: future\n"
+            "  team: APP\n  projects:\n    - key: id\n      title: App\n",
+            encoding="utf-8",
+        )
+        before = path.read_bytes()
+        for args in (["work", "note", "FL-1", "--did", "a", "--next", "b"], ["next"]):
+            out, err = io.StringIO(), io.StringIO()
+            with patch("ledger.cli.make_tracker") as client, redirect_stdout(out), redirect_stderr(err):
+                code = main(args + ["--repo", str(self.repo)], env={})
+            self.assertEqual((code, out.getvalue(), self.server.requests, path.read_bytes()), (5, "", [], before))
+            client.assert_not_called()
 
     @unittest.skipIf(os.geteuid() == 0, "root can read files without permission")
     def test_work_rejects_unreadable_config(self) -> None:
         path = self.repo / ".ledger" / "ledger.yml"
         path.parent.mkdir()
-        path.write_text("method_version: 1\n", encoding="utf-8")
+        path.write_text(
+            "method_version: 1\nplane:\n  workspace: forge\n  projects:\n"
+            "    - key: FL\n      title: sample\n      default: true\n",
+            encoding="utf-8",
+        )
         path.chmod(0)
         self.addCleanup(path.chmod, 0o600)
         code, _, err = self._run("note", "FL-1", "--did", "a", "--next", "b")
@@ -726,7 +748,7 @@ class WorkCliTest(unittest.TestCase):
         path = self.repo / ".ledger" / "ledger.yml"
         path.parent.mkdir()
         os.mkfifo(path)
-        with patch("ledger.cli.load_config", side_effect=AssertionError("FIFO opened")) as load:
+        with patch("ledger.settings.load_settings_config_text", side_effect=AssertionError("FIFO parsed")) as load:
             code, _, err = self._run("note", "FL-1", "--did", "a", "--next", "b")
         self.assertEqual(code, 1, err)
         load.assert_not_called()
