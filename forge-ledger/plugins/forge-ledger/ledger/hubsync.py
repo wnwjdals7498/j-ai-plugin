@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Protocol, Sequence, TextIO, TypeVar
 
 from ledger.adapters import ForgeAdapter, PmAdapter, WorklogStore
-from ledger.config import LedgerConfig, PlaneProject, load_config, load_settings_config_text
+from ledger.config import PlaneProject, load_settings_config_text
 from ledger.errors import AuthError, ServiceError, UnavailableError, UnsupportedError
+from ledger.factory import connection_env, forge_credentials
 from ledger.flows import Repo
 from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, url_digest
 from ledger.profiles import REPO_ENTRY_GUIDE, load_profiles
@@ -50,6 +51,10 @@ class RepoResolveError(Exception):
     """로컬 경로에서 저장소 정보를 읽지 못했다."""
 
 
+class MissingForgeUrl(RepoResolveError):
+    """GitLab HTTP 원격에 필요한 연결 주소가 없다."""
+
+
 class MissingRepoEntryError(RepoResolveError):
     """메모리 저장소에 필요한 프로필 저장소 항목이 없다."""
 
@@ -66,8 +71,9 @@ class RepoRef:
     projects: tuple[PlaneProject, ...] = ()
 
 
-def repo_ref(settings: RepoSettings, remote: str) -> RepoRef:
-    owner, name = parse_remote(remote)
+def repo_ref(settings: RepoSettings, remote: str, *, env: Mapping[str, str]) -> RepoRef:
+    base_url, _ = forge_credentials(settings.forge, connection_env(settings.forge_conn, env))
+    owner, name = parse_remote(remote, forge=settings.forge, base_url=base_url)
     return RepoRef(
         str(settings.repo.root),
         owner,
@@ -94,7 +100,6 @@ def hub_settings(path: Path, env: Mapping[str, str]) -> RepoSettings:
             except (ValueError, OSError, UnicodeError):
                 raise RepoResolveError("ledger.yml을 읽지 못했다") from None
         raise
-    guard_command(settings, "hub", "sync")
     if settings.storage == "agent-memory" and not settings.has_repo_entry:
         raise MissingRepoEntryError(REPO_ENTRY_GUIDE)
     return settings
@@ -116,28 +121,55 @@ class _Counted(Protocol):
 _AdapterT = TypeVar("_AdapterT", bound=_Counted)
 
 
-def parse_remote(url: str) -> tuple[str, str]:
-    """git 원격 주소에서 (owner, name)을 뽑는다."""
+def remote_identity(url: str, *, forge: str, base_url: str) -> tuple[str, str, str]:
+    """원격의 호스트와 저장소 경로를 반환한다."""
     path: Optional[str] = None
+    host = ""
+    http = False
     if "://" in url:
         try:
             parsed = urllib.parse.urlsplit(url)
+            if parsed.scheme in ("http", "https", "ssh") and parsed.netloc and parsed.hostname:
+                host = parsed.hostname.lower()
+                path = parsed.path
+                http = parsed.scheme in ("http", "https")
+                _ = parsed.port
         except ValueError:
-            parsed = None
-        if parsed is not None and parsed.scheme in ("http", "https", "ssh") and parsed.netloc:
-            path = parsed.path
+            path = None
     else:
         match = _SCP_RE.match(url)
         if match is not None:
             path = match.group("path")
+            host = url.split(":", 1)[0].rsplit("@", 1)[-1].lower()
     if path is not None:
         trimmed = path.strip("/")
+        if forge == "gitlab" and path.startswith("//"):
+            raise RepoResolveError("원격 주소에서 owner/name을 읽지 못했다")
         if trimmed.endswith(".git"):
-            trimmed = trimmed[: -len(".git")].rstrip("/")
+            trimmed = trimmed[:-4].rstrip("/")
         parts = trimmed.split("/")
-        if len(parts) == 2 and all(parts):
-            return parts[0], parts[1]
+        if forge == "gitlab" and http:
+            if not base_url.strip():
+                raise MissingForgeUrl("GitLab 연결 주소가 없습니다")
+            try:
+                base = urllib.parse.urlsplit(base_url)
+                prefix = base.path.strip("/").split("/") if base.path.strip("/") else []
+                if base.hostname and base.hostname.lower() == host and parts[: len(prefix)] == prefix:
+                    parts = parts[len(prefix) :]
+            except ValueError:
+                pass
+        if (
+            len(parts) >= 2
+            and (forge == "gitlab" or len(parts) == 2)
+            and all(part and part not in (".", "..") for part in parts)
+        ):
+            return host, "/".join(parts[:-1]), parts[-1]
     raise RepoResolveError("원격 주소에서 owner/name을 읽지 못했다")
+
+
+def parse_remote(url: str, *, forge: str = "gitea", base_url: str = "") -> tuple[str, str]:
+    _, owner, name = remote_identity(url, forge=forge, base_url=base_url)
+    return owner, name
 
 
 def _git_remote_url(path: Path) -> str:
@@ -153,36 +185,17 @@ def _git_remote_url(path: Path) -> str:
     return url
 
 
-def _ledger_config(root: Path) -> Optional[LedgerConfig]:
-    path = root / ".ledger" / "ledger.yml"
-    try:
-        return load_config(path)
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError):
-        raise RepoResolveError("ledger.yml을 읽지 못했다") from None
-
-
 def project_root(start: Path) -> Path:
-    """허브가 저장소로 등록하는 폴더. 규칙은 `Repo.discover`를 따른다."""
+    """허브가 저장소로 등록하는 폴더."""
     return Repo.discover(start).root
 
 
-def resolve_repo(path: Path, git_remote: Callable[[Path], str] = _git_remote_url) -> RepoRef:
-    owner, name = parse_remote(git_remote(path))
-    config = _ledger_config(path)
-    if config is None:
-        return RepoRef(str(path), owner, name, "", ())
-    return RepoRef(
-        str(path),
-        owner,
-        name,
-        config.workspace,
-        tuple(project.key for project in config.projects),
-        config.forge,
-        config.tracker,
-        tuple(config.projects),
-    )
+def resolve_repo(
+    path: Path, git_remote: Callable[[Path], str] = _git_remote_url, *, env: Optional[Mapping[str, str]] = None
+) -> RepoRef:
+    selected_env = os.environ if env is None else env
+    settings = hub_settings(path, selected_env)
+    return repo_ref(settings, git_remote(path), env=selected_env)
 
 
 def _stamp(now: _Now) -> str:
@@ -421,20 +434,39 @@ def registration_ref(
     known_paths = {path for row in rows for path in row.local_paths}
     other_paths.update(path for path in registry if path != ref.path and path not in known_paths)
     if other_paths:
-        target_remote = normalize_remote(_git_remote_url(Path(ref.path)))
+        base_url = forge_credentials(ref.forge, connection_env(settings.forge_conn, env))[0] if settings else ""
+        target_url = _git_remote_url(Path(ref.path))
+        target_remote = (
+            remote_identity(target_url, forge=ref.forge, base_url=base_url)
+            if ref.forge == "gitlab"
+            else normalize_remote(target_url)
+        )
         for path in other_paths:
             if not Path(path).is_dir():
                 continue
             try:
                 remote = _git_remote_url(Path(path))
-                owner, name = parse_remote(remote)
+                owner, name = parse_remote(remote, forge=ref.forge, base_url=base_url)
+            except MissingForgeUrl:
+                raw_path = urllib.parse.urlsplit(remote).path.strip("/")
+                if raw_path.endswith(".git"):
+                    raw_path = raw_path[:-4].rstrip("/")
+                expected = f"{ref.owner}/{ref.name}"
+                if raw_path == expected or raw_path.endswith("/" + expected):
+                    raise
+                continue
             except RepoResolveError:
                 if path in known_paths and not path_rows:
                     raise RepoResolveError("저장소 등록 충돌: 기존 연결을 확인할 수 없습니다") from None
                 continue
             if (owner, name) != (ref.owner, ref.name):
                 continue
-            if normalize_remote(remote) != target_remote:
+            identity = (
+                remote_identity(remote, forge=ref.forge, base_url=base_url)
+                if ref.forge == "gitlab"
+                else normalize_remote(remote)
+            )
+            if identity != target_remote:
                 raise RepoResolveError("저장소 등록 충돌: 같은 이름의 다른 연결은 지원하지 않습니다")
             if settings is not None:
                 try:
@@ -580,6 +612,12 @@ def path_failure(path: str, now: _Now, log: _Log) -> SyncOutcome:
     return SyncOutcome(path, "", "failed", 0, "error")
 
 
+def missing_forge_url(path: str, settings: RepoSettings, now: _Now, log: _Log) -> SyncOutcome:
+    extra = {"error_kind": "no_token"} if settings.profile != "default" else None
+    _emit(log, now, "gitlab", "skipped", 0, "", 0, extra)
+    return SyncOutcome(path, "gitlab", "skipped", 0, "no_token")
+
+
 def sync_paths(
     store: HubStore,
     paths: Sequence[str],
@@ -608,9 +646,15 @@ def sync_paths(
             continue
         try:
             settings = hub_settings(root, env)
-            ref = repo_ref(settings, _git_remote_url(root))
+            if settings.tracker != "plane":
+                guard_command(settings, "hub", "sync")
+            ref = repo_ref(settings, _git_remote_url(root), env=env)
+            guard_command(settings, "hub", "sync")
             ref = registration_ref(store, ref, env, settings=settings)
             guard_repo_roles(ref)
+        except MissingForgeUrl:
+            outcomes.append(missing_forge_url(path, settings, now, log))
+            continue
         except (RepoResolveError, OSError, ValueError, UnsupportedError):
             outcomes.append(path_failure(path, now, log))
             continue

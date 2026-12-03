@@ -205,8 +205,8 @@ class HubCliTest(unittest.TestCase):
             f"repos:\n  - path: {self.repo}\n    profile: file\n",
         )
         profile.write_text(text, encoding="utf-8")
-        file_ref = repo_ref(resolve_settings(self.repo, env, exact_root=True), "git@host:o/n.git")
-        manual_ref = repo_ref(resolve_settings(manual, env, exact_root=True), "git@host:o/manual.git")
+        file_ref = repo_ref(resolve_settings(self.repo, env, exact_root=True), "git@host:o/n.git", env=env)
+        manual_ref = repo_ref(resolve_settings(manual, env, exact_root=True), "git@host:o/manual.git", env=env)
         self.assertEqual((file_ref.tracker_workspace, manual_ref.tracker_workspace), ("forge", "standard"))
         for repo in (self.repo, manual):
             rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
@@ -312,6 +312,34 @@ repos:
         self.assertEqual(code, 0)
         data = json.loads(out)
         return {repo["repo"]: repo for repo in data["repos"]}
+
+    def test_missing_gitlab_url_skips_before_registration(self) -> None:
+        from ledger.hubstore import HubStore, save_registry
+
+        repo = self._git_repo("gitlab-missing", "https://forge.invalid/lab/Group/Repo.git")
+        config = LedgerConfig(
+            method_version=1, workspace="ws", forge="gitlab", projects=[PlaneProject("APP", "Project", True)]
+        )
+        save_config(config, repo / ".ledger" / "ledger.yml")
+        env = {**self.env, "HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+        for registered in (False, True):
+            if registered:
+                store = HubStore(self.state_dir)
+                store.upsert_repo("Group", "Repo", str(repo), "ws", forge="gitlab")
+                save_registry(self.state_dir, [str(repo)])
+            before = load_registry(self.state_dir)
+            with patch("ledger.hubcli.make_forge") as forge, patch("ledger.hubcli.make_pm") as pm:
+                rc, out, err = self._cli("sync", "--repo", str(repo), env=env)
+            self.assertEqual(rc, 0)
+            self.assertIn("gitlab: skipped (no_token)", out)
+            event = json.loads(err)
+            self.assertEqual(
+                (event["source"], event["result"], event["correlation_id"], event["api_calls"]),
+                ("gitlab", "skipped", "", 0),
+            )
+            self.assertEqual(load_registry(self.state_dir), before)
+            forge.assert_not_called()
+            pm.assert_not_called()
 
     def test_status_empty_message(self) -> None:
         code, out, err = self._cli("status")

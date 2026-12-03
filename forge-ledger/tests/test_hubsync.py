@@ -19,6 +19,10 @@ from ledger.hubstore import HubStore, save_registry
 from ledger.hubsync import (
     _git_remote_url,
     RepoRef,
+    MissingForgeUrl,
+    remote_identity,
+    hub_settings,
+    registration_ref,
     RepoResolveError,
     SyncOutcome,
     json_logger,
@@ -169,6 +173,34 @@ class _SyncCase(unittest.TestCase):
 
 
 class ParseRemoteTest(unittest.TestCase):
+    def test_gitlab_remote_and_settings_first(self) -> None:
+        remote = "https://forge.invalid/lab/Group/Sub/Deep/Repo.git"
+        self.assertEqual(
+            parse_remote(remote, forge="gitlab", base_url="https://forge.invalid/lab"), ("Group/Sub/Deep", "Repo")
+        )
+        with self.assertRaises(RepoResolveError):
+            parse_remote(remote)
+
+    def test_gitlab_identity_and_invalid_paths(self) -> None:
+        conn = {"forge": "gitlab", "base_url": "https://forge.invalid/lab"}
+        https = "https://FORGE.invalid/lab/Group/Sub/Repo.git"
+        endpoint = "git@" + "forge.invalid"
+        ssh = f"ssh://{endpoint}:2222/Group/Sub/Repo.git"
+        scp = f"{endpoint}:Group/Sub/Repo.git"
+        self.assertEqual(remote_identity(https, **conn), remote_identity(ssh, **conn))
+        self.assertEqual(remote_identity(scp, **conn), remote_identity(ssh, **conn))
+        self.assertEqual(
+            parse_remote("https://forge.invalid/lab-other/Group/Repo", **conn), ("lab-other/Group", "Repo")
+        )
+        for url in ("https://forge.invalid/lab/Repo", f"ssh://{endpoint}/a//b", f"ssh://{endpoint}/a/../b"):
+            with self.assertRaises(RepoResolveError):
+                parse_remote(url, **conn)
+        with self.assertRaises(MissingForgeUrl):
+            parse_remote(https, forge="gitlab")
+        with self.assertRaises(RepoResolveError) as caught:
+            parse_remote("https://user:secret@[invalid/a/b", **conn)
+        self.assertNotIn("secret", str(caught.exception))
+
     def test_parse_remote_forms(self) -> None:
         for url in (
             "https://host/o/n",
@@ -205,29 +237,41 @@ class ResolveRepoTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.env = {"HOME": str(self.root), "FORGE_LEDGER_PROFILES_FILE": str(self.root / "profiles.yml")}
+
+    def test_gitlab_settings_first(self) -> None:
+        config = LedgerConfig(
+            method_version=1, workspace="ws", forge="gitlab", projects=[PlaneProject("APP", "Project", True)]
+        )
+        save_config(config, self.root / ".ledger" / "ledger.yml")
+        env = {**self.env, "FORGE_LEDGER_GITLAB_URL": "https://forge.invalid/lab"}
+        ref = resolve_repo(self.root, lambda _: "https://forge.invalid/lab/Group/Sub/Deep/Repo.git", env=env)
+        self.assertEqual(
+            (ref.owner, ref.name, ref.forge, ref.tracker_keys), ("Group/Sub/Deep", "Repo", "gitlab", ("APP",))
+        )
 
     def test_without_ledger_yml(self) -> None:
-        ref = resolve_repo(self.root, lambda _: "git@host:o/n.git")
+        ref = resolve_repo(self.root, lambda _: "git@host:o/n.git", env=self.env)
         self.assertEqual(ref, RepoRef(str(self.root), "o", "n", "", ()))
 
     def test_reads_workspace_and_keys(self) -> None:
         _write_ledger(self.root, ("HUB", "OPS"))
-        ref = resolve_repo(self.root, lambda _: "git@host:o/n.git")
+        ref = resolve_repo(self.root, lambda _: "git@host:o/n.git", env=self.env)
         self.assertEqual((ref.tracker_workspace, ref.tracker_keys), ("ws", ("HUB", "OPS")))
 
     def test_broken_ledger_yml(self) -> None:
         (self.root / ".ledger").mkdir()
         (self.root / ".ledger" / "ledger.yml").write_text("method_version: x\n", encoding="utf-8")
         with self.assertRaises(RepoResolveError):
-            resolve_repo(self.root, lambda _: "git@host:o/n.git")
+            resolve_repo(self.root, lambda _: "git@host:o/n.git", env=self.env)
 
     def test_default_git_remote(self) -> None:
         repo = _git_repo(self.root / "clone", "ssh://git@host:2222/o/n.git")
-        ref = resolve_repo(repo)
+        ref = resolve_repo(repo, env=self.env)
         self.assertEqual((ref.owner, ref.name), ("o", "n"))
         subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True, capture_output=True)
         with self.assertRaises(RepoResolveError):
-            resolve_repo(repo)
+            resolve_repo(repo, env=self.env)
 
     def test_remote_failure_messages(self) -> None:
         repo = _git_repo(self.root / "clone", "git@host:o/n.git")
@@ -239,7 +283,7 @@ class ResolveRepoTest(unittest.TestCase):
                 _git_remote_url(repo)
         with patch("ledger.settings._git", side_effect=[(1, "", ""), (0, "origin", ""), (0, "", "")]):
             with self.assertRaisesRegex(RepoResolveError, "^원격 주소에서 owner/name을 읽지 못했다$"):
-                resolve_repo(repo)
+                resolve_repo(repo, env=self.env)
         subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True, capture_output=True)
         with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못했다$"):
             _git_remote_url(repo)
@@ -255,14 +299,14 @@ class ResolveRepoTest(unittest.TestCase):
 
         git("remote", "add", "gitea", "ssh://git@host:2222/o/n.git")
         git("config", "forge-ledger.remote", "gitea")
-        ref = resolve_repo(repo)
+        ref = resolve_repo(repo, env=self.env)
         self.assertEqual((ref.owner, ref.name), ("o", "n"))
         # 설정한 원격이 없으면 origin으로 넘어가지 않는다(다른 서버의 저장소를 대조하지 않게).
         git("config", "forge-ledger.remote", "nowhere")
         with self.assertRaises(RepoResolveError):
-            resolve_repo(repo)
+            resolve_repo(repo, env=self.env)
         git("config", "--unset", "forge-ledger.remote")
-        ref = resolve_repo(repo)
+        ref = resolve_repo(repo, env=self.env)
         self.assertEqual((ref.owner, ref.name), ("mirror", "other"))
 
 
@@ -457,6 +501,57 @@ class SyncRepoTest(_SyncCase):
 
 
 class SyncPathsTest(_SyncCase):
+    def test_missing_url_only_affects_comparable_registered_paths(self) -> None:
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+        endpoint = "git@" + "forge.invalid"
+        root = _git_repo(self.tmp / "target", f"{endpoint}:Group/Repo.git")
+        other = _git_repo(self.tmp / "other", "https://forge.invalid/lab/Else/Other.git")
+        config = LedgerConfig(
+            method_version=1, workspace="ws", forge="gitlab", projects=[PlaneProject("APP", "Project", True)]
+        )
+        save_config(config, root / ".ledger" / "ledger.yml")
+        settings = hub_settings(root, env)
+        ref = RepoRef(str(root), "Group", "Repo", "ws", ("APP",), forge="gitlab")
+        self.assertEqual(registration_ref(self.store, ref, env, settings=settings, registry=[str(other)]), ref)
+        subprocess.run(
+            ["git", "remote", "set-url", "origin", "https://forge.invalid/lab/Group/Repo.git"],
+            cwd=other,
+            check=True,
+            capture_output=True,
+        )
+        with self.assertRaises(MissingForgeUrl):
+            registration_ref(self.store, ref, env, settings=settings, registry=[str(other)])
+
+    def test_missing_gitlab_url_skips_new_and_registered(self) -> None:
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+        for registered in (False, True):
+            root = _git_repo(self.tmp / str(registered), "https://forge.invalid/lab/Group/Repo.git")
+            config = LedgerConfig(
+                method_version=1, workspace="ws", forge="gitlab", projects=[PlaneProject("APP", "Project", True)]
+            )
+            save_config(config, root / ".ledger" / "ledger.yml")
+            if registered:
+                self.store.upsert_repo("Group", "Repo", str(root), "ws", forge="gitlab")
+            before = self.store.repos()
+            events: list[dict[str, Any]] = []
+            with patch.object(self.store, "upsert_repo") as write:
+                outcomes = sync_paths(
+                    self.store,
+                    [str(root)],
+                    lambda: self.fail("forge requested"),
+                    lambda _: self.fail("tracker requested"),
+                    _now,
+                    events.append,
+                    env=env,
+                )
+            self.assertEqual(outcomes, [SyncOutcome(str(root), "gitlab", "skipped", 0, "no_token")])
+            self.assertEqual(self.store.repos(), before)
+            write.assert_not_called()
+            self.assertEqual(
+                (events[0]["source"], events[0]["correlation_id"], events[0]["api_calls"]), ("gitlab", "", 0)
+            )
+            self.assertEqual(self._run_count(), 0)
+
     def _sync_paths(self, paths: list[str]) -> list[SyncOutcome]:
         self.forge_made = 0
         self.workspaces: list[str] = []

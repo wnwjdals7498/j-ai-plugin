@@ -19,6 +19,8 @@ from ledger.factory import connection_env, make_forge, make_pm
 from ledger.hubstore import HubStore, load_registry, save_registry
 from ledger.hubsync import (
     RepoResolveError,
+    MissingForgeUrl,
+    missing_forge_url,
     MissingRepoEntryError,
     SyncOutcome,
     json_logger,
@@ -40,7 +42,7 @@ from ledger.hubview import render_text, summary
 from ledger.logcli import make_worklog_store
 from ledger.ratelimit import bucket_name, default_state_dir
 from ledger.profiles import load_profiles
-from ledger.settings import RepoSettings
+from ledger.settings import RepoSettings, guard_command
 
 HUB_COMMANDS = ("sync", "status", "dashboard")
 
@@ -136,6 +138,7 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
     load_profiles(env)
     target = _register_target(args.repo)
     ref = None
+    missing_outcome = None
     if target is not None:
         try:
             settings = hub_settings(target, env)
@@ -144,7 +147,19 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
                 raise
         else:
             try:
-                ref = repo_ref(settings, _git_remote_url(target))
+                if settings.tracker != "plane":
+                    guard_command(settings, "hub", "sync")
+                ref = repo_ref(settings, _git_remote_url(target), env=env)
+                guard_command(settings, "hub", "sync")
+            except MissingForgeUrl:
+                outcome = missing_forge_url(str(target), settings, now, json_logger(err))
+                missing_outcome = outcome
+                if args.repo:
+                    say(_outcome_line(outcome))
+                    return 0
+            except UnsupportedError:
+                if args.repo:
+                    raise
             except RepoResolveError:
                 if args.repo or settings.profile == "default":
                     raise
@@ -160,6 +175,12 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
                 ref = registration_ref(store, ref, env, settings=settings, registry=registry)
                 guard_repo_roles(ref)
                 register_repo(store, ref, env, settings=settings)
+            except MissingForgeUrl:
+                missing_outcome = missing_forge_url(str(target), settings, now, json_logger(err))
+                if args.repo:
+                    say(_outcome_line(missing_outcome))
+                    return 0
+                ref = None
             except RepoResolveError:
                 if args.repo:
                     raise
@@ -170,7 +191,7 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
         outcomes = []
         if target is not None and ref is None:
             paths = [path for path in paths if path != str(target)]
-            outcomes.append(path_failure(str(target), now, json_logger(err)))
+            outcomes.append(missing_outcome or path_failure(str(target), now, json_logger(err)))
         outcomes.extend(_sync(store, paths, env, now, err, explicit=bool(args.repo)))
     say("\n".join(map(_outcome_line, outcomes)) if outcomes else render_text({"repos": []}))
     return 2 if any(outcome.result == "failed" for outcome in outcomes) else 0
