@@ -835,6 +835,7 @@ class SyncPathsTest(_SyncCase):
 
     def _gitlab_cli(self, env: dict[str, str], *args: str) -> tuple[int, str, str]:
         from ledger.cli import main
+
         out, err = io.StringIO(), io.StringIO()
         previous = Path.cwd()
         os.chdir(self.tmp)
@@ -935,9 +936,7 @@ class SyncPathsTest(_SyncCase):
                 path / ".ledger" / "ledger.yml",
             )
         ssh_id, _ = register_repo(self.store, resolve_repo(ssh, env=env), env, settings=hub_settings(ssh, env))
-        https_id, _ = register_repo(
-            self.store, resolve_repo(https, env=env), env, settings=hub_settings(https, env)
-        )
+        https_id, _ = register_repo(self.store, resolve_repo(https, env=env), env, settings=hub_settings(https, env))
         [row] = self.store.repos()
         self.assertEqual((ssh_id, https_id, len(row.local_paths)), (ssh_id, ssh_id, 2))
         other = _git_repo(self.tmp / "other", "other.invalid:Group/Sub/Repo.git")
