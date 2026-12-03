@@ -922,13 +922,32 @@ repos:
         }
         base = "/api/v4/projects/o%2Fgood"
         for _ in range(3):
-            gitlab.respond(base, 200, {"path_with_namespace": "o/good"})
-            for suffix in (
-                "issues?state=opened&scope=all&page=1&per_page=50",
-                "merge_requests?state=opened&scope=all&page=1&per_page=50",
-                "pipelines?order_by=id&sort=desc&page=1&per_page=50",
-            ):
-                gitlab.respond(base + "/" + suffix, 200, [])
+            stamp = "2026-01-02T03:04:05Z"
+            gitlab.respond(base, 200, {"path_with_namespace": "o/good", "default_branch": "policy-branch"})
+            gitlab.respond(
+                base + "/issues?state=opened&scope=all&page=1&per_page=50",
+                200,
+                [{"iid": 4, "title": "policy-issue", "created_at": stamp}],
+            )
+            gitlab.respond(
+                base + "/merge_requests?state=opened&scope=all&page=1&per_page=50",
+                200,
+                [{"iid": 5, "title": "policy-pull", "created_at": stamp}],
+            )
+            gitlab.respond(
+                base + "/pipelines?order_by=id&sort=desc&page=1&per_page=50",
+                200,
+                [
+                    {
+                        "id": 6,
+                        "status": "success",
+                        "source": "web",
+                        "sha": "abc",
+                        "ref": "refs/merge-requests/5/head",
+                        "created_at": stamp,
+                    }
+                ],
+            )
         original = factory.make_forge
 
         def select(settings, supplied):
@@ -944,7 +963,18 @@ repos:
         self.assertIn("o/good gitlab: ok", out)
         self.assertIn(f"{bad} -: failed", out)
         self.assertFalse((good / ".ledger").exists())
-        self.assertEqual({row.name for row in HubStore(self.state_dir).repos()}, {"bad", "good"})
+        policy_store = HubStore(self.state_dir)
+        registered = {row.name: row for row in policy_store.repos()}
+        self.assertEqual(set(registered), {"bad", "good"})
+        for kind, key, field, value in (
+            ("repo", "o/good", "default_branch", "policy-branch"),
+            ("issue", "4", "title", "policy-issue"),
+            ("pull", "5", "title", "policy-pull"),
+            ("ci_run", "6", "run_id", 6),
+        ):
+            self.assertEqual(policy_store.entities(registered["bad"].id, kind), [])
+            [entity] = policy_store.entities(registered["good"].id, kind)
+            self.assertEqual((entity.ext_key, entity.attrs[field]), (key, value))
 
         rule = self._git_repo("rule-only", "git@host:o/rule.git")
         gitlab_profiles([], rule=rule)
