@@ -9,6 +9,16 @@ PLUGIN = ROOT / "plugins" / "forge-ledger"
 
 
 class LayoutTest(unittest.TestCase):
+    def test_pre_tool_use_registration(self) -> None:
+        hooks = json.loads((PLUGIN / "hooks/hooks.json").read_text(encoding="utf-8"))
+        [registration] = hooks["hooks"]["PreToolUse"]
+        installed_matcher = registration["matcher"]
+        [hook] = registration["hooks"]
+        installed_hook_command = hook["command"]
+        expected_pre_tool_use_command = 'python3 "${CLAUDE_PLUGIN_ROOT}"/hooks/pre_tool_use.py'
+        self.assertEqual(installed_matcher, "Write|Edit|MultiEdit|mcp__.*")
+        self.assertEqual(installed_hook_command, expected_pre_tool_use_command)
+
     def test_migration_skill_and_command_exist(self) -> None:
         self.assertTrue((PLUGIN / "skills/ledger-migrate/SKILL.md").is_file())
         self.assertTrue((PLUGIN / "commands/migrate.md").is_file())

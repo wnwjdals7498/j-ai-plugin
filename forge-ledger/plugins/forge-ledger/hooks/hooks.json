@@ -12,7 +12,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|mcp__plugin_forge-ledger_plane__.*",
+        "matcher": "Write|Edit|MultiEdit|mcp__.*",
         "hooks": [
           {
             "type": "command",

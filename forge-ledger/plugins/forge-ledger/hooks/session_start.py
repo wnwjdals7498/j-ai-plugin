@@ -16,9 +16,11 @@ _PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
 if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
-from ledger.config import load_config  # noqa: E402
-from ledger.flows import Repo, default_project  # noqa: E402
-from ledger.factory import make_tracker  # noqa: E402
+from ledger.flows import Repo, default_project, project_from_settings  # noqa: E402
+from ledger.factory import connection_env, make_tracker  # noqa: E402
+from ledger.records import make_record_store  # noqa: E402
+from ledger.profiles import REPO_ENTRY_GUIDE  # noqa: E402
+from ledger.settings import RepoSettings, resolve_settings  # noqa: E402
 from ledger.work import render_next  # noqa: E402
 from ledger.history import parse_history  # noqa: E402
 from ledger.hubstore import DB_NAME, HubStore, load_registry  # noqa: E402
@@ -54,14 +56,22 @@ def build_exports(env: Mapping[str, str]) -> list[str]:
     return lines
 
 
-def summary(repo_root: Path) -> str:
+def child_env_with_options(env: Mapping[str, str]) -> dict[str, str]:
+    child = dict(env)
+    for src_key, dst_key in _OPTION_EXPORTS:
+        if env.get(src_key, ""):
+            child[dst_key] = env[src_key]
+    return child
+
+
+def summary(repo_root: Path, repo: Optional[Repo] = None) -> str:
     """Return a single-line summary for a repository containing `.ledger/`."""
     ledger_dir = repo_root / ".ledger"
     config_path = ledger_dir / "ledger.yml"
     if not ledger_dir.is_dir() or not config_path.is_file():
         return ""
 
-    cfg = load_config(config_path)
+    cfg = (repo or Repo.at(repo_root)).require_config()
     try:
         default_key = cfg.default_project().key
     except LookupError:
@@ -117,11 +127,30 @@ def maybe_refresh(
     spawn: Callable[[list[str], dict[str, str]], None],
 ) -> bool:
     """Start a background sync for a registered repository whose data is stale. Tokens go through env only."""
-    child_env = dict(env)
-    for src_key, dst_key in _OPTION_EXPORTS:
-        if env.get(src_key, ""):
-            child_env[dst_key] = env[src_key]
-    if not any(child_env.get(key, "").strip() for key in _TOKEN_KEYS):
+    child_env = child_env_with_options(env)
+    try:
+        settings = resolve_settings(repo_root, child_env, exact_root=True, defer_default_config_errors=True)
+    except ValueError:
+        return False
+    return _refresh_prepared(repo_root, child_env, settings, now, spawn)
+
+
+def _refresh_prepared(
+    repo_root: Path,
+    child_env: dict[str, str],
+    settings: RepoSettings,
+    now: datetime,
+    spawn: Callable[[list[str], dict[str, str]], None],
+) -> bool:
+    if (
+        settings.tracker != "plane"
+        or settings.forge != "gitea"
+        or (settings.storage == "agent-memory" and not settings.has_repo_entry)
+    ):
+        return False
+    tracker_env = connection_env(settings.tracker_conn, child_env)
+    forge_env = connection_env(settings.forge_conn, child_env)
+    if not any(value.strip() for value in (tracker_env.get(_TOKEN_KEYS[1], ""), forge_env.get(_TOKEN_KEYS[0], ""))):
         return False
     state_dir = default_state_dir(child_env)
     path = str(repo_root.resolve())
@@ -171,53 +200,83 @@ def main() -> int:
         if project_dir:
             now = datetime.now(timezone.utc)
             repo_root = project_root(Path(project_dir))
+            child_env = child_env_with_options(env)
             try:
-                text = hub_summary(repo_root, env, now)
-            except Exception:  # 허브를 읽지 못해도 기존 요약은 보인다
-                text = None
-            if text is None:
-                text = summary(repo_root)
-            child_env = dict(env)
-            for src_key, dst_key in _OPTION_EXPORTS:
-                if env.get(src_key, ""):
-                    child_env[dst_key] = env[src_key]
+                settings = resolve_settings(repo_root, child_env, exact_root=True, defer_default_config_errors=True)
+            except ValueError:
+                print("경고: 프로필 설정을 읽지 못해 추가 MCP 검사 목록을 적용하지 못했습니다")
+                return 0
             try:
-                state_dir = default_state_dir(child_env)
-                pending = len(LocalLog(state_dir).pending(child_env.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip()))
+                pending = (
+                    len(LocalLog(settings.state_dir).pending(child_env.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip()))
+                    if settings.worklog == "plane" and (settings.hooks.session_summary or settings.hooks.auto_sync)
+                    else 0
+                )
             except Exception:  # 일지 손상이 기존 요약과 갱신을 막지 않는다
                 pending = 0
-            pending_text = f"작업 일지 미전송 {pending}건" if pending else ""
-            # 작업 일지 줄이 뒤에 붙을 자리를 남겨 둔다.
-            reserve = len(pending_text) + 1 if pending_text else 0
-            if (repo_root / ".ledger").is_dir() and child_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip():
-                try:
-                    tracker = make_tracker("plane", child_env).tracker
-                    repo = Repo.at(repo_root)
-                    extra = render_next(
-                        tracker,
-                        default_project(repo, tracker),
-                        repo,
-                        now,
-                        limit=max(0, 1498 - len(text or "") - reserve),
-                    )
-                    if not extra:
-                        extra = "ledger next: 공간 부족으로 생략"
-                except Exception:
-                    extra = "경고: Plane 작업 요약을 가져오지 못했습니다"
-                # 기존 요약이 지나치게 길어도 추가 안내는 온전한 한 줄로 남긴다.
-                text = (text or "")[: max(0, 1498 - len(extra) - reserve)]
-                text = "\n".join(part for part in (text, extra) if part)
-            if pending_text:
-                text = ((text or "")[: 1498 - len(pending_text)] + "\n" if text else "") + pending_text
-            if text:
-                print(text[:1499])
-            if pending and child_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip():
-                script = str(Path(_PLUGIN_ROOT) / "scripts" / "ledger.py")
-                _spawn_detached([sys.executable, script, "log", "sync"], child_env)
-            maybe_refresh(repo_root, env, now, _spawn_detached)  # 이번 출력은 기존 값이다
+            if settings.hooks.session_summary:
+                _print_summary(repo_root, child_env, settings, now, pending)
+            if settings.hooks.auto_sync:
+                if pending and child_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip():
+                    script = str(Path(_PLUGIN_ROOT) / "scripts" / "ledger.py")
+                    _spawn_detached([sys.executable, script, "log", "sync"], child_env)
+                _refresh_prepared(repo_root, child_env, settings, now, _spawn_detached)
     except Exception:
         return 0
     return 0
+
+
+def _print_summary(
+    repo_root: Path, child_env: dict[str, str], settings: RepoSettings, now: datetime, pending: int
+) -> None:
+    try:
+        text = hub_summary(repo_root, child_env, now)
+    except Exception:
+        text = None
+    if text is None:
+        text = summary(repo_root, settings.repo) if settings.storage == "repo-ledger" else ""
+    if settings.profile != "default":
+        text = "\n".join(part for part in (f"forge-ledger 프로필: {settings.profile}", text) if part)
+    if settings.storage == "agent-memory" and not settings.has_repo_entry:
+        text = "\n".join(part for part in (text, REPO_ENTRY_GUIDE) if part)
+    search_text = settings.search_line
+    pending_text = f"작업 일지 미전송 {pending}건" if pending else ""
+    # 작업 일지 줄이 뒤에 붙을 자리를 남겨 둔다.
+    reserve = sum(len(line) + 1 for line in (search_text, pending_text) if line)
+    tracker_env = connection_env(settings.tracker_conn, child_env)
+    if settings.tracker == "plane" and settings.projects and tracker_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip():
+        try:
+            tracker = make_tracker(settings, child_env).tracker
+            repo = settings.repo
+            extra = render_next(
+                tracker,
+                default_project(repo, tracker)
+                if settings.profile == "default"
+                else project_from_settings(settings, tracker),
+                repo if settings.storage == "repo-ledger" else make_record_store(settings),
+                now,
+                limit=max(0, 1498 - len(text or "") - reserve)
+                + (len(search_text) + 1 if settings.storage == "agent-memory" and search_text else 0),
+            )
+            if search_text and settings.storage == "agent-memory":
+                extra = "\n".join(line for line in extra.splitlines() if line != search_text)
+            if not extra:
+                extra = "ledger next: 공간 부족으로 생략"
+        except Exception:
+            extra = "경고: Plane 작업 요약을 가져오지 못했습니다"
+        # 기존 요약이 지나치게 길어도 추가 안내는 온전한 한 줄로 남긴다.
+        text = (text or "")[: max(0, 1498 - len(extra) - reserve)]
+        text = "\n".join(part for part in (text, extra) if part)
+    if search_text:
+        text = (
+            (text or "")[: max(0, 1498 - len(search_text) - (len(pending_text) + 1 if pending_text else 0))] + "\n"
+            if text
+            else ""
+        ) + search_text
+    if pending_text:
+        text = ((text or "")[: 1498 - len(pending_text)] + "\n" if text else "") + pending_text
+    if text:
+        print(text[:1499])
 
 
 if __name__ == "__main__":

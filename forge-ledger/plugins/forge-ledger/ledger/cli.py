@@ -11,15 +11,17 @@ from typing import Mapping, NoReturn, Optional
 from ledger import flows, work
 from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
-from ledger.config import load_config
-from ledger.errors import ConflictError, ServiceError, UnsupportedError
+from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
 from ledger.hubcli import HUB_COMMANDS, add_hub_parsers, run_hub
 from ledger.logcli import add_log_parser, run_log
 from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
 from ledger.factory import make_tracker
-from ledger.plane_documents import PlaneDocuments
+from ledger.documents import UnitDocSource
+from ledger.profiles import REPO_ENTRY_GUIDE, Connection
+from ledger.records import make_record_store
 from ledger.secrets import find_secrets
+from ledger.settings import guard_command, resolve_settings
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "skills" / "ledger-plan" / "templates"
 
@@ -55,6 +57,10 @@ def _build_parser() -> _ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init", parents=[repo_parent], help="저장소와 유지보수 프로젝트 초기화")
+
+    profile_parser = sub.add_parser("profile", parents=[repo_parent], help="프로필 판정 조회")
+    profile_sub = profile_parser.add_subparsers(dest="profile_command", required=True)
+    profile_sub.add_parser("show", parents=[repo_parent], help="적용되는 프로필 표시")
 
     plan_parser = sub.add_parser("plan", parents=[repo_parent], help="계획서 관리 명령")
     plan_sub = plan_parser.add_subparsers(dest="plan_command", required=True)
@@ -202,15 +208,12 @@ def _render_check_table(report: CheckReport) -> str:
 
 def _run_plan_check(
     repo: flows.Repo,
-    source: PlaneDocuments,
+    source: UnitDocSource,
     project: Optional[str],
     as_json: bool,
     token: Optional[str],
 ) -> int:
-    cfg_path = repo.root / ".ledger" / "ledger.yml"
-    if not cfg_path.is_file():
-        raise flows.FlowError("초기화되지 않은 저장소: .ledger/ledger.yml 없음")
-    cfg = load_config(cfg_path)
+    cfg = repo.require_config()
 
     if project is not None:
         if not any(p.key == project for p in cfg.projects):
@@ -253,8 +256,8 @@ def main(
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 0
-    except _CliInputError as exc:
-        _emit_error(str(exc), token)
+    except _CliInputError:
+        _emit_error("명령 인자가 잘못되었습니다. --help로 사용법을 확인하세요", token)
         return 1
 
     if args.command == "log":
@@ -270,28 +273,60 @@ def main(
             _emit_error(str(exc), token)
             return 1
 
+    connections: list[Connection] = []
+
+    def emit(message: str) -> None:
+        _emit_error(redact_connection_error(message, effective_env, connections), token)
+
     try:
-        if args.command == "init" and args.repo:
-            repo = flows.Repo.at(Path(args.repo))  # `.ledger/`를 새로 만들 곳이라 위로 찾지 않는다
-        else:
-            repo = flows.Repo.discover(
-                Path(args.repo) if args.repo else Path.cwd(), strict_config=args.command == "work"
-            )
-        if args.command == "fact":
-            print(work.fact_add(repo, args.text, args.ref, date.today()))
+        if args.command == "profile":
+            settings = resolve_settings(Path(args.repo) if args.repo else Path.cwd(), effective_env)
+            reason = {"repo": "저장소 항목", "rule": "규칙", "default": "기본"}[settings.reason]
+            print(f"프로필: {settings.profile} ({reason})")
+            print(f"저장 방식: {settings.storage}")
+            print(f"추적 도구: {settings.tracker}")
+            print(f"저장소 도구: {settings.forge}")
+            print(f"일지 대상: {settings.worklog}")
+            for name in ("session_summary", "auto_sync", "stop_worklog"):
+                print(f"{name}: {'on' if getattr(settings.hooks, name) else 'off'}")
+            print(f"추가 검사 목록: {', '.join(settings.secret_check_mcp) or '없음'}")
+            print(f"설정 파일: {settings.config_path if settings.config_path is not None else '미지정'}")
+            print(f"상태 폴더: {settings.state_dir}")
             return 0
-        if args.command == "work":
-            cfg_path = repo.root / ".ledger" / "ledger.yml"
-            if cfg_path.exists() or cfg_path.is_symlink():
-                if not cfg_path.is_file():
-                    raise flows.FlowError("설정 파일을 읽을 수 없습니다: .ledger/ledger.yml")
-                load_config(cfg_path)
-        bundle = make_tracker("plane", effective_env, templates=_TEMPLATES_DIR, check_workspace=True)
+        start = Path(args.repo) if args.repo else Path.cwd()
+        settings = resolve_settings(
+            start,
+            effective_env,
+            exact_root=args.command == "init" and bool(args.repo),
+            strict_config=args.command == "work",
+            defer_default_config_errors=args.command != "work",
+        )
+        connections = [settings.tracker_conn, settings.forge_conn]
+        repo = settings.repo
+        subcommand = getattr(args, f"{args.command}_command", "")
+        if args.command == "init" and settings.storage == "agent-memory":
+            raise ValueError(REPO_ENTRY_GUIDE)
+        if args.command == "init" and settings.tracker == "linear" and (repo.root / ".ledger" / "ledger.yml").exists():
+            raise flows.FlowError("이미 초기화된 저장소입니다: .ledger/ledger.yml")
+        guard_command(settings, args.command, subcommand)
+        if settings.storage == "agent-memory" and args.command == "next" and not settings.has_repo_entry:
+            raise flows.FlowError(REPO_ENTRY_GUIDE)
+        if args.command == "fact":
+            print(make_record_store(settings).add_fact(args.text, args.ref, date.today()))
+            return 0
+        if args.command == "decide" and settings.storage == "agent-memory" and not settings.has_repo_entry:
+            raise flows.FlowError(REPO_ENTRY_GUIDE)
+        bundle = make_tracker(settings, effective_env, templates=_TEMPLATES_DIR, check_workspace=True)
         today = date.today()
 
         if args.command == "next":
             tracker: WorkTracker = bundle.tracker
-            print(work.render_next(tracker, flows.default_project(repo, tracker), repo, datetime.now(timezone.utc)))
+            project = (
+                flows.default_project(repo, tracker)
+                if settings.storage == "repo-ledger"
+                else flows.project_from_settings(settings, tracker)
+            )
+            print(work.render_next(tracker, project, make_record_store(settings), datetime.now(timezone.utc)))
             return 0
 
         if args.command == "work":
@@ -301,7 +336,7 @@ def main(
             cfg = flows.init_repo(
                 repo,
                 bundle.documents,
-                effective_env.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip(),
+                settings.tracker_conn.workspace,
                 _TEMPLATES_DIR,
                 today,
             )
@@ -338,24 +373,26 @@ def main(
 
         if args.command == "decide":
             body_html = Path(args.body_file).read_text(encoding="utf-8")
-            entry = flows.decide(repo, bundle.documents, args.title, args.project, body_html, today)
-            print(f"결정 기록 완료: {entry.ref_id} ({entry.projects})")
+            print(flows.decide_for_settings(settings, bundle.documents, args.title, args.project, body_html, today))
             return 0
 
         _emit_error("지원하지 않는 명령", token)
         return 1
     except flows.SecretFound as exc:
-        _emit_error(str(exc), token)
+        emit(str(exc))
         return 4
     except ConflictError as exc:
-        _emit_error(str(exc), token)
+        emit(str(exc))
         return 3
     except UnsupportedError as exc:
-        _emit_error(str(exc), token)
+        emit(str(exc))
         return 5
     except ServiceError as exc:
-        _emit_error(str(exc), token)
+        emit(str(exc))
         return 2
-    except (flows.FlowError, work.WorkError, MiniYamlError, OSError, ValueError) as exc:
-        _emit_error(str(exc), token)
+    except OSError as exc:
+        emit(str(exc) if connections else "설정을 읽을 수 없습니다")
+        return 1
+    except (flows.FlowError, work.WorkError, MiniYamlError, ValueError) as exc:
+        emit(str(exc))
         return 1

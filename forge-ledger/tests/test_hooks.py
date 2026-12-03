@@ -3,23 +3,32 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from hooks import session_start
+from hooks import pre_tool_use, session_start
 from hooks.pre_tool_use import should_block
 from hooks.session_start import build_exports, hub_summary, maybe_refresh, summary
 from ledger.adapters import ProjectInfo
+from ledger.cli import main as cli_main
 from ledger.config import LedgerConfig, PlaneProject, save_config
+from ledger.factory import connection_env
+from ledger.flows import Repo
 from ledger.history import HistoryEntry, append_entry
 from ledger.plane_tracker import PlaneTracker
+from ledger.records import AgentMemoryStore
+from ledger.settings import resolve_settings
+from ledger.worklog import LocalLog, new_entry
+from tests.fakes import FakePlaneServer
 from ledger.hubstore import DB_NAME, HubStore, save_registry
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger"
@@ -110,6 +119,392 @@ class HooksTest(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    def test_session_policy_matrix_and_broken_profile(self) -> None:
+        profile = self.tmp_path / "profiles.yml"
+        env = {
+            **self.state_env,
+            "CLAUDE_PROJECT_DIR": str(self.repo),
+            "FORGE_LEDGER_PROFILES_FILE": str(profile),
+            "CLAUDE_ENV_FILE": str(self.envfile),
+            "CLAUDE_PLUGIN_OPTION_PLANE_API_KEY": "personal",
+        }
+        LocalLog(self.state_dir).append(new_entry("작업", source="manual", env=env, now=NOW))
+        save_registry(self.state_dir, [str(self.repo)])
+        script = str(PLUGIN_ROOT / "scripts" / "ledger.py")
+        for show in ("on", "off"):
+            for sync in ("on", "off"):
+                profile.write_text(
+                    f"profiles:\n  sample:\n    storage: repo-ledger\n    worklog: plane\n"
+                    f"    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+                    f"    hooks:\n      session_summary: {show}\n      auto_sync: {sync}\n"
+                    f"rules:\n  - path: {self.repo}\n    profile: sample\n",
+                    encoding="utf-8",
+                )
+                out = io.StringIO()
+                spawned: list[tuple[list[str], dict[str, str]]] = []
+                self.envfile.unlink(missing_ok=True)
+                with (
+                    patch.dict(os.environ, env, clear=True),
+                    patch.object(session_start, "make_tracker", side_effect=RuntimeError()),
+                    patch.object(session_start, "_spawn_detached", lambda argv, child: spawned.append((argv, child))),
+                    redirect_stdout(out),
+                ):
+                    self.assertEqual(session_start.main(), 0)
+                self.assertEqual(bool(out.getvalue()), show == "on")
+                self.assertEqual("forge-ledger 프로필: sample" in out.getvalue().splitlines(), show == "on")
+                self.assertEqual("작업 일지 미전송 1건" in out.getvalue(), show == "on")
+                self.assertEqual(self.envfile.read_text(), "export FORGE_LEDGER_PLANE_TOKEN=personal\n")
+                commands = [
+                    [sys.executable, script, "log", "sync"],
+                    [sys.executable, script, "sync", "--repo", str(self.repo), "--quiet"],
+                ]
+                self.assertEqual([argv for argv, _ in spawned], commands if sync == "on" else [])
+                for _, child in spawned:
+                    self.assertEqual(child, {**env, "FORGE_LEDGER_PLANE_TOKEN": "personal"})
+        profile.write_text("profiles: [broken", encoding="utf-8")
+        self.envfile.unlink(missing_ok=True)
+        out = io.StringIO()
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(session_start, "_spawn_detached") as spawned,
+            redirect_stdout(out),
+        ):
+            self.assertEqual(session_start.main(), 0)
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+        self.assertIn("추가 MCP 검사 목록을 적용하지 못했습니다", out.getvalue())
+        self.assertEqual(self.envfile.read_text(), "export FORGE_LEDGER_PLANE_TOKEN=personal\n")
+        spawned.assert_not_called()
+
+    def test_future_profile_policy_matrix(self) -> None:
+        repo = self.tmp_path / "future"
+        repo.mkdir()
+        profile = self.tmp_path / "future.yml"
+        env = {
+            **self.state_env,
+            "CLAUDE_PROJECT_DIR": str(repo),
+            "FORGE_LEDGER_PROFILES_FILE": str(profile),
+            "CLAUDE_ENV_FILE": str(self.envfile),
+            "CLAUDE_PLUGIN_OPTION_PLANE_URL": "https://personal.invalid",
+            "CLAUDE_PLUGIN_OPTION_PLANE_WORKSPACE": "personal",
+            "CLAUDE_PLUGIN_OPTION_PLANE_API_KEY": "personal-token",
+            "FORGE_LEDGER_PLANE_URL": "https://old.invalid",
+            "FORGE_LEDGER_PLANE_TOKEN": "old-token",
+            "TRACKER_TOKEN": "tracker-token",
+        }
+        LocalLog(self.state_dir).append(
+            new_entry("작업", source="manual", env={**env, "FORGE_LEDGER_PLANE_WORKSPACE": "personal"}, now=NOW)
+        )
+        save_registry(self.state_dir, [str(repo)])
+        for show in ("on", "off"):
+            for sync in ("on", "off"):
+                profile.write_text(
+                    f"profiles:\n  future:\n    storage: agent-memory\n    worklog: plane\n"
+                    f"    tracker:\n      kind: linear\n      workspace: sample\n"
+                    f"      url: https://tracker.invalid\n      token_env: TRACKER_TOKEN\n"
+                    f"    forge:\n      kind: gitlab\n    instructions:\n      record: [save]\n      search: find\n"
+                    f"    hooks:\n      session_summary: {show}\n      auto_sync: {sync}\n"
+                    f"rules:\n  - path: {repo}\n    profile: future\n",
+                    encoding="utf-8",
+                )
+                out = io.StringIO()
+                spawned: list[tuple[list[str], dict[str, str]]] = []
+                self.envfile.unlink(missing_ok=True)
+                with (
+                    patch.dict(os.environ, env, clear=True),
+                    patch.object(session_start, "make_tracker") as tracker,
+                    patch.object(session_start, "_spawn_detached", lambda argv, child: spawned.append((argv, child))),
+                    redirect_stdout(out),
+                ):
+                    self.assertEqual(session_start.main(), 0)
+                tracker.assert_not_called()
+                self.assertEqual("docs/profiles.md" in out.getvalue(), show == "on")
+                self.assertEqual(
+                    self.envfile.read_text(),
+                    "export FORGE_LEDGER_PLANE_URL=https://personal.invalid\n"
+                    "export FORGE_LEDGER_PLANE_WORKSPACE=personal\n"
+                    "export FORGE_LEDGER_PLANE_TOKEN=personal-token\n",
+                )
+                expected = [[sys.executable, str(PLUGIN_ROOT / "scripts" / "ledger.py"), "log", "sync"]]
+                self.assertEqual([argv for argv, _ in spawned], expected if sync == "on" else [])
+                expected_env = {
+                    **env,
+                    "FORGE_LEDGER_PLANE_URL": "https://personal.invalid",
+                    "FORGE_LEDGER_PLANE_WORKSPACE": "personal",
+                    "FORGE_LEDGER_PLANE_TOKEN": "personal-token",
+                }
+                for _, child_env in spawned:
+                    self.assertEqual(child_env, expected_env)
+                    self.assertEqual(child_env["TRACKER_TOKEN"], "tracker-token")
+
+    def test_non_plane_worklog_does_not_create_local_log(self) -> None:
+        profile = self.tmp_path / "non-plane.yml"
+        for target in ("agent-memory", "off"):
+            for show in ("on", "off"):
+                for sync in ("on", "off"):
+                    with self.subTest(target=target, summary=show, sync=sync):
+                        state = self.tmp_path / f"state-{target}-{show}-{sync}"
+                        profile.write_text(
+                            f"profiles:\n  sample:\n    storage: repo-ledger\n    worklog: {target}\n"
+                            f"    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+                            f"    instructions:\n      record: [save]\n      search: find\n"
+                            f"    hooks:\n      session_summary: {show}\n      auto_sync: {sync}\n"
+                            f"rules:\n  - path: {self.repo}\n    profile: sample\n",
+                            encoding="utf-8",
+                        )
+                        env = {
+                            "FORGE_LEDGER_STATE_DIR": str(state),
+                            "CLAUDE_PROJECT_DIR": str(self.repo),
+                            "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                            "FORGE_LEDGER_PLANE_TOKEN": "personal",
+                        }
+                        with (
+                            patch.dict(os.environ, env, clear=True),
+                            patch.object(session_start, "LocalLog") as local,
+                            patch.object(session_start, "make_tracker", side_effect=RuntimeError()),
+                            patch.object(session_start, "_spawn_detached") as spawn,
+                            redirect_stdout(io.StringIO()),
+                        ):
+                            self.assertEqual(session_start.main(), 0)
+                        local.assert_not_called()
+                        spawn.assert_not_called()
+                        self.assertFalse((state / "worklog").exists())
+
+    def test_named_tracker_and_standard_log_children(self) -> None:
+        with FakePlaneServer() as personal, FakePlaneServer() as tracker:
+            tracker.projects = {"p1": {"id": "p1", "identifier": "CORE", "name": "Core"}}
+            profile = self.tmp_path / "named.yml"
+            profile.write_text(
+                f"profiles:\n  named:\n    storage: repo-ledger\n    worklog: plane\n"
+                f"    tracker:\n      kind: plane\n      url: {tracker.base_url}\n"
+                f"      workspace: forge\n      token_env: TRACKER_TOKEN\n    forge:\n      kind: gitea\n"
+                f"rules:\n  - path: {self.repo}\n    profile: named\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                ["git", "remote", "add", "origin", "https://host/owner/name.git"],
+                cwd=self.repo,
+                check=True,
+                capture_output=True,
+            )
+            env = {
+                **self.state_env,
+                "CLAUDE_PROJECT_DIR": str(self.repo),
+                "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                "CLAUDE_PLUGIN_OPTION_PLANE_URL": personal.base_url,
+                "CLAUDE_PLUGIN_OPTION_PLANE_WORKSPACE": "forge",
+                "CLAUDE_PLUGIN_OPTION_PLANE_API_KEY": "personal-token",
+                "TRACKER_TOKEN": "tracker-token",
+            }
+            LocalLog(self.state_dir).append(new_entry("작업", source="manual", env=env, now=NOW))
+            save_registry(self.state_dir, [str(self.repo)])
+            spawned: list[tuple[list[str], dict[str, str]]] = []
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(session_start, "make_tracker", side_effect=RuntimeError()),
+                patch.object(session_start, "_spawn_detached", lambda argv, child: spawned.append((argv, child))),
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(session_start.main(), 0)
+            self.assertEqual(len(spawned), 2)
+            (log_args, log_env), (hub_args, hub_env) = spawned
+            script = str(PLUGIN_ROOT / "scripts" / "ledger.py")
+            self.assertEqual(log_args, [sys.executable, script, "log", "sync"])
+            self.assertEqual(hub_args, [sys.executable, script, "sync", "--repo", str(self.repo), "--quiet"])
+            expected_env = {
+                **env,
+                "FORGE_LEDGER_PLANE_URL": personal.base_url,
+                "FORGE_LEDGER_PLANE_WORKSPACE": "forge",
+                "FORGE_LEDGER_PLANE_TOKEN": "personal-token",
+            }
+            self.assertEqual(log_env, expected_env)
+            self.assertEqual(hub_env, expected_env)
+            self.assertEqual(
+                (log_env["FORGE_LEDGER_PLANE_URL"], log_env["FORGE_LEDGER_PLANE_TOKEN"]),
+                (personal.base_url, "personal-token"),
+            )
+            selected = resolve_settings(self.repo, hub_env, exact_root=True).tracker_conn
+            self.assertEqual(connection_env(selected, hub_env)["FORGE_LEDGER_PLANE_TOKEN"], "tracker-token")
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                cli_main(hub_args[2:], env=hub_env)
+                cli_main(log_args[2:], env=log_env)
+            self.assertTrue(tracker.requests)
+            self.assertTrue(any(req.method == "POST" for req in personal.requests))
+            self.assertFalse(any(req.method == "POST" for req in tracker.requests))
+            tracker_reads = {
+                req.path for req in tracker.requests if req.method == "GET" and "/projects/p1/" in req.path
+            }
+            personal_reads = {req.path for req in personal.requests if req.method == "GET"}
+            self.assertTrue(tracker_reads)
+            self.assertTrue(tracker_reads.isdisjoint(personal_reads))
+            self.assertTrue(all(req.headers.get("X-API-Key") == "tracker-token" for req in tracker.requests))
+            self.assertTrue(all(req.headers.get("X-API-Key") == "personal-token" for req in personal.requests))
+
+    def test_named_profile_next_succeeds_for_both_storage_types(self) -> None:
+        with FakePlaneServer() as server:
+            server.projects = {"p1": {"id": "p1", "identifier": "CORE", "name": "Core"}}
+            profile = self.tmp_path / "named-next.yml"
+            memory_repo = self.tmp_path / "memory-repo"
+            memory_repo.mkdir()
+            for storage, repo in (("repo-ledger", self.repo), ("agent-memory", memory_repo)):
+                with self.subTest(storage=storage):
+                    profile.write_text(
+                        f"profiles:\n  named:\n    storage: {storage}\n    worklog: off\n"
+                        f"    tracker:\n      kind: plane\n      url: {server.base_url}\n"
+                        f"      workspace: forge\n      token_env: TRACKER_TOKEN\n"
+                        f"    forge:\n      kind: gitea\n    hooks:\n      auto_sync: off\n"
+                        f"    instructions:\n      record: [save]\n      search: memory-hint\n"
+                        f"rules:\n  - path: {repo}\n    profile: named\n"
+                        + (
+                            f"repos:\n  - path: {repo}\n    profile: named\n    tracker: plane\n    forge: gitea\n"
+                            "    plane:\n      projects:\n        - key: CORE\n          title: Core\n          default: true\n"
+                            if storage == "agent-memory"
+                            else ""
+                        ),
+                        encoding="utf-8",
+                    )
+                    env = {
+                        **self.state_env,
+                        "CLAUDE_PROJECT_DIR": str(repo),
+                        "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                        "TRACKER_TOKEN": "tracker-token",
+                    }
+                    before = len(server.requests)
+                    out = io.StringIO()
+                    with (
+                        patch.dict(os.environ, env, clear=True),
+                        patch.object(session_start, "render_next", wraps=session_start.render_next) as render,
+                        redirect_stdout(out),
+                    ):
+                        self.assertEqual(session_start.main(), 0)
+                    render.assert_called_once()
+                    self.assertIsInstance(
+                        render.call_args.args[2], Repo if storage == "repo-ledger" else AgentMemoryStore
+                    )
+                    self.assertIn("forge-ledger 프로필: named", out.getvalue().splitlines())
+                    self.assertIn("점유 중", out.getvalue().splitlines())
+                    self.assertNotIn("경고: Plane 작업 요약을 가져오지 못했습니다", out.getvalue())
+                    if storage == "agent-memory":
+                        self.assertIn("memory-hint", out.getvalue().splitlines())
+                        self.assertEqual(out.getvalue().splitlines().count("memory-hint"), 1)
+                        self.assertNotIn("최근 결정", out.getvalue().splitlines())
+                    else:
+                        self.assertIn("최근 결정", out.getvalue().splitlines())
+                    requests = server.requests[before:]
+                    self.assertTrue(requests)
+                    self.assertTrue(all(req.headers.get("X-API-Key") == "tracker-token" for req in requests))
+
+    def test_session_reserves_complete_search_hint(self) -> None:
+        memory_repo = self.tmp_path / "memory-repo"
+        memory_repo.mkdir()
+        cases = (
+            ("memory-next", "agent-memory", "off", True, True, True, "plane", "on"),
+            ("no-token", "agent-memory", "off", True, False, True, "plane", "on"),
+            ("remote-error", "agent-memory", "off", True, True, True, "plane", "on"),
+            ("future", "agent-memory", "off", True, True, True, "linear", "on"),
+            ("rule-only", "agent-memory", "off", False, False, True, "plane", "on"),
+            ("worklog-memory", "repo-ledger", "agent-memory", True, False, False, "plane", "on"),
+            ("summary-off", "agent-memory", "off", True, False, True, "plane", "off"),
+        )
+        for name, storage, worklog, entry, token, use_memory_repo, tracker_kind, show in cases:
+            with self.subTest(case=name):
+                repo = memory_repo if use_memory_repo else self.repo
+                template = "가" * (512 - len(repo.name) - len("결정과 사실")) + "{repo}{kind}"
+                hint = "가" * (512 - len(repo.name) - len("결정과 사실")) + repo.name + "결정과 사실"
+                profile = self.tmp_path / "search-profile.yml"
+                profile.write_text(
+                    f"profiles:\n  named:\n    storage: {storage}\n    worklog: {worklog}\n"
+                    f"    tracker:\n      kind: {tracker_kind}\n      workspace: sample\n"
+                    "    forge:\n      kind: gitea\n"
+                    f"    instructions:\n      record: [save]\n      search: {template}\n"
+                    f"    hooks:\n      session_summary: {show}\n      auto_sync: off\n"
+                    f"rules:\n  - path: {repo}\n    profile: named\n"
+                    + (
+                        f"repos:\n  - path: {repo}\n    profile: named\n    tracker: {tracker_kind}\n"
+                        "    forge: gitea\n    plane:\n      projects:\n"
+                        "        - key: CORE\n          title: Core\n          default: true\n"
+                        if entry and storage == "agent-memory" and tracker_kind == "plane"
+                        else ""
+                    ),
+                    encoding="utf-8",
+                )
+                env = {
+                    **self.state_env,
+                    "CLAUDE_PROJECT_DIR": str(repo),
+                    "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                }
+                if token:
+                    env["FORGE_LEDGER_PLANE_TOKEN"] = "test-token"
+                settings = resolve_settings(repo, env, exact_root=True)
+                out = io.StringIO()
+                next_result = RuntimeError("test") if name == "remote-error" else "next\n" + hint
+                with (
+                    patch.dict(os.environ, env, clear=True),
+                    patch.object(session_start, "hub_summary", return_value="가" * 2000),
+                    patch.object(session_start, "make_tracker", return_value=SimpleNamespace(tracker=object())),
+                    patch.object(session_start, "project_from_settings", return_value=object()),
+                    patch.object(
+                        session_start,
+                        "render_next",
+                        side_effect=next_result if isinstance(next_result, Exception) else None,
+                        return_value=next_result,
+                    ),
+                    redirect_stdout(out),
+                ):
+                    self.assertEqual(session_start.main(), 0)
+                output = out.getvalue()
+                expected_hint_count = 0 if show == "off" else 1
+                self.assertEqual(output.splitlines().count(hint), expected_hint_count)
+                self.assertLessEqual(len(output.rstrip("\n")), 1499)
+                hook_hint = hint
+                self.assertEqual(hook_hint, settings.search_line)
+
+    def test_long_search_hint_with_real_next_and_pending_worklog(self) -> None:
+        repo = self.tmp_path / "memory-repo"
+        repo.mkdir()
+        template = "가" * (512 - len(repo.name) - len("결정과 사실")) + "{repo}{kind}"
+        hint = "가" * (512 - len(repo.name) - len("결정과 사실")) + repo.name + "결정과 사실"
+        profile = self.tmp_path / "long-search.yml"
+        with FakePlaneServer() as server:
+            server.projects = {"p1": {"id": "p1", "identifier": "CORE", "name": "Core"}}
+            profile.write_text(
+                "profiles:\n  named:\n    storage: agent-memory\n    worklog: plane\n"
+                f"    tracker:\n      kind: plane\n      url: {server.base_url}\n"
+                "      workspace: forge\n      token_env: TRACKER_TOKEN\n"
+                "    forge:\n      kind: gitea\n    hooks:\n      auto_sync: off\n"
+                f"    instructions:\n      record: [save]\n      search: {template}\n"
+                f"rules:\n  - path: {repo}\n    profile: named\n"
+                f"repos:\n  - path: {repo}\n    profile: named\n    tracker: plane\n    forge: gitea\n"
+                "    plane:\n      projects:\n        - key: CORE\n          title: Core\n          default: true\n",
+                encoding="utf-8",
+            )
+            env = {
+                **self.state_env,
+                "CLAUDE_PROJECT_DIR": str(repo),
+                "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                "FORGE_LEDGER_PLANE_WORKSPACE": "forge",
+                "TRACKER_TOKEN": "tracker-token",
+            }
+            self.assertEqual(len(hint), 512)
+            self.assertEqual(resolve_settings(repo, env, exact_root=True).search_line, hint)
+            for pending in (False, True):
+                with self.subTest(pending=pending):
+                    if pending:
+                        LocalLog(self.state_dir).append(new_entry("작업", source="manual", env=env, now=NOW))
+                    out = io.StringIO()
+                    with (
+                        patch.dict(os.environ, env, clear=True),
+                        patch.object(session_start, "hub_summary", return_value="가" * 2000),
+                        patch.object(session_start, "render_next", wraps=session_start.render_next) as render,
+                        redirect_stdout(out),
+                    ):
+                        self.assertEqual(session_start.main(), 0)
+                    render.assert_called_once()
+                    output = out.getvalue()
+                    self.assertEqual(output.splitlines().count(hint), 1)
+                    self.assertLessEqual(len(output.rstrip("\n")), 1499)
+                    self.assertEqual("작업 일지 미전송 1건" in output.splitlines(), pending)
+                    self.assertNotIn("경고: Plane 작업 요약을 가져오지 못했습니다", output)
+
     def test_plugin_json_worklog_options(self) -> None:
         config = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())["userConfig"]
         self.assertEqual(config["worklog_project_key"]["default"], "WLOG")
@@ -117,8 +512,6 @@ class HooksTest(unittest.TestCase):
         self.assertIs(config["worklog_auto"]["default"], True)
 
     def test_session_start_worklog_pending(self) -> None:
-        from ledger.worklog import LocalLog, new_entry
-
         env = {
             **self.state_env,
             "CLAUDE_PROJECT_DIR": str(self.repo),
@@ -141,8 +534,6 @@ class HooksTest(unittest.TestCase):
         self.assertIn("FORGE_LEDGER_WORKLOG_AUTO", " ".join(build_exports(env)))
 
     def test_session_start_strips_workspace(self) -> None:
-        from ledger.worklog import LocalLog, new_entry
-
         env = {**self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo), "FORGE_LEDGER_PLANE_WORKSPACE": "  forge  "}
         LocalLog(self.state_dir).append(
             new_entry("작업", source="manual", env={**env, "FORGE_LEDGER_PLANE_WORKSPACE": "forge"}, now=NOW)
@@ -164,7 +555,7 @@ class HooksTest(unittest.TestCase):
         out = io.StringIO()
         with (
             patch.dict(os.environ, env, clear=True),
-            patch.object(session_start, "maybe_refresh") as refresh,
+            patch.object(session_start, "_refresh_prepared") as refresh,
             redirect_stdout(out),
         ):
             self.assertEqual(session_start.main(), 0)
@@ -172,8 +563,6 @@ class HooksTest(unittest.TestCase):
         refresh.assert_called_once()
 
     def test_worklog_pending_long_summary_preserves_suffix(self) -> None:
-        from ledger.worklog import LocalLog, new_entry
-
         env = {**self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo)}
         LocalLog(self.state_dir).append(new_entry("작업", source="manual", env=env, now=NOW))
         out = io.StringIO()
@@ -187,8 +576,6 @@ class HooksTest(unittest.TestCase):
         self.assertTrue(out.getvalue().endswith("\n작업 일지 미전송 1건\n"))
 
     def test_long_summary_keeps_plane_warning_and_worklog_line(self) -> None:
-        from ledger.worklog import LocalLog, new_entry
-
         env = {**self.state_env, **self.opts, "CLAUDE_PROJECT_DIR": str(self.repo)}
         LocalLog(self.state_dir).append(new_entry("작업", source="manual", env=env, now=NOW))
         out = io.StringIO()
@@ -436,6 +823,38 @@ class HooksTest(unittest.TestCase):
         self._record_run(HubStore(self.state_dir), repo_id, "tracker", NOW - timedelta(seconds=600))
         self.assertEqual(self._refresh({"FORGE_LEDGER_GITEA_TOKEN": "tok"}), (False, []))
 
+    def test_refresh_registered_gitea_without_plane_projects(self) -> None:
+        (self.repo / ".ledger" / "ledger.yml").unlink()
+        save_registry(self.state_dir, [str(self.repo)])
+        env = {"FORGE_LEDGER_GITEA_TOKEN": "sample"}
+        self.assertTrue(self._refresh(env)[0])
+        profile = self.tmp_path / "profiles.yml"
+        profile.write_text(
+            "profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+        )
+        self.assertTrue(self._refresh({**env, "FORGE_LEDGER_PROFILES_FILE": str(profile)})[0])
+
+    def test_refresh_registered_memory_entry_without_plane_projects(self) -> None:
+        (self.repo / ".ledger" / "ledger.yml").unlink()
+        save_registry(self.state_dir, [str(self.repo)])
+        profile = self.tmp_path / "profiles.yml"
+        profile.write_text(
+            "profiles:\n  sample:\n    storage: agent-memory\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            "    instructions:\n      record: [save]\n      search: find\n"
+            f"repos:\n  - path: {self.repo}\n    profile: sample\n    tracker: plane\n    forge: gitea\n"
+            "    plane:\n      projects: []\n"
+        )
+        env = {"FORGE_LEDGER_GITEA_TOKEN": "sample", "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        self.assertTrue(self._refresh(env)[0])
+
+    def test_session_summary_for_plane_with_gitlab(self) -> None:
+        config = self.repo / ".ledger" / "ledger.yml"
+        config.write_text(config.read_text() + "forge: gitlab\n")
+        result = run_hook("session_start.py", {}, env={**self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo)})
+        self.assertIn("Plane 프로젝트 3개(기본 CORE)", result.stdout)
+
     def test_maybe_refresh_without_runs_needs_registration_and_token(self) -> None:
         env = {"CLAUDE_PLUGIN_OPTION_PLANE_API_KEY": "tok"}
         self.assertEqual(self._refresh(env), (False, []))  # 등록 전
@@ -513,6 +932,95 @@ class HooksTest(unittest.TestCase):
             "tool_input": {"description_html": "plane_api_" + "b" * 32},
         }
         self.assertIsNotNone(should_block(p))
+
+    def test_file_writes_skip_broken_profiles(self) -> None:
+        profile = self.tmp_path / "broken.yml"
+        profile.write_text("profiles: [broken", encoding="utf-8")
+        token = "ghp_" + "x" * 24
+        for name, data in (
+            ("Write", {"file_path": "/r/.ledger/x", "content": token}),
+            ("Edit", {"file_path": "/r/.ledger/x", "new_string": token}),
+        ):
+            with self.subTest(tool=name):
+                output, error = io.StringIO(), io.StringIO()
+                with (
+                    patch.dict(os.environ, {"FORGE_LEDGER_PROFILES_FILE": str(profile)}, clear=True),
+                    patch.object(
+                        pre_tool_use, "load_profiles", side_effect=AssertionError("unexpected profile load")
+                    ) as load,
+                    patch("sys.stdin", io.StringIO(json.dumps({"tool_name": name, "tool_input": data}))),
+                    redirect_stdout(output),
+                    redirect_stderr(error),
+                ):
+                    result = pre_tool_use.main()
+                self.assertEqual(result, 2)
+                self.assertEqual(output.getvalue(), "")
+                self.assertEqual(error.getvalue(), "forge-ledger: 비밀값(github_token)이 있어 쓰기를 막았습니다\n")
+                load.assert_not_called()
+
+    def test_mcp_server_without_tool_is_checked(self) -> None:
+        payload = {"tool_name": "mcp__example-memory", "tool_input": {"text": "ghp_" + "x" * 24}}
+        self.assertIsNotNone(should_block(payload, ["example-memory"]))
+
+    def test_mcp_union_matches_only_server_with_broken_file_fallback(self) -> None:
+        profile = self.tmp_path / "profiles.yml"
+        profile.write_text(
+            "profiles:\n  selected:\n    storage: repo-ledger\n    worklog: plane\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            "  other:\n    storage: repo-ledger\n    worklog: plane\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            '    secret_check_mcp: ["  example-memory  "]\n'
+            f"rules:\n  - path: {self.repo}\n    profile: selected\n",
+            encoding="utf-8",
+        )
+        env = {**self.state_env, "FORGE_LEDGER_PROFILES_FILE": str(profile), "CLAUDE_PROJECT_DIR": str(self.repo)}
+        registration = json.loads((HOOKS_DIR / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]
+        command = registration["hooks"][0]["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN_ROOT))
+        token = "ghp_" + "x" * 24
+
+        def invoke(name: str, data: dict[str, object], hook_env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+            if re.fullmatch(registration["matcher"], name) is None:
+                return subprocess.CompletedProcess([], 0, "", "")
+            return subprocess.run(
+                shlex.split(command),
+                input=json.dumps({"tool_name": name, "tool_input": data}),
+                text=True,
+                capture_output=True,
+                env={"PATH": os.environ.get("PATH", ""), **hook_env},
+                check=False,
+            )
+
+        listed = invoke("mcp__prefix_EXAMPLE-MEMORY_suffix__save", {"nested": {"text": token}}, env)
+        unlisted = invoke("mcp__other__save", {"text": token}, env)
+        tool_only = invoke("mcp__other__example-memory", {"text": token}, env)
+        listed_in_other_profile, not_listed, match_only_tool = (
+            listed.returncode,
+            unlisted.returncode,
+            tool_only.returncode,
+        )
+        self.assertEqual((listed_in_other_profile, not_listed, match_only_tool), (2, 0, 0))
+        self.assertIn("github_token", listed.stderr)
+        self.assertNotIn(token, listed.stderr)
+        self.assertEqual((unlisted.stderr, tool_only.stderr), ("", ""))
+        self.assertEqual(invoke("mcp__example-memory__save", {"text": "clean"}, env).returncode, 0)
+        other_env = {**env, "CLAUDE_PROJECT_DIR": str(self.tmp_path / "elsewhere")}
+        self.assertEqual(invoke("mcp__example-memory__save", {"text": token}, other_env).returncode, 2)
+
+        for invalid in (
+            "profiles: [broken",
+            profile.read_text(encoding="utf-8").replace('["  example-memory  "]', '[""]'),
+        ):
+            profile.write_text(invalid, encoding="utf-8")
+            write = invoke("MultiEdit", {"file_path": r"C:\\r\\.ledger\\x", "edits": [{"new_string": token}]}, env)
+            builtin = invoke("mcp__plugin_forge-ledger_plane__save", {"text": token}, env)
+            extra = invoke("mcp__example-memory__save", {"text": token}, env)
+            broken_file_write, broken_builtin, broken_extra = write.returncode, builtin.returncode, extra.returncode
+            self.assertEqual((broken_file_write, broken_builtin, broken_extra), (2, 2, 0))
+            self.assertNotIn(token, write.stderr + builtin.stderr)
+            self.assertEqual(extra.stderr, "")
+        profile.unlink()
+        self.assertEqual(invoke("mcp__example-memory__save", {"text": token}, env).returncode, 0)
+        self.assertEqual(invoke("mcp__plugin_forge-ledger_plane__save", {"text": token}, env).returncode, 2)
 
     def test_pre_tool_use_fail_open_on_bad_json(self) -> None:
         r = run_hook("pre_tool_use.py", raw_stdin="not json")

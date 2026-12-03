@@ -17,3 +17,4 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" work $ARGUMENTS
 `end`는 현재 유효한 착수를 남긴 사용자와 컴퓨터에서만 실행할 수 있다.
 
 점유 거부나 착수 취소가 나오면 우회하지 말고 사용자에게 그대로 알린다. 기록에는 IP, 접속 주소, 토큰, 계정, 홈 경로를 넣지 않는다.
+

@@ -73,6 +73,21 @@ class _StoreCase(unittest.TestCase):
         return source, repo
 
 
+class LastSourceTest(_StoreCase):
+    def test_last_source_id_is_role_specific_and_read_only(self) -> None:
+        store = HubStore(self.state_dir)
+        forge, repo = self._seed(store)
+        tracker = store.source_id("tracker", "http://pm.invalid")
+        empty = store.upsert_repo("owner", "empty", "/work/empty", "")
+        for source in (forge, tracker):
+            store.start_run(source, repo, T1)
+        self.assertEqual(store.last_source_id(repo, "forge"), forge)
+        self.assertEqual(store.last_source_id(repo, "tracker"), tracker)
+        self.assertIsNone(store.last_source_id(empty, "tracker"))
+        with sqlite3.connect(store.path) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM source").fetchone()[0], 2)
+
+
 class SchemaTest(_StoreCase):
     def test_recreated_or_missing_database_invalidates_full_marker(self) -> None:
         from datetime import datetime, timezone

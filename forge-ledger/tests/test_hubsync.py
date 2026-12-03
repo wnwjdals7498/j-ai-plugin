@@ -10,18 +10,21 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from unittest.mock import patch
 
 from ledger.adapters import CycleInfo, IssueInfo, ProjectInfo, PullInfo, RepoInfo, RunInfo
 from ledger.config import LedgerConfig, PlaneProject, save_config
 from ledger.gitea import GiteaAuthError, GiteaError, GiteaUnavailable
 from ledger.hubstore import HubStore, save_registry
 from ledger.hubsync import (
+    _git_remote_url,
     RepoRef,
     RepoResolveError,
     SyncOutcome,
     json_logger,
     parse_remote,
     resolve_repo,
+    register_repo,
     sync_lock,
     sync_paths,
     sync_repo,
@@ -138,7 +141,8 @@ class _SyncCase(unittest.TestCase):
         root = self.tmp / "work"
         if keys:
             _write_ledger(root, keys)
-        return RepoRef(str(root), "o", "n", "ws" if keys else "", keys)
+        projects = tuple(PlaneProject(key, f"{key} 제목", index == 0) for index, key in enumerate(keys))
+        return RepoRef(str(root), "o", "n", "ws" if keys else "", keys, projects=projects)
 
     def _sync(
         self,
@@ -146,7 +150,7 @@ class _SyncCase(unittest.TestCase):
         forge_url: str = FORGE_URL,
         pm_url: str = PM_URL,
     ) -> dict[str, SyncOutcome]:
-        outcomes = sync_repo(self.store, ref, self.forge, forge_url, self.pm, pm_url, _now, self.events.append)
+        outcomes = sync_repo(self.store, ref, self.forge, forge_url, self.pm, pm_url, _now, self.events.append, {})
         return {outcome.source: outcome for outcome in outcomes}
 
     def _repo_id(self) -> int:
@@ -224,6 +228,24 @@ class ResolveRepoTest(unittest.TestCase):
         subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True, capture_output=True)
         with self.assertRaises(RepoResolveError):
             resolve_repo(repo)
+
+    def test_remote_failure_messages(self) -> None:
+        repo = _git_repo(self.root / "clone", "git@host:o/n.git")
+        with patch("ledger.settings.subprocess.run", side_effect=OSError("private")):
+            with self.assertRaisesRegex(RepoResolveError, "^git 원격 조회 실패$"):
+                _git_remote_url(repo)
+        with patch("ledger.settings._git", side_effect=[(1, "", ""), (0, "origin", ""), (128, "", "")]):
+            with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못했다$"):
+                _git_remote_url(repo)
+        with patch("ledger.settings._git", side_effect=[(1, "", ""), (0, "origin", ""), (0, "", "")]):
+            with self.assertRaisesRegex(RepoResolveError, "^원격 주소에서 owner/name을 읽지 못했다$"):
+                resolve_repo(repo)
+        subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True, capture_output=True)
+        with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못했다$"):
+            _git_remote_url(repo)
+        (repo / ".git" / "config").write_text("[broken\n", encoding="utf-8")
+        with self.assertRaisesRegex(RepoResolveError, "^git 원격 주소를 읽지 못했다$"):
+            _git_remote_url(repo)
 
     def test_resolve_repo_uses_configured_remote(self) -> None:
         repo = _git_repo(self.root / "clone", "git@host:mirror/other.git")
@@ -384,7 +406,7 @@ class SyncRepoTest(_SyncCase):
         self.assertNotIn("Plane", render_session(repo_summary(self.store, repo, _now()), _now()))
 
     def test_no_token_is_skipped(self) -> None:
-        outcomes = sync_repo(self.store, self._ref(), None, "", self.pm, PM_URL, _now, self.events.append)
+        outcomes = sync_repo(self.store, self._ref(), None, "", self.pm, PM_URL, _now, self.events.append, {})
         self.assertEqual(
             outcomes,
             [SyncOutcome("o/n", "gitea", "skipped", 0, "no_token"), SyncOutcome("o/n", "plane", "ok", 3, "")],
@@ -394,7 +416,7 @@ class SyncRepoTest(_SyncCase):
         self.assertEqual(self._run_count(), 2)
 
     def test_no_pm_is_skipped(self) -> None:
-        outcomes = sync_repo(self.store, self._ref(), self.forge, FORGE_URL, None, "", _now, self.events.append)
+        outcomes = sync_repo(self.store, self._ref(), self.forge, FORGE_URL, None, "", _now, self.events.append, {})
         self.assertEqual(outcomes[1], SyncOutcome("o/n", "plane", "skipped", 0, "no_token"))
         self.assertEqual(self._keys("issue"), ["1", "2"])
 
@@ -425,8 +447,8 @@ class SyncRepoTest(_SyncCase):
         ref = self._ref()
         self._sync(ref)
         other = RepoRef(str(self.tmp / "other"), "o", "other", "", ())
-        sync_repo(self.store, other, self.forge, FORGE_URL, self.pm, PM_URL, _now, self.events.append)
-        sync_repo(self.store, ref, None, "", None, "", _now, self.events.append)
+        sync_repo(self.store, other, self.forge, FORGE_URL, self.pm, PM_URL, _now, self.events.append, {})
+        sync_repo(self.store, ref, None, "", None, "", _now, self.events.append, {})
         ids = {repo.name: repo.id for repo in self.store.repos()}
         self.assertEqual(len(self.store.entities(ids["n"], "issue")), 2)
         self._sync(ref, forge_url="http://moved.invalid")
@@ -447,7 +469,15 @@ class SyncPathsTest(_SyncCase):
             self.workspaces.append(workspace)
             return self.pm, PM_URL
 
-        return sync_paths(self.store, paths, make_forge, make_pm, _now, self.events.append)
+        return sync_paths(
+            self.store,
+            paths,
+            make_forge,
+            make_pm,
+            _now,
+            self.events.append,
+            env={"FORGE_LEDGER_GITEA_URL": FORGE_URL, "FORGE_LEDGER_PLANE_URL": PM_URL},
+        )
 
     def _synced_then_removed(self, name: str, keys: tuple[str, ...]) -> str:
         """한 번 대조한 저장소의 폴더를 지우고 그 경로를 돌려준다."""
@@ -461,6 +491,51 @@ class SyncPathsTest(_SyncCase):
 
     def _ids(self) -> dict[str, int]:
         return {repo.name: repo.id for repo in self.store.repos()}
+
+    def test_reregister_preserves_roles_and_rejects_collisions(self) -> None:
+        root = _git_repo(self.tmp / "preserved", "git@host:o/n.git")
+        original_roles = ("gitlab", "linear")
+        self.store.upsert_repo("o", "n", str(root), "ws", forge=original_roles[0], tracker=original_roles[1])
+        existing_id = self.store.repos()[0].id
+        repo_id, _ = register_repo(self.store, RepoRef(str(root), "o", "n", "", ()), {})
+        self.assertEqual(repo_id, existing_id)
+        self.assertEqual([(r.forge, r.tracker) for r in self.store.repos()], [original_roles])
+        collision_writes: list[str] = []
+        missing_path_requests: list[str] = []
+        with patch.object(self.store, "upsert_repo", side_effect=lambda *a, **k: collision_writes.append("write")):
+            outcomes = sync_paths(
+                self.store,
+                [str(root)],
+                lambda: (missing_path_requests.append("forge"), ""),
+                lambda ws: (missing_path_requests.append("tracker"), ""),
+                _now,
+                self.events.append,
+                env={},
+            )
+        self.assertEqual(outcomes, [SyncOutcome(str(root), "", "failed", 0, "error")])
+        registered = _git_repo(self.tmp / "registered", "git@host:o/other.git")
+        self.store.upsert_repo("o", "other", str(registered), "")
+        collision = _git_repo(self.tmp / "collision", "git@other-host:o/other.git")
+        before_collision = self.store.repos()
+        with self.assertRaisesRegex(RepoResolveError, "충돌"):
+            register_repo(self.store, RepoRef(str(collision), "o", "other", "", ()), {})
+        collision_outcomes = self._sync_paths([str(collision)])
+        self.assertEqual(self.store.repos(), before_collision)
+        self.assertEqual(collision_outcomes, [SyncOutcome(str(collision), "", "failed", 0, "error")])
+        self.assertEqual((self.forge.calls, self.pm.calls), (0, 0))
+        shutil.rmtree(root)
+        sync_paths(
+            self.store,
+            [str(root)],
+            lambda: (missing_path_requests.append("forge"), ""),
+            lambda ws: (missing_path_requests.append("tracker"), ""),
+            _now,
+            self.events.append,
+            env={},
+        )
+        same_path_rows = [r for r in self.store.repos() if str(root) in r.local_paths]
+        self.assertEqual((collision_writes, missing_path_requests), ([], []))
+        self.assertEqual([(r.forge, r.tracker) for r in same_path_rows], [original_roles])
 
     def test_path_missing_skipped(self) -> None:
         gone = self._synced_then_removed("gone", ("HUB",))
@@ -497,7 +572,7 @@ class SyncPathsTest(_SyncCase):
         gone = self._synced_then_removed("gone", ("HUB",))
         outcomes = self._sync_paths([gone + "/"])
         self.assertEqual([o.error_kind for o in outcomes], ["path_missing", "path_missing"])
-        self.assertEqual((self.forge_made, self.workspaces), (1, ["ws"]))
+        self.assertEqual((self.forge_made, self.workspaces), (0, []))
         conn = sqlite3.connect(self.store.path)
         try:
             [(sources,)] = conn.execute("SELECT COUNT(*) FROM source").fetchall()
@@ -505,24 +580,172 @@ class SyncPathsTest(_SyncCase):
             conn.close()
         self.assertEqual(sources, 2)  # 첫 대조와 같은 주소의 source를 쓴다
 
+    def test_missing_default_prefers_previous_sources(self) -> None:
+        from ledger.hubstore import url_digest
+
+        for mode in ("absent", "empty_selectors"):
+            with self.subTest(mode=mode):
+                gone = self._synced_then_removed(mode, ("HUB",))
+                profile = self.tmp / f"{mode}.yml"
+                if mode == "empty_selectors":
+                    profile.write_text(
+                        "profiles:\n  named:\n    storage: repo-ledger\n    worklog: off\n    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n",
+                        encoding="utf-8",
+                    )
+                env = {
+                    "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                    "FORGE_LEDGER_GITEA_URL": "http://new-forge.invalid",
+                    "FORGE_LEDGER_PLANE_URL": "http://new-pm.invalid",
+                }
+                requests: list[str] = []
+                outcomes = sync_paths(
+                    self.store,
+                    [gone],
+                    lambda: (requests.append("forge"), ""),
+                    lambda ws: (requests.append("tracker"), ""),
+                    _now,
+                    self.events.append,
+                    env=env,
+                )
+                repo_id = self._ids()[mode]
+                with sqlite3.connect(self.store.path) as conn:
+                    rows = conn.execute(
+                        "SELECT s.kind, s.base_url_digest FROM sync_run r JOIN source s ON s.id = r.source_id "
+                        "WHERE r.repo_id = ? AND r.result = 'skipped' ORDER BY r.id",
+                        (repo_id,),
+                    ).fetchall()
+                self.assertEqual(
+                    rows,
+                    [
+                        ("forge", url_digest(FORGE_URL)),
+                        ("tracker", url_digest(PM_URL)),
+                    ],
+                )
+                self.assertEqual(requests, [])
+                self.assertEqual([outcome.result for outcome in outcomes], ["skipped", "skipped"])
+
+    def test_missing_uses_standard_address_only_for_role_without_history(self) -> None:
+        gone = str(self.tmp / "missing")
+        repo_id = self.store.upsert_repo("o", "missing", gone, "ws")
+        old = self.store.source_id("forge", FORGE_URL + "/previous")
+        self.store.start_run(old, repo_id, "2026-11-24T00:00:00Z")
+        self._sync_paths([gone])
+        self.assertEqual(self.store.last_source_id(repo_id, "forge"), old)
+        self.assertEqual(self.store.last_source_id(repo_id, "tracker"), self.store.source_id("tracker", PM_URL))
+
+    def test_missing_with_rules_uses_history_without_new_source(self) -> None:
+        gone = self._synced_then_removed("rules", ("HUB",))
+        repo_id = self._ids()["rules"]
+        previous = [self.store.last_source_id(repo_id, role) for role in ("forge", "tracker")]
+        profile = self.tmp / "rules.yml"
+        profile.write_text(
+            f"profiles:\n  named:\n    storage: repo-ledger\n    worklog: off\n    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            f"rules:\n  - path: {gone}\n    profile: named\n",
+            encoding="utf-8",
+        )
+        env = {
+            "FORGE_LEDGER_PROFILES_FILE": str(profile),
+            "FORGE_LEDGER_GITEA_URL": "http://new-forge.invalid",
+            "FORGE_LEDGER_PLANE_URL": "http://new-pm.invalid",
+        }
+        with sqlite3.connect(self.store.path) as conn:
+            before = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        requests: list[str] = []
+        sync_paths(
+            self.store,
+            [gone],
+            lambda: (requests.append("forge"), ""),
+            lambda ws: (requests.append("tracker"), ""),
+            _now,
+            self.events.append,
+            env=env,
+        )
+        with sqlite3.connect(self.store.path) as conn:
+            ids = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT source_id FROM sync_run WHERE repo_id = ? AND result = 'skipped' ORDER BY id", (repo_id,)
+                )
+            ]
+            after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        self.assertEqual((ids, before, requests), (previous, after, []))
+
+    def test_unreadable_profile_uses_history_without_creating_sources(self) -> None:
+        gone = self._synced_then_removed("unreadable", ("HUB",))
+        repo_id = self._ids()["unreadable"]
+        previous = [self.store.last_source_id(repo_id, role) for role in ("forge", "tracker")]
+        with sqlite3.connect(self.store.path) as conn:
+            before = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        requests: list[str] = []
+        with patch("ledger.hubsync.load_profiles", side_effect=OSError("unreadable")):
+            outcomes = sync_paths(
+                self.store,
+                [gone],
+                lambda: (requests.append("forge"), ""),
+                lambda ws: (requests.append("tracker"), ""),
+                _now,
+                self.events.append,
+                env={"FORGE_LEDGER_GITEA_URL": "http://other.invalid"},
+            )
+        with sqlite3.connect(self.store.path) as conn:
+            after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        self.assertEqual([self.store.last_source_id(repo_id, role) for role in ("forge", "tracker")], previous)
+        self.assertEqual((after, requests), (before, []))
+        self.assertEqual([outcome.result for outcome in outcomes], ["skipped", "skipped"])
+
+    def test_missing_path_uses_role_history_without_making_connections(self) -> None:
+        gone = self._synced_then_removed("gone", ("HUB",))
+        repo_id = self._ids()["gone"]
+        existing_ids = [self.store.last_source_id(repo_id, role) for role in ("forge", "tracker")]
+        empty_id = self.store.upsert_repo("o", "empty", str(self.tmp / "empty"), "ws")
+        self.assertIsNone(self.store.last_source_id(empty_id, "tracker"))
+        with sqlite3.connect(self.store.path) as conn:
+            source_count_before = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        profile = self.tmp / "history-profile.yml"
+        profile.write_text(
+            f"profiles:\n  named:\n    storage: repo-ledger\n    worklog: off\n    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            f"rules:\n  - path: {gone}\n    profile: named\n",
+            encoding="utf-8",
+        )
+        missing_requests: list[str] = []
+        runs_before = self._run_count()
+        outcomes = sync_paths(
+            self.store,
+            [gone, str(self.tmp / "empty")],
+            lambda: (missing_requests.append("forge"), ""),
+            lambda ws: (missing_requests.append("tracker"), ""),
+            _now,
+            self.events.append,
+            env={"FORGE_LEDGER_PROFILES_FILE": str(profile)},
+            adapters_for=lambda settings: (None, "", None, ""),
+        )
+        with sqlite3.connect(self.store.path) as conn:
+            skipped_source_ids = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT source_id FROM sync_run WHERE repo_id = ? AND result = 'skipped' ORDER BY id", (repo_id,)
+                )
+            ]
+            source_count_after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+        self.assertEqual(
+            (skipped_source_ids, source_count_after, missing_requests), (existing_ids, source_count_before, [])
+        )
+        self.assertEqual(outcomes[-1].source, "")
+        self.assertIsNone(self.store.last_run(empty_id, "forge"))
+        self.assertIsNone(self.store.last_run(empty_id, "tracker"))
+        line = self.events[-1]
+        self.assertEqual(
+            (line["repo"], line["source"], line["correlation_id"], line["error_kind"]),
+            ("o/empty", "", "", "path_missing"),
+        )
+        self.assertEqual(self._run_count(), runs_before + 2)
+
     def test_path_missing_without_plane_workspace_records_gitea_only(self) -> None:
         gone = self._synced_then_removed("gone", ())
         outcomes = self._sync_paths([gone])
         self.assertEqual(outcomes, [SyncOutcome("o/gone", "gitea", "skipped", 0, "path_missing")])
         self.assertEqual(self.workspaces, [])
         self.assertIsNone(self.store.last_run(self._ids()["gone"], "tracker"))
-
-    def test_path_missing_without_any_source_still_names_repo_in_log(self) -> None:
-        gone = self._synced_then_removed("gone", ())
-        runs_before = self._run_count()
-        outcomes = sync_paths(self.store, [gone], lambda: (None, ""), lambda _: (None, ""), _now, self.events.append)
-        self.assertEqual(outcomes, [SyncOutcome("o/gone", "", "skipped", 0, "path_missing")])
-        self.assertEqual(self._run_count(), runs_before)
-        [line] = self.events
-        self.assertEqual(
-            (line["repo"], line["source"], line["correlation_id"], line["error_kind"]),
-            ("o/gone", "", "", "path_missing"),
-        )
 
     def test_gone_clone_does_not_hide_live_clone_result(self) -> None:
         clones = [_git_repo(self.tmp / name, "git@host:o/n.git") for name in ("a", "b")]
@@ -573,7 +796,16 @@ class SyncPathsTest(_SyncCase):
         good = _git_repo(self.tmp / "good", "git@host:o/n.git")
         outcomes = self._sync_paths([str(plain), str(good)])
         self.assertEqual(outcomes[0], SyncOutcome(str(plain), "", "failed", 0, "error"))
+        self.assertEqual(set(self.events[0]), LOG_KEYS)
         self.assertEqual([o.result for o in outcomes[1:]], ["ok"])
+
+    def test_broken_git_config_does_not_stop_next_path(self) -> None:
+        broken = _git_repo(self.tmp / "broken", "git@host:o/broken.git")
+        (broken / ".git" / "config").write_text("[broken\n", encoding="utf-8")
+        good = _git_repo(self.tmp / "good", "git@host:o/n.git")
+        outcomes = self._sync_paths([str(broken), str(good)])
+        self.assertEqual(outcomes[0].result, "failed")
+        self.assertEqual([outcome.result for outcome in outcomes[1:]], ["ok"])
 
     def test_adapters_are_made_once_per_workspace(self) -> None:
         paths = [str(_git_repo(self.tmp / name, f"git@host:o/{name}.git")) for name in ("a", "b", "c")]
@@ -598,6 +830,7 @@ class SyncPathsTest(_SyncCase):
             lambda _: (self.pm, PM_URL),
             _now,
             json_logger(stream),
+            env={},
         )
         self.assertEqual(len(outcomes), 2)
         self.assertTrue(stream.getvalue())
@@ -627,6 +860,7 @@ class MonorepoPathsTest(_SyncCase):
             lambda _: (self.pm, PM_URL),
             _now,
             self.events.append,
+            env={},
         )
 
     def _assert_plane_kept(self, label: object, result: str = "ok") -> None:
@@ -714,7 +948,7 @@ class LogTest(_SyncCase):
         self.forge.errors["list_runs"] = GiteaUnavailable(f"{token} {forge_url}")
         self.pm.errors["list_project_infos"] = PlaneAuthError(token)
         stream = io.StringIO()
-        sync_repo(self.store, self._ref(), self.forge, forge_url, self.pm, PM_URL, _now, json_logger(stream))
+        sync_repo(self.store, self._ref(), self.forge, forge_url, self.pm, PM_URL, _now, json_logger(stream), {})
         text = stream.getvalue()
         self.assertTrue(text.endswith("\n"))
         lines = [json.loads(line) for line in text.splitlines()]
@@ -794,13 +1028,18 @@ class WorklogSyncTest(_SyncCase):
         from ledger.hubstore import SCHEMA_VERSION
         from ledger.hubsync import mark_worklog_full, worklog_full_due
 
-        mark_worklog_full(self.state_dir, _now(), PM_URL)
-        path = self.state_dir / "hub-worklog.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(data["schema"], SCHEMA_VERSION)
-        del data["schema"]
-        path.write_text(json.dumps(data), encoding="utf-8")
-        self.assertTrue(worklog_full_due(self.state_dir, _now(), PM_URL))
+        for schema in (None, SCHEMA_VERSION - 1):
+            with self.subTest(schema=schema):
+                mark_worklog_full(self.state_dir, _now(), PM_URL)
+                self.assertFalse(worklog_full_due(self.state_dir, _now(), PM_URL))
+                path = self.state_dir / "hub-worklog.json"
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if schema is None:
+                    del data["schema"]
+                else:
+                    data["schema"] = schema
+                path.write_text(json.dumps(data), encoding="utf-8")
+                self.assertTrue(worklog_full_due(self.state_dir, _now(), PM_URL))
 
     def test_worklog_run_records_adapter_calls(self) -> None:
         from ledger.hubsync import sync_worklog

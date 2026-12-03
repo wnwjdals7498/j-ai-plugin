@@ -1,0 +1,78 @@
+# 프로필과 저장 방식
+
+개인 저장소만 사용한다면 설정 파일 없이 기본 프로필을 사용합니다. 기본값은 `repo-ledger` 저장 방식과 `plane` 일지입니다. 회사 저장소를 클론하기 전에 모든 컴퓨터의 플러그인을 0.2.0으로 업데이트하세요. 이전 버전은 프로필 파일을 무시하므로 회사 일지가 Plane으로 갈 수 있습니다. 같은 상태 폴더를 쓰는 플러그인도 버전을 맞추세요. 버전이 다르면 허브 데이터베이스를 서로 다시 만들 수 있습니다.
+
+## 컴퓨터마다 설정
+
+프로필 파일은 저장소 밖에 두고 권한 `0600`을 권장합니다. 파일 경로의 우선순위는 `FORGE_LEDGER_PROFILES_FILE`, `XDG_CONFIG_HOME/forge-ledger/profiles.yml`, `HOME/.config/forge-ledger/profiles.yml`입니다. `FORGE_LEDGER_PROFILES_FILE`과 `XDG_CONFIG_HOME`은 절대 경로로 지정하세요. 파일에 토큰 값을 쓰지 마세요. 연결에 `url`을 적으면 그 연결의 토큰이 들어 있는 환경 변수 이름을 `token_env`에 함께 적어야 합니다.
+
+다음은 복사 가능한 완전한 파일입니다. `~/profile-test`는 저장소 밖의 경로 규칙이며 `~/profile-test/sample`은 저장소 항목입니다. 실제 환경에 맞게 경로와 지시문을 바꾸세요. Plane과 Gitea의 주소와 인증은 각각 표준 환경 변수 `FORGE_LEDGER_PLANE_URL`, `FORGE_LEDGER_PLANE_WORKSPACE`, `FORGE_LEDGER_PLANE_TOKEN`, `FORGE_LEDGER_GITEA_URL`, `FORGE_LEDGER_GITEA_TOKEN`을 사용합니다. `example-memory`는 메모리 도구의 가상 이름입니다.
+
+```yaml
+profiles:
+  sample:
+    storage: agent-memory
+    worklog: agent-memory
+    tracker:
+      kind: plane
+    forge:
+      kind: gitea
+    hooks:
+      stop_worklog: off
+    secret_check_mcp:
+      - example-memory
+    instructions:
+      record:
+        - "{repo}의 {kind} 기록을 지정한 시험 도구에 저장하라"
+        - "도구 결과를 확인하고 저장 여부를 알려라"
+      search: "{repo}의 이전 기록은 시험 도구에서 찾는다"
+rules:
+  - path: "~/profile-test"
+    profile: sample
+repos:
+  - path: "~/profile-test/sample"
+    profile: sample
+    tracker: plane
+    forge: gitea
+    plane:
+      projects:
+        - key: APP
+          title: 계획
+          default: true
+```
+
+`repos`의 `plane.projects`에는 프로젝트의 `key`, `title`, `default`를 손으로 적습니다. 메모리 저장 방식에서는 저장소 안에 `.ledger/ledger.yml`을 두지 않습니다. 규칙만 일치해도 일지와 훅 정책이 적용되고 `fact add`는 저장소 항목 없이 동작합니다. `next`, `decide`, 허브 동기화에는 저장소 항목이 필요하며, 항목이 없을 때 `next`와 `decide`는 종료 코드 1을 반환합니다.
+
+원격 규칙도 클론 전에 추가하세요. 예를 들어 `remote: "<원격-호스트>/*"`는 자리표시자이며 실제 호스트로 바꾸어야 합니다. 원격 주소는 호스트와 경로로 정규화되고 `*`는 경로 구분자를 포함해 일치합니다. 저장소 항목이 규칙보다 우선하며 서로 다른 프로필의 규칙이 동시에 일치하면 오류입니다. 일치하지 않으면 기본 프로필입니다.
+
+저장소에서 다음 기존 플러그인 실행기로 판정 결과와 추가 검사 목록을 확인하세요. `${CLAUDE_PLUGIN_ROOT}`는 플러그인 실행 환경에서 제공하는 경로입니다. 일반 셸에서는 설치된 플러그인 폴더의 실제 경로로 바꾸세요.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show
+```
+
+다른 경로는 명령 끝에 `--repo <경로>`를 붙입니다. 출력의 프로필, 판정 근거, 저장 방식, 일지 대상, 훅 정책, 설정과 상태 폴더를 확인하세요. `ledger profile show`는 토큰 값을 출력하지 않습니다.
+
+메모리 저장소를 등록하려면 위 예시처럼 프로필 파일의 `repos` 항목을 직접 작성하세요. GitLab의 새 `userConfig`와 번들 MCP(도구 연결 규격) 변경은 3단계에서 제공됩니다. Linear와 GitLab 연결이 필요한 명령은 아직 지원하지 않으며 종료 코드 5를 반환합니다. 설정 오류는 종료 코드 1을 반환합니다.
+
+## 기록과 일지
+
+`repo-ledger`는 저장소의 `.ledger/`에 결정과 사실을 기록합니다. `agent-memory`는 파일 대신 저장 안내를 출력합니다. 종료 코드 0은 안내를 만들었다는 뜻이며 메모리에 저장되었다는 뜻이 아닙니다. 안내에 따라 메모리 도구로 저장하고 결과를 사용자에게 보고하세요. 아래 Stop 훅 동작은 세션 프로젝트 폴더가 있을 때 적용되는 프로필 정책입니다.
+
+| 일지 대상 | `log add` | `log show`와 `log init` | Stop 훅 |
+|---|---|---|---|
+| `plane` | 로컬에 기록하고 Plane 전송을 처리 | 기존 Plane 일지 사용 | `stop_worklog`와 자동 일지 설정에 따름 |
+| `agent-memory` | 저장 안내만 출력, 로컬과 Plane에 쓰지 않음 | 찾기 안내 또는 할 일 없음 | 요구하지 않음 |
+| `off` | 일지를 쓰지 않음 | 일지를 쓰지 않음 또는 할 일 없음 | 요구하지 않음 |
+
+`log sync`는 어느 프로필에서 실행해도 기존 Plane 로컬 대기 목록을 표준 Plane 연결로 보냅니다. 프로필 설정 전에 만든 대기 기록도 나중에 Plane으로 갑니다. 메모리 도구를 사용할 수 없으면 메모리 일지를 위한 로컬 대기는 없으므로 저장 실패를 사용자에게 알려야 합니다. 허브는 Plane 일지만 수집하므로 메모리에 저장한 회사 일지는 허브에 없습니다. 메모리 도구의 별도 Stop 훅이 켜져 있는지도 직접 확인하세요.
+
+일지 명령은 실행한 현재 폴더의 프로필을 사용하며 `--repo`는 표시할 저장소 이름일 뿐입니다. Stop 훅은 세션 프로젝트 폴더 `CLAUDE_PROJECT_DIR`가 있을 때 그 폴더의 프로필 정책을 적용합니다. 이 값이 없으면 프로필을 읽지 않고 기본 일지 판정을 합니다. 한 세션에서 개인 일과 회사 일을 섞지 마세요. 다른 폴더에서 실행하면 의도와 다른 일지 대상이 선택될 수 있습니다.
+
+## 훅과 검사 범위
+
+`session_summary`와 `auto_sync`는 각각 세션 요약과 자동 동기화를 제어합니다. `stop_worklog`는 Plane 일지에만 켤 수 있으며 자동 일지 설정이 꺼져 있으면 요구하지 않습니다. 비밀값 검사인 PreToolUse 훅은 끌 수 없습니다. 기본적으로 `.ledger/`의 파일 쓰기와 번들 Plane MCP 입력을 검사합니다. `secret_check_mcp`는 모든 프로필의 목록을 합쳐 서버 이름에 대소문자 구분 없이 포함되는 문자열로 MCP 입력 전체를 추가 검사합니다. 짧은 패턴은 의도하지 않은 서버 이름에도 포함될 수 있으므로 구별할 수 있는 이름을 적으세요. 목록에 등록하지 않은 다른 MCP 서버는 추가 검사 대상이 아닙니다. 검사는 알려진 비밀값 패턴을 대상으로 하며 모든 민감 정보를 찾아낸다고 보장하지 않습니다.
+
+프로필 파일이 손상되면 명령은 설정 오류를 내고, SessionStart는 경고하며 요약과 동기화를 건너뜁니다. Stop은 세션 프로젝트 폴더가 있으면 일지를 요구하지 않고, 없으면 기본 일지 판정을 합니다. PreToolUse는 기본 검사를 유지하지만 추가 목록은 읽지 못합니다.
+
+허브의 로컬 사본에는 프로젝트 제목이 보관됩니다. 저장소 이름이 같으면 이름만으로 서로 구별할 수 없으므로 허브 등록 시 충돌과 식별에 주의하세요.

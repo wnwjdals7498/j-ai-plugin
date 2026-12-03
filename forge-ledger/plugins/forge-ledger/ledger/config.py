@@ -7,9 +7,21 @@ from typing import Any
 from ledger.miniyaml import MiniYamlError, loads
 
 _TOP_KEYS = {"method_version", "plane", "screens", "hub", "tracker", "forge"}
+_SETTINGS_TOP_KEYS = _TOP_KEYS | {"linear"}
 _PLANE_KEYS = {"workspace", "projects"}
 _PROJECT_KEYS = {"key", "title", "default"}
 _SCREENS_KEYS = {"tool", "team", "files"}
+
+
+class _UnknownKey(MiniYamlError):
+    def __init__(self, prefix: str, key: str):
+        self.location = prefix or "repository config"
+        dotted = f"{prefix}.{key}" if prefix else key
+        super().__init__(f"unknown key: {dotted}")
+
+
+class UnknownAdapterKind(MiniYamlError):
+    """설정 판정 시 인증이나 저장보다 먼저 거부할 도구 종류."""
 
 
 @dataclass
@@ -46,8 +58,7 @@ class LedgerConfig:
 def _check_allowed_keys(mapping: dict[str, Any], allowed: set[str], prefix: str) -> None:
     for key in mapping:
         if key not in allowed:
-            dotted = f"{prefix}.{key}" if prefix else key
-            raise MiniYamlError(f"unknown key: {dotted}")
+            raise _UnknownKey(prefix, key)
 
 
 def _require_str(mapping: dict[str, Any], key: str, dotted: str) -> str:
@@ -70,8 +81,24 @@ def _optional_str(mapping: dict[str, Any], key: str, default: str, dotted: str) 
 
 def load_config_text(text: str) -> LedgerConfig:
     """Parse and validate a `ledger.yml` string."""
+    return _load_config_text(text, future=False)
+
+
+def load_settings_config_text(text: str) -> LedgerConfig:
+    """Parse repository settings, including known future adapters."""
+    try:
+        return _load_config_text(text, future=True)
+    except _UnknownKey as exc:
+        raise MiniYamlError(f"unknown key in {exc.location}") from None
+
+
+def _load_config_text(text: str, *, future: bool) -> LedgerConfig:
     raw = loads(text)
-    _check_allowed_keys(raw, _TOP_KEYS, "")
+    if future:
+        for key, allowed in (("tracker", ("plane", "linear")), ("forge", ("gitea", "gitlab"))):
+            if key in raw and raw[key] not in allowed:
+                raise UnknownAdapterKind(f"알 수 없는 값: {key}")
+    _check_allowed_keys(raw, _SETTINGS_TOP_KEYS if future else _TOP_KEYS, "")
 
     if "method_version" not in raw:
         raise MiniYamlError("missing required key: method_version")
@@ -79,30 +106,41 @@ def load_config_text(text: str) -> LedgerConfig:
     if isinstance(mv, bool) or not isinstance(mv, int):
         raise MiniYamlError("expected integer for method_version")
 
-    raw_plane = raw.get("plane")
+    tracker = _optional_str(raw, "tracker", "plane", "tracker") if future else "plane"
+    forge = _optional_str(raw, "forge", "gitea", "forge") if future else "gitea"
+    if future:
+        if ("linear" if tracker == "plane" else "plane") in raw:
+            raise MiniYamlError("conflicting tracker blocks")
+    block_name = tracker if future else "plane"
+    raw_plane = raw.get(block_name)
     if not isinstance(raw_plane, dict):
-        raise MiniYamlError("missing or invalid mapping for plane")
-    _check_allowed_keys(raw_plane, _PLANE_KEYS, "plane")
+        raise MiniYamlError(f"missing or invalid mapping for {block_name}")
+    _check_allowed_keys(raw_plane, _PLANE_KEYS | ({"team"} if block_name == "linear" else set()), block_name)
 
-    workspace = _require_str(raw_plane, "workspace", "plane.workspace")
+    workspace = _require_str(raw_plane, "workspace", f"{block_name}.workspace")
+    if block_name == "linear":
+        _require_str(raw_plane, "team", "linear.team")
 
     raw_projects = raw_plane.get("projects", [])
     if raw_projects == {}:
         raw_projects = []
     if not isinstance(raw_projects, list):
-        raise MiniYamlError("expected list for plane.projects")
+        raise MiniYamlError(f"expected list for {block_name}.projects")
 
     projects: list[PlaneProject] = []
     for item in raw_projects:
         if not isinstance(item, dict):
-            raise MiniYamlError("expected mapping in plane.projects[]")
-        _check_allowed_keys(item, _PROJECT_KEYS, "plane.projects[]")
-        p_key = _require_str(item, "key", "plane.projects[].key")
-        p_title = _require_str(item, "title", "plane.projects[].title")
+            raise MiniYamlError(f"expected mapping in {block_name}.projects[]")
+        _check_allowed_keys(item, _PROJECT_KEYS, f"{block_name}.projects[]")
+        p_key = _require_str(item, "key", f"{block_name}.projects[].key")
+        p_title = _require_str(item, "title", f"{block_name}.projects[].title")
         p_default = item.get("default", False)
         if not isinstance(p_default, bool):
-            raise MiniYamlError("expected boolean for plane.projects[].default")
+            raise MiniYamlError(f"expected boolean for {block_name}.projects[].default")
         projects.append(PlaneProject(key=p_key, title=p_title, default=p_default))
+
+    if block_name == "linear" and len(projects) != 1:
+        raise MiniYamlError("linear.projects must contain exactly one project")
 
     raw_screens = raw.get("screens", {})
     if not isinstance(raw_screens, dict):
@@ -120,13 +158,13 @@ def load_config_text(text: str) -> LedgerConfig:
     hub = _optional_str(raw, "hub", "", "hub")
     tracker = _optional_str(raw, "tracker", "plane", "tracker")
     forge = _optional_str(raw, "forge", "gitea", "forge")
-    for key, value, supported, future in (
+    for key, value, supported, future_kind in (
         ("tracker", tracker, "plane", "linear"),
         ("forge", forge, "gitea", "gitlab"),
     ):
-        if value == future:
+        if value == future_kind and not future:
             raise MiniYamlError(f"아직 지원하지 않음: {key}: {value}")
-        if value != supported:
+        if value != supported and not (future and value == future_kind):
             raise MiniYamlError(f"알 수 없는 값: {key}: {value}")
 
     return LedgerConfig(
@@ -175,6 +213,7 @@ def render_config(cfg: LedgerConfig) -> str:
     lines: list[str] = [
         "# 비밀값과 접속 주소는 넣지 않는다",
         _with_comment(f"method_version: {cfg.method_version}", "작성방식 규격 버전"),
+        *([f"forge: {cfg.forge}"] if cfg.forge != "gitea" else []),
         "plane:",
         _with_comment(f"  workspace: {_yaml_scalar(cfg.workspace)}", "워크스페이스 이름"),
         _with_comment("  projects:", "이 저장소에 붙은 Plane 프로젝트(D5)"),

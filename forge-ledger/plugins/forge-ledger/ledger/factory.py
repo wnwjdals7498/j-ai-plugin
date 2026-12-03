@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Union
 
 from ledger.adapters import ForgeAdapter, PmAdapter
 from ledger.flows import SecretFound
@@ -13,10 +13,25 @@ from ledger.plane import PlaneClient, PlaneSettings
 from ledger.plane_documents import PlaneDocuments
 from ledger.plane_migration import PlaneMigration
 from ledger.plane_tracker import PlaneTracker
+from ledger.profiles import Connection
 from ledger.ratelimit import make_shared_limiter
 from ledger.secrets import find_secrets
+from ledger.settings import RepoSettings
 
 CAPABILITIES = frozenset({"work", "hub", "documents", "plan_admin", "migration"})
+
+
+def connection_env(conn: Connection, env: Mapping[str, str]) -> dict[str, str]:
+    result = dict(env)
+    prefix = {"plane": "FORGE_LEDGER_PLANE", "gitea": "FORGE_LEDGER_GITEA"}.get(conn.kind)
+    if prefix:
+        if conn.url:
+            result[prefix + "_URL"] = conn.url
+        if conn.kind == "plane" and conn.workspace:
+            result[prefix + "_WORKSPACE"] = conn.workspace
+        if conn.token_env:
+            result[prefix + "_TOKEN"] = env.get(conn.token_env, "")
+    return result
 
 
 def make_plane_client(url: str, workspace: str, token: str, env: Mapping[str, str]) -> PlaneClient:
@@ -34,8 +49,15 @@ class TrackerBundle:
 
 
 def make_tracker(
-    kind: str, env: Mapping[str, str], *, templates: Optional[Path] = None, check_workspace: bool = False
+    kind: Union[str, RepoSettings],
+    env: Mapping[str, str],
+    *,
+    templates: Optional[Path] = None,
+    check_workspace: bool = False,
 ) -> TrackerBundle:
+    if isinstance(kind, RepoSettings):
+        env = connection_env(kind.tracker_conn, env)
+        kind = kind.tracker
     if kind != "plane":
         raise ValueError(f"지원하지 않는 작업 추적기: {kind}")
     settings = PlaneSettings.from_env(env)
@@ -49,7 +71,10 @@ def make_tracker(
     )
 
 
-def make_forge(kind: str, env: Mapping[str, str]) -> tuple[Optional[ForgeAdapter], str]:
+def make_forge(kind: Union[str, RepoSettings], env: Mapping[str, str]) -> tuple[Optional[ForgeAdapter], str]:
+    if isinstance(kind, RepoSettings):
+        env = connection_env(kind.forge_conn, env)
+        kind = kind.forge
     if kind != "gitea":
         raise ValueError(f"지원하지 않는 저장소: {kind}")
     url = env.get("FORGE_LEDGER_GITEA_URL", "").strip()
@@ -60,7 +85,11 @@ def make_forge(kind: str, env: Mapping[str, str]) -> tuple[Optional[ForgeAdapter
     return GiteaClient(GiteaSettings(url, token), limiter=limiter), url
 
 
-def make_pm(kind: str, env: Mapping[str, str], workspace: str) -> tuple[Optional[PmAdapter], str]:
+def make_pm(kind: Union[str, RepoSettings], env: Mapping[str, str], workspace: str) -> tuple[Optional[PmAdapter], str]:
+    if isinstance(kind, RepoSettings):
+        env = connection_env(kind.tracker_conn, env)
+        workspace = kind.tracker_conn.workspace or workspace
+        kind = kind.tracker
     if kind != "plane":
         raise ValueError(f"지원하지 않는 작업 관리: {kind}")
     url = env.get("FORGE_LEDGER_PLANE_URL", "").strip()

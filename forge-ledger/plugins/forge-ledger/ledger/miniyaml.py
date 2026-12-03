@@ -178,7 +178,7 @@ def _has_key_value(content: str) -> bool:
     return _find_colon(content) is not None
 
 
-def loads(text: str) -> dict[str, Any]:
+def loads(text: str, *, reject_duplicates: bool = False) -> dict[str, Any]:
     """Parse a restricted 2-space-indented YAML subset into a dictionary."""
     root: dict[str, Any] = {}
     stack: list[tuple[str, int, Any]] = [("dict", 0, root)]
@@ -246,6 +246,8 @@ def loads(text: str) -> dict[str, Any]:
             if content.startswith("- ") or content == "-":
                 raise MiniYamlError(f"line {lineno}: unexpected list item in mapping")
             k, v_str = _split_key_value(content, lineno)
+            if reject_duplicates and k in container:
+                raise MiniYamlError(f"line {lineno}: duplicate key {k!r}")
             if v_str is None:
                 pending = (container, k, indent)
             else:

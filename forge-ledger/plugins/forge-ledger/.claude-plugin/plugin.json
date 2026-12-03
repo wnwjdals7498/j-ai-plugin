@@ -1,6 +1,6 @@
 {
   "name": "forge-ledger",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "작업 계획서 작성방식으로 프로젝트를 이끌고 Plane·Gitea·Penpot을 잇는 플러그인",
   "author": {
     "name": "forge"

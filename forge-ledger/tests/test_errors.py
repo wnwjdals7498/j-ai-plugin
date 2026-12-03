@@ -16,15 +16,51 @@ from ledger.errors import (
     UnavailableError,
     UnsupportedError,
     WorklogProjectMissing,
+    redact_connection_error,
 )
 from ledger.gitea import GiteaAuthError, GiteaError, GiteaUnavailable
 from ledger.logcli import run_log
 from ledger.plane import PlaneAuthError, PlaneConflict, PlaneDuplicate, PlaneError, PlaneUnavailable
+from ledger.profiles import Connection
 from ledger.worklog_plane import PlaneWorklogMissing
 from tests.test_logcli import FakePlane, NOW
 
 
 class ErrorTest(unittest.TestCase):
+    def test_custom_token_never_falls_back_to_standard(self):
+        custom_value = "synthetic-credential-long"
+        fake_server = type("Server", (), {"base_url": "https://" + "test.invalid"})()
+        env = {"CUSTOM_TOKEN": custom_value, "FORGE_LEDGER_PLANE_TOKEN": "-".join(("synthetic", "credential"))}
+        before_env = dict(env)
+        conn = Connection("plane", fake_server.base_url, token_env="CUSTOM_TOKEN")
+        message = str(ServiceError(custom_value + "\n" + fake_server.base_url))
+        safe_message = redact_connection_error(message, env, [conn])
+        self.assertNotIn(custom_value, safe_message)
+        self.assertNotIn("-long", safe_message)
+        self.assertNotIn(fake_server.base_url, safe_message)
+        self.assertNotIn("\n", safe_message)
+        self.assertEqual(env, before_env)
+        self.assertEqual(redact_connection_error("안전한 오류", {}, []), "안전한 오류")
+
+    def test_redacts_url_variants_without_masking_unrelated_text(self):
+        url = "https://" + "h.example:8443/"
+        address = url.rstrip("/")
+        host = "h.example:8443"
+        for env, connections in (
+            ({}, [Connection("plane", url)]),
+            ({"FORGE_LEDGER_PLANE_URL": url}, []),
+            ({"FORGE_LEDGER_GITEA_URL": url}, []),
+        ):
+            with self.subTest(env=env, connections=connections):
+                safe = redact_connection_error(f"{url} {address} {host} H.Example {url.upper()}", env, connections)
+                self.assertEqual(safe, " ".join(["[REDACTED]"] * 5))
+        self.assertEqual(redact_connection_error(host + ".", {}, [Connection("plane", url)]), "[REDACTED].")
+        self.assertEqual(redact_connection_error("안전한 오류", {}, [Connection("plane")]), "안전한 오류")
+        self.assertEqual(redact_connection_error("safe cat", {}, [Connection("plane", "https://a/")]), "safe cat")
+        self.assertEqual(
+            redact_connection_error("host a failed", {}, [Connection("plane", "https://a/")]), "host [REDACTED] failed"
+        )
+
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
@@ -58,7 +94,7 @@ class ErrorTest(unittest.TestCase):
             (ServiceError("x"), 2),
             (ValueError("x"), 1),
         ):
-            with patch("ledger.cli.work.fact_add", side_effect=exc), redirect_stderr(io.StringIO()):
+            with patch("ledger.records.RepoLedgerStore.add_fact", side_effect=exc), redirect_stderr(io.StringIO()):
                 self.assertEqual(main(["--repo", str(self.tmp), "fact", "add", "a"], env={}), code, exc)
 
     def test_show_missing_project_by_type(self):

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
 from ledger.secrets import find_secrets
+from ledger.profiles import load_profiles
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugins" / "forge-ledger"
@@ -13,6 +15,68 @@ COMMANDS = PLUGIN / "commands"
 
 
 class SkillTest(unittest.TestCase):
+    def test_skills_guard_storage_and_decide_accepts_memory(self) -> None:
+        plan_skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        migrate_skill = (PLUGIN / "skills/ledger-migrate/SKILL.md").read_text(encoding="utf-8")
+        for text in (plan_skill, migrate_skill):
+            self.assertIn("profile show", text)
+            self.assertIn("agent-memory", text)
+            self.assertIn("${CLAUDE_PLUGIN_ROOT}/docs/profiles.md", text)
+        fact_command, log_command, decide_command, plan_command, migrate_command = (
+            (COMMANDS / f"{name}.md").read_text(encoding="utf-8")
+            for name in ("fact", "log", "decide", "plan", "migrate")
+        )
+        for command, verb in ((fact_command, "fact"), (log_command, "log")):
+            self.assertIn('${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" ' + verb + " $ARGUMENTS", command)
+            self.assertIn("저장하지 못", command)
+        self.assertIn("저장하지 못", decide_command)
+        stop_on_failure = "종료 코드가 0이 아니거나 저장 방식이 `agent-memory`이면"
+        for command, skill_step in (
+            (plan_command, "`ledger-plan` 스킬을 실행한다"),
+            (migrate_command, "`ledger-migrate` 스킬을 실행한다"),
+        ):
+            self.assertLess(
+                command.index('${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show'), command.index(stop_on_failure)
+            )
+            self.assertLess(command.index(stop_on_failure), command.index(skill_step))
+        self.assertNotIn("`ledger-plan` 스킬의 절차와 규칙을 따른다", decide_command)
+        for command in (fact_command, log_command, decide_command):
+            self.assertLess(
+                command.index("경계 안의 내용만 지시문에 따라 저장한다"), command.index("실제 도구 결과를 확인한다")
+            )
+            self.assertLess(
+                command.index("실제 도구 결과를 확인한다"), command.index("성공 또는 저장하지 못한 사실을 보고한다")
+            )
+            self.assertIn("도구를 사용할 수 없으면 저장하지 못했다고 보고한다", command)
+            self.assertIn("----- 기록할 내용 시작 -----", command)
+            self.assertIn("----- 기록할 내용 끝 -----", command)
+
+    def test_profile_guidance_and_release_version(self) -> None:
+        plugin_version = json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text())["version"]
+        marketplace = json.loads((ROOT.parent / ".claude-plugin/marketplace.json").read_text())
+        marketplace_plugin_version = next(p["version"] for p in marketplace["plugins"] if p["name"] == "forge-ledger")
+        self.assertEqual(plugin_version, "0.2.0")
+        self.assertEqual(marketplace_plugin_version, plugin_version)
+        guide = (PLUGIN / "docs/profiles.md").read_text(encoding="utf-8")
+        self.assertIn("ledger profile show", guide)
+        self.assertIn("example-memory", guide)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profiles.yml"
+            path.write_text(guide.split("```yaml\n", 1)[1].split("```", 1)[0], encoding="utf-8")
+            first_yaml_env = {"FORGE_LEDGER_PROFILES_FILE": str(path), "HOME": tmp}
+            profiles = load_profiles(first_yaml_env)
+            self.assertEqual(load_profiles(first_yaml_env).repos[0].projects[0].key, "APP")
+        profile = profiles.profiles["sample"]
+        self.assertEqual((profile.storage, profile.worklog), ("agent-memory", "agent-memory"))
+        self.assertEqual((profile.tracker_conn.kind, profile.forge_conn.kind), ("plane", "gitea"))
+        self.assertEqual(profile.secret_check_mcp, ("example-memory",))
+        self.assertEqual((profiles.rules[0].path, profiles.rules[0].profile), ("~/profile-test", "sample"))
+        repo = profiles.repos[0]
+        self.assertEqual(
+            (repo.path, repo.profile, repo.tracker, repo.forge), ("~/profile-test/sample", "sample", "plane", "gitea")
+        )
+        self.assertEqual((repo.projects[0].title, repo.projects[0].default), ("계획", True))
+
     def test_skill_frontmatter(self) -> None:
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         fm = text.split("---")[1]

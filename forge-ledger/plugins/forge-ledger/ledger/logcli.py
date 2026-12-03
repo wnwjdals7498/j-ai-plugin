@@ -9,13 +9,23 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from http.client import IncompleteRead
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, TextIO
+from typing import Any, Callable, Mapping, Optional, Sequence, TextIO, cast
 
 from ledger.adapters import WorklogStore
-from ledger.errors import AuthError, ServiceError, UnavailableError, WorklogProjectMissing
+from ledger.errors import (
+    AuthError,
+    SecretFound,
+    ServiceError,
+    UnavailableError,
+    WorklogProjectMissing,
+    redact_connection_error,
+)
 from ledger.flows import git_toplevel
 from ledger.factory import make_plane_client
+from ledger.profiles import Connection
 from ledger.ratelimit import default_state_dir
+from ledger.records import record_notice
+from ledger.settings import resolve_settings
 from ledger.worklog import LocalLog, RemoteEntry, SyncBusy, WorklogError, new_entry
 from ledger.worklog_plane import PlaneWorklog
 
@@ -92,6 +102,21 @@ def add_log_parser(sub: argparse._SubParsersAction[Any]) -> None:
     group.add_argument("--all", action="store_true")
 
 
+def _entry_moment(args: argparse.Namespace, now: Callable[[], datetime]) -> datetime:
+    try:
+        moment = datetime.fromisoformat(args.at) if args.at else now().astimezone()
+    except ValueError as exc:
+        raise LogInputError("시각 형식이 올바르지 않습니다") from exc
+    if moment.utcoffset() is None:
+        raise LogInputError("시각에 UTC 오프셋이 필요합니다")
+    return moment
+
+
+def _repo_label(args: argparse.Namespace) -> str:
+    root = git_toplevel(Path.cwd()) if args.repo is None else None
+    return cast(str, args.repo) if args.repo is not None else re.sub(r"\s+", "-", root.name) if root else ""
+
+
 def _dates(args: argparse.Namespace, today: date) -> tuple[date, date]:
     if args.date and (args.from_ or args.to) or bool(args.from_) != bool(args.to):
         raise LogInputError("날짜는 --date 또는 --from과 --to를 함께 지정하세요")
@@ -144,11 +169,11 @@ def _show(
             print("  " + line, file=out)
 
 
-def _print_sync_error(exc: Exception, err: TextIO) -> None:
+def _print_sync_error(exc: Exception, err: TextIO, env: Mapping[str, str], connections: Sequence[Connection]) -> None:
     cause = str(exc) if isinstance(exc, ServiceError) else type(exc).__name__
     if isinstance(exc, AuthError) and not cause:
         cause = "Plane 인증 실패"
-    print(f"전송 실패: {cause}", file=err)
+    print(f"전송 실패: {redact_connection_error(cause, env, connections)}", file=err)
 
 
 def run_log(
@@ -160,7 +185,34 @@ def run_log(
     err: TextIO = sys.stderr,
     make_store: Callable[[Mapping[str, str]], Optional[WorklogStore]] = make_worklog_store,
 ) -> int:
+    connections: list[Connection] = []
     try:
+        settings = resolve_settings(Path.cwd(), env, defer_default_config_errors=True)
+        connections = [settings.tracker_conn, settings.forge_conn]
+        if args.log_command != "sync" and settings.worklog != "plane":
+            if args.log_command == "init":
+                print("작업 일지 초기화: 할 일 없음", file=out)
+                return 0
+            if args.log_command == "show":
+                print(settings.search_line if settings.worklog == "agent-memory" else "일지를 쓰지 않습니다", file=out)
+                return 0
+            if settings.worklog == "off":
+                print("일지를 쓰지 않습니다", file=out)
+                return 0
+            moment = _entry_moment(args, now)
+            repo = _repo_label(args)
+            entry = new_entry(
+                args.text, source="auto" if args.auto else "manual", env=env, now=moment, repo=repo, item=args.item
+            )
+            fields = [("항목", entry.item)]
+            if args.at:
+                fields.append(("시각", moment.isoformat(timespec="seconds")))
+            try:
+                notice = record_notice(settings.instructions, "작업 일지", repo, fields, body=entry.text)
+            except SecretFound as exc:
+                raise WorklogError("비밀값 감지") from exc
+            print(notice, file=out)
+            return 0
         local = LocalLog(default_state_dir(env))
         workspace = env.get("FORGE_LEDGER_PLANE_WORKSPACE", "").strip()
         if args.log_command == "init":
@@ -171,14 +223,8 @@ def run_log(
             store.ensure_project()
             print("작업 일지 프로젝트: " + (env.get("FORGE_LEDGER_WORKLOG_PROJECT", "").strip() or "WLOG"), file=out)
         elif args.log_command == "add":
-            try:
-                moment = datetime.fromisoformat(args.at) if args.at else now().astimezone()
-            except ValueError as exc:
-                raise LogInputError("시각 형식이 올바르지 않습니다") from exc
-            if moment.utcoffset() is None:
-                raise LogInputError("시각에 UTC 오프셋이 필요합니다")
-            root = git_toplevel(Path.cwd()) if args.repo is None else None
-            repo = args.repo if args.repo is not None else re.sub(r"\s+", "-", root.name) if root else ""
+            moment = _entry_moment(args, now)
+            repo = _repo_label(args)
             entry = new_entry(
                 args.text,
                 source="auto" if args.auto else "manual",
@@ -209,12 +255,14 @@ def run_log(
             except Exception as exc:
                 errors.append(exc)
             if errors:
-                _print_sync_error(errors[0], err)
+                _print_sync_error(errors[0], err, env, connections)
             print(f"기록: {entry.id[:8]} ({'전송' if sent else '미전송'})", file=out)
         elif args.log_command == "sync":
             store = make_store(env)
             result = (
-                sync_pending(local, store, workspace, on_error=lambda exc: _print_sync_error(exc, err))
+                sync_pending(
+                    local, store, workspace, on_error=lambda exc: _print_sync_error(exc, err, env, connections)
+                )
                 if store is not None
                 else SyncResult(0, len(local.pending(workspace)), local.pending_other(workspace))
             )
@@ -237,11 +285,11 @@ def run_log(
         print(str(exc), file=err)
     except AuthError as exc:
         if args.log_command == "sync":
-            _print_sync_error(exc, err)
+            _print_sync_error(exc, err, env, connections)
         else:
-            print(f"Plane 작업 실패: {exc}", file=err)
+            print(f"Plane 작업 실패: {redact_connection_error(str(exc), env, connections)}", file=err)
     except ServiceError as exc:
-        print(f"Plane 작업 실패: {exc}", file=err)
+        print(f"Plane 작업 실패: {redact_connection_error(str(exc), env, connections)}", file=err)
     except (ValueError, OSError, IncompleteRead) as exc:
         print(f"작업 일지 명령 실패: {type(exc).__name__}", file=err)
     return 1
