@@ -238,7 +238,9 @@ class RepoSummaryTest(_ViewCase):
         pulls = [PullInfo(1, "ready", False, _ago(days=2)), PullInfo(2, "draft", True, _ago(days=1))]
         self._put(self.gitea, gitlab_id, "pull", [EntityRow("pull", str(p.number), "open", asdict(p)) for p in pulls])
         issues = [IssueInfo(n, "issue", (), _ago(days=1)) for n in (1, 2, 3)]
-        self._put(self.gitea, gitlab_id, "issue", [EntityRow("issue", str(i.number), "open", asdict(i)) for i in issues])
+        self._put(
+            self.gitea, gitlab_id, "issue", [EntityRow("issue", str(i.number), "open", asdict(i)) for i in issues]
+        )
         for repo_id in (gitlab_id, gitea_id):
             self._record(self.gitea, repo_id, "ok", _ago(minutes=1))
             self._record(self.plane, repo_id, "ok", _ago(minutes=1))

@@ -318,7 +318,7 @@ class DashboardScriptTest(unittest.TestCase):
         self.assertIn('"열린 결함 (Gitea)"', source)
         self.assertIn('"리뷰 대기 PR"', source)
         self.assertIn('Object.prototype.hasOwnProperty.call(repo.sources, "gitlab")', source)
-        self.assertIn('SOURCE_NAMES[source]', source)
+        self.assertIn("SOURCE_NAMES[source]", source)
 
     def test_app_js_never_uses_html_sinks(self) -> None:
         source = (_STATIC / "app.js").read_text(encoding="utf-8")
