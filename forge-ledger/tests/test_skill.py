@@ -34,11 +34,13 @@ class SkillTest(unittest.TestCase):
             with redirect_stdout(out), redirect_stderr(err):
                 rc = cli.main(["profile", "show", "--repo", str(repo)], env)
             self.assertEqual((rc, err.getvalue()), (0, ""))
-            for needle in ("sample-gitlab", "repo-ledger", "plane", "gitlab"):
-                self.assertIn(needle, out.getvalue())
+            for line in ("프로필: sample-gitlab (규칙)", "저장 방식: repo-ledger", "추적 도구: plane", "저장소 도구: gitlab"):
+                self.assertIn(line, out.getvalue().splitlines())
         self.assertIn("read_api", guide)
         self.assertIn("ledger sync", guide)
         for needle in ("모든 컴퓨터", "상대 HOME", "hub.sqlite3", "여러 그룹"):
+            self.assertIn(needle, guide)
+        for needle in ("failed (error)", "sync --repo <실패한 경로>", "hub-worklog.json", "XDG_STATE_HOME"):
             self.assertIn(needle, guide)
 
     def test_skills_guard_storage_and_decide_accepts_memory(self) -> None:

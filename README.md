@@ -44,7 +44,7 @@ claude plugin install model-handoff@j-ai-plugins
 claude plugin install forge-ledger@j-ai-plugins
 ```
 
-- 설정: Plane 주소·워크스페이스·API 키(필수). 비밀값은 플러그인 설정(sensitive)에만 둡니다.
+- 설정: 필요한 연결에 따라 Plane 주소·워크스페이스·API 키를 선택해 지정합니다. 비밀값은 플러그인 설정(sensitive)에 둡니다.
 - GitLab 읽기 연결: [토큰 발급·설정·복구 안내](forge-ledger/plugins/forge-ledger/docs/gitlab.md). GitLab 지원 빌드를 저장소를 쓰는 모든 컴퓨터에 설치한 뒤 설정합니다.
 - 개발 검사: `forge-ledger/`에서 `bash scripts/dev-setup.sh` 뒤 `bash scripts/dev-check.sh`.
 

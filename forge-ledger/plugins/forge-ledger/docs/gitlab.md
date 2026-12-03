@@ -29,7 +29,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" init --forge gitlab
 
 ## 이름 있는 연결
 
-컴퓨터별 프로필 파일은 `FORGE_LEDGER_PROFILES_FILE`, `XDG_CONFIG_HOME/forge-ledger/profiles.yml`, `HOME/.config/forge-ledger/profiles.yml` 순서로 선택합니다. 지정 경로는 절대 경로로 두고 파일 권한 `0600`을 권장합니다. 상대 HOME이면 프로필 파일이 없어도 설정 오류 1로 멈춥니다. HOME에 절대 경로를 지정하세요. 작업 일지나 허브 명령에는 각각 `작업 일지 명령 실패: ValueError`, `허브 명령 실패: ValueError`만 표시될 수 있습니다. 상대 HOME이면 `status`·`dashboard`의 상태 폴더는 실행 폴더 기준이 됩니다.
+컴퓨터별 프로필 파일은 `FORGE_LEDGER_PROFILES_FILE`, `XDG_CONFIG_HOME/forge-ledger/profiles.yml`, `HOME/.config/forge-ledger/profiles.yml` 순서로 선택합니다. 지정 경로는 절대 경로로 두고 파일 권한 `0600`을 권장합니다. 상대 HOME이면 프로필 파일이 없어도 설정 오류 1로 멈춥니다. HOME에 절대 경로를 지정하세요. 작업 일지나 허브 명령에는 각각 `작업 일지 명령 실패: ValueError`, `허브 명령 실패: ValueError`만 표시될 수 있습니다. `status`는 상대 HOME에서도 멈추지 않습니다. `FORGE_LEDGER_STATE_DIR`과 `XDG_STATE_HOME`이 모두 없으면 상대 HOME에서 `status`·`dashboard`의 상태 폴더는 실행 폴더 기준이 됩니다.
 
 아래 파일의 경로를 실제 복제본에 맞게 바꾸세요. 프로필에는 토큰 값 대신 환경 변수 이름만 기록합니다. URL을 지정한 연결에는 `token_env`가 필수입니다. 이 예시는 Plane 기본 연결과 별도 GitLab 연결을 사용합니다.
 
@@ -71,8 +71,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" status
 
 ## 저장소 충돌과 허브 복구
 
-경로가 하나뿐인 저장소의 설정에 forge(저장소 서비스) 종류를 명시해 변경하면, 예를 들어 `gitea`에서 `gitlab`으로 바꾸면, 그 저장소의 이전 저장소 서비스 기록(이슈·MR·실행)이 지워지고 다음 동기화에서 새로 쌓입니다. Plane 이력은 유지됩니다. 그 밖의 충돌은 거부되므로 오류 문구에 따른 복구 방법을 사용하세요.
+경로가 하나뿐인 저장소의 설정에 forge(저장소 서비스) 종류를 명시해 변경하면, 예를 들어 `gitea`에서 `gitlab`으로 바꾸면, 그 저장소의 이전 저장소 서비스 기록(이슈·MR·실행)이 지워지고 다음 동기화에서 새로 쌓입니다. Plane 이력은 유지됩니다. 그 밖의 충돌은 거부됩니다. `sync` 결과가 `failed (error)`이면 `sync --repo <실패한 경로>`로 상세 오류를 확인하세요. 전체 `sync`는 실패 시 종료 코드 2를 반환하고, 충돌한 경로를 명시하면 예를 들어 `저장소 등록 충돌: 복제본의 forge 설정을 맞춘 뒤 허브 DB를 재생성하세요(docs/gitlab.md)`를 표시하며 종료 코드 1을 반환합니다.
 
 1. 같은 저장소를 가리키는 모든 복제본의 원격과 forge 설정을 먼저 바로잡습니다. 이름이 같은 별도 서버는 전용 상태 폴더를 분리합니다.
-2. 기존 허브를 다시 만들어야 한다면 대시보드와 자동 대조를 중단합니다. `profile show`에 표시된 상태 폴더의 `hub.sqlite3`와 존재하는 SQLite(로컬 데이터베이스) 보조 파일을 같은 백업 위치로 옮깁니다. `hub-repos.json`은 보존하고 개인 일지와 프로필 파일은 옮기지 않습니다.
-3. `sync`를 `--repo` 없이 실행해 등록된 저장소 전체를 대조한 뒤 `status`에서 저장소와 수치를 확인합니다.
+2. 기존 허브를 다시 만들어야 한다면 대시보드를 종료하고 해당 저장소의 Claude 세션을 닫은 뒤 복구가 끝날 때까지 새 세션을 열지 않습니다. 이미 시작된 대조가 끝났는지도 확인합니다. `profile show`에 표시된 상태 폴더의 `hub.sqlite3`와 존재하는 SQLite(로컬 데이터베이스) 보조 파일을 같은 백업 위치로 옮깁니다. `hub-repos.json`은 보존하고 개인 일지와 프로필 파일은 옮기지 않습니다.
+3. `sync`를 `--repo` 없이 실행해 등록된 저장소 전체를 대조한 뒤 `status`에서 저장소와 수치를 확인합니다. DB만 옮겨 재생성하면 `hub-worklog.json`이 남으므로 마지막 전체 수집 뒤 24시간 안에는 작업 일지가 최근 2개월만 들어오며, 24시간이 지난 뒤 다음 전체 수집에서 채워집니다.
