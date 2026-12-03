@@ -24,19 +24,25 @@ class ProfileCliTests(unittest.TestCase):
             profile.write_text(
                 "profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n"
                 "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
-                'rules:\n  - path: "~/repo"\n    profile: sample\n', encoding="utf-8"
+                'rules:\n  - path: "~/repo"\n    profile: sample\n',
+                encoding="utf-8",
             )
             dirs = [root / "one", root / "two"]
             for directory in dirs:
                 directory.mkdir()
             sample_value = secrets.token_hex(16)
-            env = {"HOME": "relative", "FORGE_LEDGER_STATE_DIR": str(root / "state"),
-                   "FORGE_LEDGER_PLANE_URL": fake.base_url, "FORGE_LEDGER_PLANE_WORKSPACE": "sample",
-                   "FORGE_LEDGER_PLANE_TOKEN": sample_value}
+            env = {
+                "HOME": "relative",
+                "FORGE_LEDGER_STATE_DIR": str(root / "state"),
+                "FORGE_LEDGER_PLANE_URL": fake.base_url,
+                "FORGE_LEDGER_PLANE_WORKSPACE": "sample",
+                "FORGE_LEDGER_PLANE_TOKEN": sample_value,
+            }
 
             def snapshot():
-                return sorted((str(p.relative_to(root)), p.read_bytes() if p.is_file() else None)
-                              for p in root.rglob("*"))
+                return sorted(
+                    (str(p.relative_to(root)), p.read_bytes() if p.is_file() else None) for p in root.rglob("*")
+                )
 
             previous = Path.cwd()
             try:

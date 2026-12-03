@@ -29,8 +29,11 @@ class ProfilesTests(unittest.TestCase):
                     directory = root / name
                     directory.mkdir()
                     os.chdir(directory)
-                    for env in ({"HOME": "relative"}, {**explicit_env, "HOME": "relative"},
-                                {"XDG_CONFIG_HOME": str(root), "HOME": "relative"}):
+                    for env in (
+                        {"HOME": "relative"},
+                        {**explicit_env, "HOME": "relative"},
+                        {"XDG_CONFIG_HOME": str(root), "HOME": "relative"},
+                    ):
                         with self.subTest(directory=name, env=env), self.assertRaisesRegex(ValueError, "HOME"):
                             profiles_path(env)
             finally:
