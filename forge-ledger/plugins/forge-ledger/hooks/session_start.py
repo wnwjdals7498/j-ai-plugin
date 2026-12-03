@@ -17,7 +17,7 @@ if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
 from ledger.flows import Repo, default_project, project_from_settings  # noqa: E402
-from ledger.factory import connection_env, make_tracker  # noqa: E402
+from ledger.factory import connection_env, forge_credentials, make_tracker  # noqa: E402
 from ledger.records import make_record_store  # noqa: E402
 from ledger.profiles import REPO_ENTRY_GUIDE  # noqa: E402
 from ledger.settings import RepoSettings, resolve_settings  # noqa: E402
@@ -30,7 +30,6 @@ from ledger.ratelimit import default_state_dir  # noqa: E402
 from ledger.worklog import LocalLog  # noqa: E402
 
 _REFRESH_AFTER = timedelta(seconds=600)
-_TOKEN_KEYS = ("FORGE_LEDGER_GITEA_TOKEN", "FORGE_LEDGER_PLANE_TOKEN")
 
 _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
     ("CLAUDE_PLUGIN_OPTION_PLANE_URL", "FORGE_LEDGER_PLANE_URL"),
@@ -38,6 +37,8 @@ _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
     ("CLAUDE_PLUGIN_OPTION_PLANE_API_KEY", "FORGE_LEDGER_PLANE_TOKEN"),
     ("CLAUDE_PLUGIN_OPTION_GITEA_URL", "FORGE_LEDGER_GITEA_URL"),
     ("CLAUDE_PLUGIN_OPTION_GITEA_TOKEN", "FORGE_LEDGER_GITEA_TOKEN"),
+    ("CLAUDE_PLUGIN_OPTION_GITLAB_URL", "FORGE_LEDGER_GITLAB_URL"),
+    ("CLAUDE_PLUGIN_OPTION_GITLAB_TOKEN", "FORGE_LEDGER_GITLAB_TOKEN"),
     ("CLAUDE_PLUGIN_OPTION_DASHBOARD_BIND", "FORGE_LEDGER_DASHBOARD_BIND"),
     ("CLAUDE_PLUGIN_OPTION_WORKLOG_PROJECT_KEY", "FORGE_LEDGER_WORKLOG_PROJECT"),
     ("CLAUDE_PLUGIN_OPTION_WORKLOG_HOST_LABEL", "FORGE_LEDGER_WORKLOG_HOST"),
@@ -144,13 +145,14 @@ def _refresh_prepared(
 ) -> bool:
     if (
         settings.tracker != "plane"
-        or settings.forge != "gitea"
+        or settings.forge not in ("gitea", "gitlab")
         or (settings.storage == "agent-memory" and not settings.has_repo_entry)
     ):
         return False
     tracker_env = connection_env(settings.tracker_conn, child_env)
     forge_env = connection_env(settings.forge_conn, child_env)
-    if not any(value.strip() for value in (tracker_env.get(_TOKEN_KEYS[1], ""), forge_env.get(_TOKEN_KEYS[0], ""))):
+    _, forge_token = forge_credentials(settings.forge, forge_env)
+    if not (tracker_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip() or forge_token):
         return False
     state_dir = default_state_dir(child_env)
     path = str(repo_root.resolve())

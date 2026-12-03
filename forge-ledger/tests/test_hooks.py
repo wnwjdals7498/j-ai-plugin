@@ -29,6 +29,7 @@ from ledger.records import AgentMemoryStore
 from ledger.settings import resolve_settings
 from ledger.worklog import LocalLog, new_entry
 from tests.fakes import FakePlaneServer
+from tests.gitlab_fake import FakeGitLab
 from ledger.hubstore import DB_NAME, HubStore, save_registry
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger"
@@ -747,6 +748,72 @@ class HooksTest(unittest.TestCase):
                 "export FORGE_LEDGER_DASHBOARD_BIND=127.0.0.1",
             ],
         )
+
+    def test_gitlab_option_export_and_profile_refresh(self) -> None:
+        fake = FakeGitLab()
+        self.addCleanup(fake.close)
+        config = self.repo / ".ledger" / "ledger.yml"
+        config.write_text(config.read_text() + "forge: gitlab\n", encoding="utf-8")
+        token = "quoted ' value"
+        profile = self.tmp_path / "gitlab.yml"
+        profile.write_text(
+            "profiles:\n  named:\n    storage: repo-ledger\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n      token_env: NAMED_TRACKER\n"
+            f"    forge:\n      kind: gitlab\n      url: {fake.base_url}\n      token_env: NAMED_FORGE\n"
+            f"rules:\n  - path: {self.repo}\n    profile: named\n",
+            encoding="utf-8",
+        )
+        env = {
+            "FORGE_LEDGER_PROFILES_FILE": str(profile),
+            "CLAUDE_PLUGIN_OPTION_GITLAB_URL": fake.base_url,
+            "CLAUDE_PLUGIN_OPTION_GITLAB_TOKEN": token,
+            "FORGE_LEDGER_GITEA_TOKEN": "unselected",
+        }
+        exports = build_exports(env)
+        self._register(NOW - timedelta(seconds=601))
+        selected_started, spawned = self._refresh({**env, "NAMED_FORGE": token})
+        missing_named_started, missing_spawn = self._refresh(env)
+        self._register(NOW - timedelta(seconds=600))
+        fresh_started, fresh_spawn = self._refresh({**env, "NAMED_FORGE": token})
+        self.assertEqual((selected_started, missing_named_started, fresh_started), (True, False, False))
+        self.assertIn(f"export FORGE_LEDGER_GITLAB_URL={shlex.quote(fake.base_url)}", exports)
+        self.assertIn(f"export FORGE_LEDGER_GITLAB_TOKEN={shlex.quote(token)}", exports)
+        self.assertEqual((missing_spawn, fresh_spawn), ([], []))
+        [(argv, child)] = spawned
+        self.assertEqual(child["FORGE_LEDGER_GITLAB_URL"], fake.base_url)
+        self.assertEqual(child["FORGE_LEDGER_GITLAB_TOKEN"], token)
+        self.assertNotIn(token, " ".join(argv))
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch.dict(
+                os.environ,
+                {**self.state_env, **env, "CLAUDE_PROJECT_DIR": str(self.repo), "NAMED_FORGE": token},
+                clear=True,
+            ),
+            patch.object(session_start, "_spawn_detached"),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(session_start.main(), 0)
+        self.assertNotIn(token, out.getvalue() + err.getvalue())
+
+    def test_relative_home_warns_and_still_exports_gitlab_options(self) -> None:
+        env = {
+            "HOME": "relative-home",
+            "CLAUDE_PROJECT_DIR": str(self.repo),
+            "CLAUDE_ENV_FILE": str(self.envfile),
+            "CLAUDE_PLUGIN_OPTION_GITLAB_TOKEN": "sample-token",
+        }
+        out = io.StringIO()
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(session_start, "_spawn_detached") as spawned,
+            redirect_stdout(out),
+        ):
+            self.assertEqual(session_start.main(), 0)
+        self.assertIn("추가 MCP 검사 목록을 적용하지 못했습니다", out.getvalue())
+        self.assertEqual(self.envfile.read_text(), "export FORGE_LEDGER_GITLAB_TOKEN=sample-token\n")
+        spawned.assert_not_called()
 
     def test_hub_summary_none_without_db_or_registration(self) -> None:
         self.assertIsNone(hub_summary(self.repo, self.state_env, NOW))
