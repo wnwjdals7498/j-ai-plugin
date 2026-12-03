@@ -526,6 +526,109 @@ class SyncRepoTest(_SyncCase):
 
 
 class SyncPathsTest(_SyncCase):
+    def test_unrelated_unsupported_profile_does_not_block_target(self) -> None:
+        target = _git_repo(self.tmp / "target-regression", "host:o/target.git")
+        other = _git_repo(self.tmp / "unrelated-regression", "host:o/unrelated.git")
+        profile = self.tmp / "unsupported.yml"
+        profile.write_text(
+            "profiles:\n  future:\n    storage: agent-memory\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitlab\n"
+            "    instructions:\n      record: [save]\n      search: find\n"
+            f"rules:\n  - path: {other}\n    profile: future\n",
+            encoding="utf-8",
+        )
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        save_registry(self.state_dir, [str(other)])
+        settings = hub_settings(target, env)
+        ref = resolve_repo(target, env=env)
+        self.assertEqual(registration_ref(self.store, ref, env, settings=settings, registry=[str(other)]), ref)
+        outcomes = sync_paths(
+            self.store,
+            [str(target)],
+            lambda: (self.forge, FORGE_URL),
+            lambda ws: (None, ""),
+            _now,
+            self.events.append,
+            env=env,
+        )
+        self.assertEqual([(item.source, item.result) for item in outcomes], [("gitea", "ok")])
+
+    def test_unreadable_same_name_registered_candidate_rejected(self) -> None:
+        target = _git_repo(self.tmp / "same-target", "host:o/same.git")
+        other = _git_repo(self.tmp / "same-other", "other.invalid:o/same.git")
+        (other / ".ledger").mkdir()
+        (other / ".ledger" / "ledger.yml").write_text("bad: [\n", encoding="utf-8")
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
+        with self.assertRaisesRegex(RepoResolveError, "기존 연결을 확인할 수 없습니다"):
+            registration_ref(
+                self.store,
+                resolve_repo(target, env=env),
+                env,
+                settings=hub_settings(target, env),
+                registry=[str(other)],
+            )
+
+    def test_forge_switch_rejects_same_name_in_registry(self) -> None:
+        target = _git_repo(self.tmp / "switch-target", "host:G/R.git")
+        other = _git_repo(self.tmp / "switch-other", "other.invalid:G/R.git")
+        save_config(
+            LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[]), target / ".ledger" / "ledger.yml"
+        )
+        self.store.upsert_repo("G", "R", str(target), "")
+        save_registry(self.state_dir, [str(target), str(other)])
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
+        before = (self.store.repos(), load_registry(self.state_dir))
+        with self.assertRaisesRegex(RepoResolveError, "docs/gitlab.md"):
+            register_repo(self.store, resolve_repo(target, env=env), env, settings=hub_settings(target, env))
+        self.assertEqual((self.store.repos(), load_registry(self.state_dir)), before)
+
+    def test_unrelated_config_read_failure_does_not_change_registration(self) -> None:
+        target = _git_repo(self.tmp / "read-target", "host:o/target.git")
+        other = _git_repo(self.tmp / "read-other", "other.invalid:o/unrelated.git")
+        (other / ".ledger").mkdir()
+        (other / ".ledger" / "ledger.yml").write_text("bad: [\n", encoding="utf-8")
+        self.store.upsert_repo("o", "target", str(target), "")
+        save_registry(self.state_dir, [str(target), str(other)])
+        before = (self.store.repos(), load_registry(self.state_dir), self._run_count())
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
+        ref = resolve_repo(target, env=env)
+        self.assertEqual(
+            registration_ref(
+                self.store, ref, env, settings=hub_settings(target, env), registry=load_registry(self.state_dir)
+            ),
+            ref,
+        )
+        self.assertEqual((self.store.repos(), load_registry(self.state_dir), self._run_count()), before)
+
+    def test_same_host_different_api_connections_are_rejected(self) -> None:
+        first = _git_repo(self.tmp / "api-first", "forge.invalid:Group/Repo.git")
+        second = _git_repo(self.tmp / "api-second", "forge.invalid:Group/Repo.git")
+        profile = self.tmp / "connections.yml"
+        profile.write_text(
+            "profiles:\n  first:\n    storage: repo-ledger\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitlab\n"
+            "      url: https://forge.invalid/a\n      token_env: FIRST_TOKEN\n"
+            "  second:\n    storage: repo-ledger\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitlab\n"
+            "      url: https://forge.invalid/b\n      token_env: SECOND_TOKEN\n"
+            f"rules:\n  - path: {first}\n    profile: first\n  - path: {second}\n    profile: second\n",
+            encoding="utf-8",
+        )
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        with patch("ledger.hubsync.guard_command"):
+            register_repo(self.store, resolve_repo(first, env=env), env, settings=hub_settings(first, env))
+            before = self.store.repos()
+            with self.assertRaisesRegex(RepoResolveError, "충돌"):
+                register_repo(self.store, resolve_repo(second, env=env), env, settings=hub_settings(second, env))
+        self.assertEqual(self.store.repos(), before)
+
+    def test_tracker_only_conflict_has_tracker_guidance(self) -> None:
+        target = _git_repo(self.tmp / "tracker-target", "host:o/same.git")
+        self.store.upsert_repo("o", "same", str(self.tmp / "tracker-other"), "", tracker="linear")
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
+        with self.assertRaisesRegex(RepoResolveError, "tracker 설정"):
+            registration_ref(self.store, resolve_repo(target, env=env), env, settings=hub_settings(target, env))
+
     def test_gitlab_subgroup_relocation_preserves_source(self) -> None:
         old = _git_repo(self.tmp / "old-move", "forge.invalid:Group/Sub/Repo.git")
         new = _git_repo(self.tmp / "new-move", "forge.invalid:Group/Sub/Repo.git")
@@ -732,7 +835,7 @@ class SyncPathsTest(_SyncCase):
         events = [json.loads(line) for line in err.splitlines()]
         skipped = [e for e in events if e["source"] == "gitlab" and e["result"] == "skipped"]
         self.assertEqual(len(skipped), 1)
-        self.assertIn("gitlab: skipped (no_token)", out)
+        self.assertIn(f"{bad} gitlab: skipped (no_token)", out)
 
     def test_gitlab_clones_share_identity_and_reject_other_connection(self) -> None:
         env = {
@@ -780,6 +883,8 @@ class SyncPathsTest(_SyncCase):
         self.assertEqual(
             (single_after.id, single_after.forge, single_after.local_paths), (old_id, "gitlab", (str(root),))
         )
+        repeated_id, _ = register_repo(self.store, ref, env, settings=settings)
+        self.assertEqual((repeated_id, self.store.repos()), (old_id, [single_after]))
 
     def test_missing_url_continues_other_paths(self) -> None:
         bad = _git_repo(self.tmp / "missing", "https://forge.invalid/lab/group/repo.git")
@@ -815,7 +920,9 @@ class SyncPathsTest(_SyncCase):
             check=True,
             capture_output=True,
         )
-        self.assertEqual(registration_ref(self.store, ref, env, settings=settings, registry=[str(other)]), ref)
+        save_config(config, other / ".ledger" / "ledger.yml")
+        with self.assertRaises(MissingForgeUrl):
+            registration_ref(self.store, ref, env, settings=settings, registry=[str(other)])
 
     def test_missing_gitlab_url_skips_new_and_registered(self) -> None:
         env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
