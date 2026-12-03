@@ -1,0 +1,58 @@
+"""경로별 응답을 제공하는 로컬 GitLab 가짜 서버."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any, Optional
+
+
+class FakeGitLab:
+    def __init__(self) -> None:
+        self.token = secrets.token_hex()
+        self.paths: list[str] = []
+        self._matches: list[bool] = []
+        self.responses: dict[str, list[tuple[int, Any, dict[str, str]]]] = {}
+        self._closed = False
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                owner.paths.append(self.path)
+                owner._matches.append(self.headers.get("PRIVATE-TOKEN") == owner.token)
+                queue = owner.responses.get(self.path, [])
+                status, body, headers = queue.pop(0) if queue else (404, {}, {})
+                raw = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self._server = HTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        self._thread.start()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self._server.server_address[1]}"
+
+    @property
+    def auth_matches(self) -> bool:
+        return bool(self._matches) and all(self._matches)
+
+    def respond(self, path: str, status: int, body: Any, headers: Optional[dict[str, str]] = None) -> None:
+        self.responses.setdefault(path, []).append((status, body, headers or {}))
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._server.shutdown()
+            self._thread.join(timeout=5)
+            self._server.server_close()
