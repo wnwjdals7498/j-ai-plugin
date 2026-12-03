@@ -339,6 +339,80 @@ repos:
         data = json.loads(out)
         return {repo["repo"]: repo for repo in data["repos"]}
 
+    def test_gitea_registration_ignores_broken_nested_ssh_repo(self) -> None:
+        from ledger.hubstore import save_registry
+
+        other = self._git_repo("broken", "ssh://forge.invalid/parent/o/r.git")
+        self._write_ledger(other)
+        (other / ".ledger" / "ledger.yml").write_text("plane: [broken")
+        save_registry(self.state_dir, [str(other)])
+        target = self._git_repo("target", "ssh://forge.invalid/o/r.git")
+        rc, out, err = self._cli("sync", "--repo", str(target))
+        self.assertEqual((rc, out), (0, "o/r gitea: ok\n"), err)
+        self.assertEqual(load_registry(self.state_dir), [str(other), str(target)])
+
+    def test_explicit_switch_ignores_distinct_nested_gitlab_repo(self) -> None:
+        from ledger.hubstore import HubStore, save_registry
+
+        for label, remote in (
+            ("scp", "forge.invalid:parent/o/r.git"),
+            ("http", "https://forge.invalid/install/parent/o/r.git"),
+        ):
+            with self.subTest(remote=remote):
+                state = self.tmp / ("state-" + label)
+                env = {
+                    **self.env,
+                    "FORGE_LEDGER_STATE_DIR": str(state),
+                    "FORGE_LEDGER_GITLAB_URL": "https://forge.invalid/install",
+                }
+                target = self._git_repo("target-" + label, "forge.invalid:o/r.git")
+                self.assertEqual(self._cli("sync", "--repo", str(target), env=env)[0], 0)
+                store = HubStore(state)
+                [previous] = store.repos()
+                other = self._git_repo("nested-" + label, remote)
+                gitlab = LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[])
+                for repo in (target, other):
+                    save_config(gitlab, repo / ".ledger" / "ledger.yml")
+                save_registry(state, [str(target), str(other)])
+                rc, out, err = self._cli("sync", "--repo", str(target), env=env)
+                self.assertEqual((rc, out), (0, "o/r gitlab: skipped (no_token)\n"), err)
+                [current] = store.repos()
+                self.assertEqual((current.id, current.forge), (previous.id, "gitlab"))
+
+    def test_invalid_gitlab_url_fails_only_affected_sync_path(self) -> None:
+        from ledger.hubstore import save_registry
+
+        bad = self._git_repo("bad-url", "https://forge.invalid/lab/group/repo.git")
+        save_config(
+            LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[]), bad / ".ledger" / "ledger.yml"
+        )
+        save_registry(self.state_dir, [str(bad), str(self.repo)])
+        env = {
+            **self.env,
+            "HOME": str(self.tmp),
+            "FORGE_LEDGER_GITLAB_URL": "private-marker",
+            "FORGE_LEDGER_GITLAB_TOKEN": secrets.token_hex(),
+        }
+        rc, out, err = self._cli("sync", "--repo", str(bad), env=env)
+        with self.subTest(explicit=True):
+            self.assertEqual((rc, out, err), (1, "", "설정 오류: FORGE_LEDGER_GITLAB_URL\n"))
+        profile = self.tmp / "profiles.yml"
+        profile.write_text(
+            "profiles:\n  named:\n    storage: repo-ledger\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitlab\n"
+            "      url: private-marker\n      token_env: SAMPLE_READ\n"
+            f"rules:\n  - path: {bad}\n    profile: named\n"
+        )
+        env.update({"FORGE_LEDGER_PROFILES_FILE": str(profile), "SAMPLE_READ": secrets.token_hex()})
+        del env["FORGE_LEDGER_GITLAB_URL"]
+        for cwd in (self.tmp, bad):
+            with self.subTest(cwd=cwd.name):
+                rc, out, err = self._cli("sync", env=env, cwd=cwd)
+                self.assertEqual(rc, 1)
+                self.assertIn(f"{bad} gitlab: failed (config)", out)
+                self.assertIn("o/n gitea: ok", out)
+                self.assertNotIn("private-marker", out + err)
+
     def test_missing_gitlab_url_skips_before_registration(self) -> None:
         from ledger.hubstore import HubStore, save_registry
 
@@ -754,7 +828,7 @@ repos:
         from tests.gitlab_fake import FakeGitLab
 
         kinds = ("repo", "issue", "pull", "ci_run")
-        for failure in (*kinds, "all", "auxiliary"):
+        for failure in (*kinds, "all", "auxiliary", "empty_project"):
             with self.subTest(failure=failure):
                 fake = FakeGitLab()
                 self.addCleanup(fake.close)
@@ -784,7 +858,11 @@ repos:
                 def queue(version: int, failed: str) -> None:
                     branch = failed == "auxiliary" and version == 2
                     data = {
-                        "repo": {"path_with_namespace": "group/repo", "default_branch": f"branch-{version}"},
+                        "repo": {
+                            "path_with_namespace": "group/repo",
+                            "default_branch": f"branch-{version}",
+                            "web_url": fake.base_url,
+                        },
                         "issue": [{"iid": version, "title": f"issue-{version}", "created_at": stamp}],
                         "pull": [{"iid": version, "title": f"pull-{version}", "created_at": stamp}],
                         "ci_run": [
@@ -798,10 +876,13 @@ repos:
                             }
                         ],
                     }
+                    if failed == "empty_project":
+                        data["repo"] = {}
                     for kind in kinds:
                         bad = failed in (kind, "all") or (failed == "auxiliary" and kind == "pull")
                         fake.respond(paths[kind], 403 if bad else 200, {} if bad else data[kind])
                     if branch:
+                        fake.respond(base + "/pipelines?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [])
                         fake.respond(paths["pull"], 403, {})
 
                 def rows() -> dict[str, dict[str, object]]:
@@ -828,19 +909,22 @@ repos:
                     partial_rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
                 [event] = [json.loads(line) for line in err.splitlines()]
                 self.assertEqual((event["result"], partial_rc), ("failed", 2) if failure == "all" else ("partial", 0))
+                error_kind = "error" if failure == "empty_project" else "auth"
                 [outcome] = outcomes
                 self.assertEqual(
                     (outcome.result, outcome.error_kind, outcome.api_calls),
-                    (event["result"], "auth", event["api_calls"]),
+                    (event["result"], error_kind, event["api_calls"]),
                 )
                 self.assertEqual(
                     (outcome.api_calls, len(fake.paths) - before_calls),
-                    (5, 5) if failure == "auxiliary" else (4, 4),
+                    (6, 6) if failure == "auxiliary" else (4, 4),
                 )
                 [registered] = HubStore(state).repos()
+                if failure == "empty_project":
+                    self.assertEqual((registered.default_branch, registered.html_url), ("branch-1", fake.base_url))
                 run = HubStore(state).last_run(registered.id, "forge")
                 assert run is not None
-                self.assertEqual((run.error_kind, run.api_calls), ("auth", event["api_calls"]))
+                self.assertEqual((run.error_kind, run.api_calls), (error_kind, event["api_calls"]))
                 after = rows()
 
                 def expected(version: int) -> dict[str, dict[str, object]]:
@@ -849,7 +933,7 @@ repos:
                             "group/repo": {
                                 "full_name": "group/repo",
                                 "default_branch": f"branch-{version}",
-                                "html_url": "",
+                                "html_url": fake.base_url,
                             }
                         },
                         "issue": {
@@ -890,8 +974,8 @@ repos:
                     set(kinds) if failure == "all" else ({"pull", "ci_run"} if failure == "auxiliary" else {failure})
                 )
                 expected_rows_by_kind = {kind: old[kind] if kind in preserved else new[kind] for kind in kinds}
-                if "ci_run" not in preserved:
-                    expected_rows_by_kind["ci_run"] = {**old["ci_run"], **new["ci_run"]}
+                if failure == "empty_project":
+                    expected_rows_by_kind["repo"] = old["repo"]
                 self.assertEqual(after, expected_rows_by_kind)
 
     def test_gitlab_memory_and_factory_errors(self) -> None:

@@ -130,6 +130,35 @@ class GitLabBoundaryTest(unittest.TestCase):
             client.whoami()
         self.assertNotIn(self.fake.token, str(caught.exception))
 
+    def test_proxy_policy_by_service_and_scheme(self) -> None:
+        from unittest.mock import patch
+        from urllib.request import ProxyHandler
+        from ledger.gitea import GiteaClient, GiteaSettings
+
+        proxy = "http://proxy.invalid"
+        with patch.dict("os.environ", {"http_proxy": proxy, "https_proxy": proxy}, clear=True):
+            for scheme in ("https", "http"):
+                url = scheme + "://forge.invalid"
+                for client, expected in (
+                    (GiteaClient(GiteaSettings(url, self.fake.token)), True),
+                    (GitLabClient(GitLabSettings(url, self.fake.token)), scheme == "https"),
+                ):
+                    with self.subTest(scheme=scheme, service=type(client).__name__):
+                        handlers = client._opener.handlers
+                        self.assertEqual(
+                            any(isinstance(h, ProxyHandler) and scheme in h.proxies for h in handlers), expected
+                        )
+
+    def test_project_requires_namespace_but_allows_empty_repository(self) -> None:
+        path = "/api/v4/projects/group%2Frepo"
+        for invalid in ({}, {"path_with_namespace": ""}, {"path_with_namespace": ["private-marker"]}):
+            with self.subTest(invalid=invalid):
+                self.fake.respond(path, 200, invalid)
+                with self.assertRaisesRegex(ServiceError, "^GitLab 응답 형식 오류$"):
+                    self.client.get_repo("group", "repo")
+        self.fake.respond(path, 200, {"path_with_namespace": "group/repo"})
+        self.assertEqual(self.client.get_repo("group", "repo").default_branch, "")
+
     def test_loopback_ignores_proxy(self) -> None:
         from unittest.mock import patch
 
@@ -409,6 +438,53 @@ class GitLabListsTest(unittest.TestCase):
             self.assertEqual((fake.scope_requests, fake.detail_requests), (1, 0))
             windows_50_100_101.append(fake)
         self.assertEqual([(f.pipeline_pages, f.scope_requests) for f in windows_50_100_101], [(1, 1), (2, 1), (3, 1)])
+
+    def test_manual_and_scheduled_tags_do_not_count_for_open_mr(self) -> None:
+        from dataclasses import asdict
+        from ledger.hubview import count_ci_failures
+
+        path = "/api/v4/projects/o%2Fn"
+        for source in ("web", "schedule"):
+            for tag in (True, False):
+                with self.subTest(source=source, tag=tag):
+                    row = {
+                        "id": 9,
+                        "source": source,
+                        "status": "failed",
+                        "ref": "topic",
+                        "sha": "abc",
+                        "created_at": "2026-01-01T00:00:00Z",
+                    }
+                    self.fake.respond(path + "/pipelines?order_by=id&sort=desc&page=1&per_page=50", 200, [row])
+                    self.fake.respond(
+                        path + "/pipelines?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [row]
+                    )
+                    self.fake.respond(path + "/pipelines/9", 200, {"tag": tag})
+                    self.fake.respond(
+                        path + "/merge_requests?state=opened&scope=all&page=1&per_page=50",
+                        200,
+                        [{"iid": 11, "source_branch": "topic", "sha": "abc"}],
+                    )
+                    [run] = self.client.list_runs("o", "n")
+                    self.assertEqual(count_ci_failures([asdict(run)], {11}, "main"), 0 if tag else 1)
+                    self.assertEqual(run.pull_numbers, () if tag else (11,))
+
+    def test_default_window_checks_only_candidate_older_than_full_tag_page(self) -> None:
+        from dataclasses import asdict
+        from ledger.hubview import count_ci_failures
+
+        path = "/api/v4/projects/o%2Fn/pipelines"
+        rows = [
+            {"id": n, "source": "push", "status": "failed", "ref": ref, "sha": "", "created_at": "2026-01-01T00:00:00Z"}
+            for n, ref in ((200, "topic"), (1, "main"))
+        ]
+        self.fake.respond(path + "?order_by=id&sort=desc&page=1&per_page=50", 200, rows)
+        tags = [{"id": n, "ref": "other"} for n in range(199, 99, -1)]
+        self.fake.respond(path + "?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, tags)
+        self.fake.respond(path + "/1", 200, {"tag": True})
+        runs = self.client.list_runs("o", "n")
+        self.assertEqual(count_ci_failures([asdict(run) for run in runs], set(), "main"), 0)
+        self.assertEqual(self.fake.ambiguous_push_ids, [1])
 
     def test_large_window_old_candidate_requires_detail(self) -> None:
         path = "/api/v4/projects/o%2Fn/pipelines"

@@ -46,22 +46,43 @@ _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _incomplete_gitlab_options(env: Mapping[str, str]) -> bool:
+    url = env.get("CLAUDE_PLUGIN_OPTION_GITLAB_URL", "").strip()
+    token = env.get("CLAUDE_PLUGIN_OPTION_GITLAB_TOKEN", "").strip()
+    return bool(url) != bool(token)
+
+
+def _option_updates(env: Mapping[str, str]) -> dict[str, Optional[str]]:
+    updates: dict[str, Optional[str]] = {}
+    incomplete = _incomplete_gitlab_options(env)
+    for src, dst in _OPTION_EXPORTS:
+        value = env.get(src, "")
+        if dst.startswith("FORGE_LEDGER_GITLAB_"):
+            if incomplete:
+                updates[dst] = None
+                continue
+            if not value.strip():
+                continue
+        if value:
+            updates[dst] = value
+    return updates
+
+
 def build_exports(env: Mapping[str, str]) -> list[str]:
-    """Build shell export lines from non-empty plugin option environment variables."""
-    lines: list[str] = []
-    for src_key, dst_key in _OPTION_EXPORTS:
-        val = env.get(src_key, "")
-        if not val:
-            continue
-        lines.append(f"export {dst_key}={shlex.quote(val)}")
-    return lines
+    """Build shell commands applying the same connection options as the hook."""
+    return [
+        f"unset {key}" if value is None else f"export {key}={shlex.quote(value)}"
+        for key, value in _option_updates(env).items()
+    ]
 
 
 def child_env_with_options(env: Mapping[str, str]) -> dict[str, str]:
     child = dict(env)
-    for src_key, dst_key in _OPTION_EXPORTS:
-        if env.get(src_key, ""):
-            child[dst_key] = env[src_key]
+    for key, value in _option_updates(env).items():
+        if value is None:
+            child.pop(key, None)
+        else:
+            child[key] = value
     return child
 
 
@@ -194,6 +215,8 @@ def main() -> int:
     """Run SessionStart hook; fail open on any error."""
     try:
         env = os.environ
+        if _incomplete_gitlab_options(env):
+            print("경고: GitLab 설치 옵션의 주소와 토큰을 함께 지정해야 기본 연결을 사용할 수 있습니다")
         env_file = env.get("CLAUDE_ENV_FILE", "")
         if env_file:
             _append_exports(Path(env_file), build_exports(env))

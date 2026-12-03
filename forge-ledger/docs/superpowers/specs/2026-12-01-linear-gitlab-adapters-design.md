@@ -583,7 +583,7 @@ hub: ""
 - 최상위 키에 `tracker`, `forge`, `linear`를 더한다(`L/config.py:9`). `linear`의 `projects`는 `plane`과 같은 모양이지만 **항목이 정확히 하나**이고(D47) `key`는 Linear Project id다. `team`은 항목 코드의 접두어인 팀 키다.
 - `tracker`에 맞는 블록은 필수이고 다른 블록이 있으면 오류다. 지금은 `plane`이 늘 필수다(`L/config.py:80-85`). 모르는 `tracker`·`forge` 값은 설정 오류(종료 1)다.
 - 메모리의 설정 객체는 도구 중립 이름(`tracker`, `forge`, `workspace`, `projects`)을 쓴다.
-- 쓰기(`render_config`, `L/config.py:159-189`): `tracker`·`forge`가 기본값이면 **줄을 쓰지 않는다.** Plane+Gitea의 출력은 지금과 바이트까지 같다.
+- 쓰기(`render_config`, `L/config.py:159-189`): Plane+Gitea로 초기화하거나 `forge` 키가 없는 기본 설정을 다시 쓸 때는 기본 도구 줄을 생략해 기존 바이트를 유지한다. 사용자가 기존 파일에 `forge`를 명시했으면 `forge: gitea`를 포함해 해당 줄을 보존한다.
 
 옛 플러그인과의 호환
 

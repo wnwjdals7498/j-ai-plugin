@@ -215,7 +215,7 @@ def render_config(cfg: LedgerConfig) -> str:
     lines: list[str] = [
         "# 비밀값과 접속 주소는 넣지 않는다",
         _with_comment(f"method_version: {cfg.method_version}", "작성방식 규격 버전"),
-        *([f"forge: {cfg.forge}"] if cfg.forge != "gitea" else []),
+        *([f"forge: {cfg.forge}"] if cfg.forge_explicit or cfg.forge != "gitea" else []),
         "plane:",
         _with_comment(f"  workspace: {_yaml_scalar(cfg.workspace)}", "워크스페이스 이름"),
         _with_comment("  projects:", "이 저장소에 붙은 Plane 프로젝트(D5)"),

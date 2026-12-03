@@ -16,11 +16,13 @@ from ledger.dashboard import DashboardApp, serve
 from ledger.flows import git_toplevel
 from ledger.errors import ServiceError, UnsupportedError, redact_connection_error
 from ledger.factory import connection_env, forge_credentials, make_forge, make_pm
+from ledger.gitlab import InvalidGitLabUrl
 from ledger.hubstore import HubStore, load_registry, save_registry
 from ledger.hubsync import (
     RepoResolveError,
     MissingForgeUrl,
     missing_forge_url,
+    invalid_gitlab_url,
     MissingRepoEntryError,
     SyncOutcome,
     json_logger,
@@ -146,6 +148,10 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
         else:
             try:
                 ref = hub_repo_ref(settings, env=env)
+            except InvalidGitLabUrl:
+                if args.repo:
+                    raise
+                missing_outcome = invalid_gitlab_url(str(target), now, json_logger(err))
             except MissingForgeUrl:
                 outcome = missing_forge_url(str(target), settings, now, json_logger(err))
                 missing_outcome = outcome
@@ -170,6 +176,11 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
                 ref = registration_ref(store, ref, env, settings=settings, registry=registry)
                 guard_repo_roles(ref, settings)
                 register_repo(store, ref, env, settings=settings)
+            except InvalidGitLabUrl:
+                if args.repo:
+                    raise
+                missing_outcome = invalid_gitlab_url(str(target), now, json_logger(err))
+                ref = None
             except MissingForgeUrl:
                 missing_outcome = missing_forge_url(str(target), settings, now, json_logger(err))
                 if args.repo:
@@ -189,6 +200,8 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
             outcomes.append(missing_outcome or path_failure(str(target), now, json_logger(err)))
         outcomes.extend(_sync(store, paths, env, now, err, explicit=bool(args.repo)))
     say("\n".join(map(_outcome_line, outcomes)) if outcomes else render_text({"repos": []}))
+    if any(outcome.error_kind == "config" for outcome in outcomes):
+        return 1
     return 2 if any(outcome.result == "failed" for outcome in outcomes) else 0
 
 

@@ -17,6 +17,21 @@ _ENV_URL = "FORGE_LEDGER_GITLAB_URL"
 _ENV_AUTH = "FORGE_LEDGER_GITLAB_TOKEN"
 
 
+class InvalidGitLabUrl(ServiceError):
+    """GitLab 연결 주소가 잘못됐다."""
+
+
+def parse_gitlab_url(url: str) -> urllib.parse.SplitResult:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError
+        _ = parsed.port
+    except ValueError:
+        raise InvalidGitLabUrl(f"설정 오류: {_ENV_URL}") from None
+    return parsed
+
+
 @dataclass(frozen=True)
 class GitLabSettings:
     base_url: str
@@ -43,14 +58,8 @@ class GitLabClient(ForgeHTTP):
         notify: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._settings = settings
-        try:
-            parsed = urllib.parse.urlsplit(settings.base_url.rstrip("/"))
-            if not parsed.hostname:
-                raise ValueError
-            parsed.port
-        except ValueError:
-            raise self._url_error() from None
-        self._init_http(settings.base_url, limiter, sleep, notify)
+        parse_gitlab_url(settings.base_url)
+        self._init_http(settings.base_url, limiter, sleep, notify, direct_http=True)
 
     def _url_error(self) -> Exception:
         return ServiceError(f"설정 오류: {_ENV_URL}")
@@ -100,8 +109,11 @@ class GitLabClient(ForgeHTTP):
         path = urllib.parse.quote(owner + "/" + name, safe="")
         data, _ = self._get("/projects/" + path)
         repo = self._object(data)
+        full_name = self._text(repo, "path_with_namespace")
+        if not full_name.strip():
+            raise ServiceError("GitLab 응답 형식 오류")
         return RepoInfo(
-            full_name=self._text(repo, "path_with_namespace"),
+            full_name=full_name,
             default_branch=self._text(repo, "default_branch"),
             html_url=self._text(repo, "web_url"),
         )
@@ -197,10 +209,10 @@ class GitLabClient(ForgeHTTP):
         candidates = [
             row
             for row in rows
-            if row.get("source") == "push"
+            if (row.get("source") == "push" or row.get("sha"))
             and "tag" not in row
             and isinstance(row.get("ref"), str)
-            and not row["ref"].startswith("refs/")
+            and not row["ref"].startswith(("refs/heads/", "refs/tags/", "refs/merge-requests/"))
         ]
         details: dict[int, dict[str, Any]] = {}
         if candidates:
@@ -217,7 +229,7 @@ class GitLabClient(ForgeHTTP):
                 number = row.get("id")
                 if isinstance(number, bool) or not isinstance(number, int):
                     raise ServiceError("파이프라인 응답 형식 오류")
-                if row["ref"] in names or (limit > 100 and cutoff is not None and number < cutoff):
+                if row["ref"] in names or (cutoff is not None and number < cutoff):
                     if number not in details:
                         data, _ = self._get(path + "/" + str(number))
                         details[number] = self._object(data)

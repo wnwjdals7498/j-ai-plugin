@@ -33,6 +33,8 @@ class ForgeHTTP:
         limiter: Optional[RateLimiter],
         sleep: Callable[[float], None],
         notify: Optional[Callable[[str], None]],
+        *,
+        direct_http: bool = False,
     ) -> None:
         self.calls = 0
         self._base_url = base_url.rstrip("/")
@@ -42,7 +44,7 @@ class ForgeHTTP:
         self._sleep = sleep
         self._notify = notify if notify is not None else lambda message: print(message, file=sys.stderr)
         self._limiter = limiter if limiter is not None else LocalRateLimiter(per_minute=120, sleep=sleep)
-        if parsed.hostname in ("127.0.0.1", "localhost", "::1"):
+        if (direct_http and parsed.scheme == "http") or parsed.hostname in ("127.0.0.1", "localhost", "::1"):
             self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
         else:
             self._opener = urllib.request.build_opener(_NoRedirect)

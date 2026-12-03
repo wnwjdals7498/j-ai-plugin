@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 from ledger.adapters import CycleInfo, IssueInfo, ProjectInfo, PullInfo, RepoInfo, RunInfo
 from ledger.config import LedgerConfig, PlaneProject, save_config
+from ledger.errors import ServiceError
 from ledger.gitea import GiteaAuthError, GiteaError, GiteaUnavailable
 from ledger.hubstore import HubStore, load_registry, save_registry
 from ledger.hubsync import (
@@ -213,7 +214,7 @@ class ParseRemoteTest(unittest.TestCase):
             with self.assertRaises(RepoResolveError):
                 parse_remote(url, forge="gitlab", base_url="https://forge.invalid")
         for base in ("forge.invalid/lab", "https:///lab", "https://[invalid", "https://forge.invalid:abc/lab"):
-            with self.assertRaises(MissingForgeUrl):
+            with self.assertRaisesRegex(ServiceError, "^설정 오류: FORGE_LEDGER_GITLAB_URL$"):
                 parse_remote("https://forge.invalid/lab/group/repo", forge="gitlab", base_url=base)
 
     def test_parse_remote_forms(self) -> None:
@@ -371,6 +372,30 @@ class SyncRepoTest(_SyncCase):
         run = self.store.last_run(repo_id, "forge")
         assert run is not None
         self.assertEqual((run.started_at, run.finished_at), ("2026-11-25T01:02:03Z", "2026-11-25T01:02:03Z"))
+
+    def test_last_successful_run_window_by_forge(self) -> None:
+        from dataclasses import replace
+
+        failure = replace(self.forge.runs[0], conclusion="failure")
+        for forge in ("gitea", "gitlab"):
+            with self.subTest(forge=forge):
+                self.store = HubStore(self.tmp / forge)
+                ref = replace(self._ref(), forge=forge)
+                self.forge.runs = [failure]
+
+                def snapshot():
+                    [repo] = self.store.repos()
+                    return self._keys("ci_run"), repo_summary(self.store, repo, _now())["ci_failures"]
+
+                self.assertEqual(self._sync(ref)[forge].result, "ok")
+                self.assertEqual(snapshot(), (["11"], 1))
+                self.forge.runs = []
+                self.forge.errors["list_runs"] = RuntimeError()
+                self.assertEqual(self._sync(ref)[forge].result, "partial")
+                self.assertEqual(snapshot(), (["11"], 1))
+                del self.forge.errors["list_runs"]
+                self.assertEqual(self._sync(ref)[forge].result, "ok")
+                self.assertEqual(snapshot(), ([], 0) if forge == "gitlab" else (["11"], 1))
 
     def test_second_sync_closes_gone_rows_but_keeps_old_ci_runs(self) -> None:
         ref = self._ref()

@@ -749,6 +749,36 @@ class HooksTest(unittest.TestCase):
             ],
         )
 
+    def test_incomplete_gitlab_options_clear_both_environments(self) -> None:
+        import secrets
+
+        for option in ("URL", "TOKEN"):
+            with self.subTest(option=option):
+                value = "https://new.invalid" if option == "URL" else secrets.token_hex()
+                env = {
+                    "CLAUDE_ENV_FILE": str(self.envfile),
+                    "FORGE_LEDGER_GITLAB_URL": "https://old.invalid",
+                    "FORGE_LEDGER_GITLAB_TOKEN": secrets.token_hex(),
+                    "CLAUDE_PLUGIN_OPTION_GITLAB_" + option: value,
+                    "CLAUDE_PLUGIN_OPTION_GITEA_URL": "https://forge.invalid",
+                    "CLAUDE_PLUGIN_OPTION_PLANE_WORKSPACE": "example",
+                }
+                self.envfile.write_text("")
+                hook = run_hook("session_start.py", env=env)
+                self.assertEqual(hook.returncode, 0)
+                check = 'test -z "${FORGE_LEDGER_GITLAB_URL+x}" && test -z "${FORGE_LEDGER_GITLAB_TOKEN+x}"'
+                shell = subprocess.run(["sh", "-c", '. "$1" && ' + check, "sh", str(self.envfile)], env=env)
+                self.assertEqual(shell.returncode, 0)
+                child = session_start.child_env_with_options(env)
+                self.assertNotIn("FORGE_LEDGER_GITLAB_URL", child)
+                self.assertNotIn("FORGE_LEDGER_GITLAB_TOKEN", child)
+                self.assertEqual(child["FORGE_LEDGER_GITEA_URL"], "https://forge.invalid")
+                self.assertEqual(child["FORGE_LEDGER_PLANE_WORKSPACE"], "example")
+                [warning] = hook.stdout.splitlines()
+                self.assertIn("GitLab", warning)
+                self.assertIn("경고", warning)
+                self.assertNotIn(value, warning)
+
     def test_gitlab_option_export_and_profile_refresh(self) -> None:
         fake = FakeGitLab()
         self.addCleanup(fake.close)
@@ -803,6 +833,7 @@ class HooksTest(unittest.TestCase):
             "HOME": "relative-home",
             "CLAUDE_PROJECT_DIR": str(self.repo),
             "CLAUDE_ENV_FILE": str(self.envfile),
+            "CLAUDE_PLUGIN_OPTION_GITLAB_URL": "https://forge.invalid",
             "CLAUDE_PLUGIN_OPTION_GITLAB_TOKEN": "sample-token",
         }
         out = io.StringIO()
@@ -813,7 +844,13 @@ class HooksTest(unittest.TestCase):
         ):
             self.assertEqual(session_start.main(), 0)
         self.assertIn("추가 MCP 검사 목록을 적용하지 못했습니다", out.getvalue())
-        self.assertEqual(self.envfile.read_text(), "export FORGE_LEDGER_GITLAB_TOKEN=sample-token\n")
+        self.assertEqual(
+            self.envfile.read_text().splitlines(),
+            [
+                "export FORGE_LEDGER_GITLAB_URL=https://forge.invalid",
+                "export FORGE_LEDGER_GITLAB_TOKEN=sample-token",
+            ],
+        )
         spawned.assert_not_called()
 
     def test_default_gitlab_refresh_uses_selected_token(self) -> None:
@@ -825,6 +862,7 @@ class HooksTest(unittest.TestCase):
                 **self.state_env,
                 "HOME": str(self.tmp_path),
                 "CLAUDE_PROJECT_DIR": str(self.repo),
+                f"CLAUDE_PLUGIN_OPTION_{option}_URL": "https://forge.invalid",
                 f"CLAUDE_PLUGIN_OPTION_{option}_TOKEN": "sample-token",
             }
             with (
@@ -1033,12 +1071,15 @@ class HooksTest(unittest.TestCase):
                 self.assertIsNone(check("mcp__" + server + "__write", {"text": "clean"}))
         self.assertIsNotNone(check("mcp__team-GitLab", secret_input))
         self.assertIsNone(check("mcp__other__gitlab_write", secret_input))
+        profile = self.tmp_path / "profiles.yml"
+        profile.write_text(
+            "profiles:\n  named:\n    storage: repo-ledger\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            '    secret_check_mcp: ["example-memory"]\n',
+            encoding="utf-8",
+        )
         for home in (str(self.tmp_path), "relative-home"):
-            profile = self.tmp_path / "broken.yml"
-            profile.write_text("profiles: [broken", encoding="utf-8")
-            env = {**self.state_env, "HOME": home}
-            if home != "relative-home":
-                env["FORGE_LEDGER_PROFILES_FILE"] = str(profile)
+            env = {**self.state_env, "HOME": home, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
             blocked = run_hook(
                 "pre_tool_use.py", {"tool_name": "mcp__team-GitLab__write", "tool_input": secret_input}, env=env
             )
@@ -1048,9 +1089,8 @@ class HooksTest(unittest.TestCase):
             extra = run_hook(
                 "pre_tool_use.py", {"tool_name": "mcp__example-memory__write", "tool_input": secret_input}, env=env
             )
-            broken_defaults_rc, unrelated_rc = blocked.returncode, unrelated.returncode
-            self.assertEqual((broken_defaults_rc, unrelated_rc), (2, 0))
-            self.assertEqual(extra.returncode, 0)
+            self.assertEqual((blocked.returncode, unrelated.returncode), (2, 0))
+            self.assertEqual(extra.returncode, 0 if home == "relative-home" else 2)
             self.assertEqual(blocked.stderr, "forge-ledger: 비밀값(github_token)이 있어 쓰기를 막았습니다\n")
             self.assertNotIn(token, blocked.stderr)
 
