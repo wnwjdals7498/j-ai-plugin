@@ -82,6 +82,19 @@ class GitLabRunsTest(unittest.TestCase):
         self.assertEqual((branch_no_sha.head_sha, branch_no_sha.pull_numbers), ("", ()))
         self.assertEqual((mr7_no_sha.head_sha, mr7_no_sha.pull_numbers), ("", (7,)))
 
+    def test_excluded_runs_do_not_replace_default_branch_failure(self) -> None:
+        older_failed_push = translate_run(row(20, ref="main"), {})
+        for label, changes in (
+            ("tag", {"tag": True}),
+            ("schedule", {"source": "schedule"}),
+            ("web", {"source": "web"}),
+        ):
+            with self.subTest(label=label):
+                newer_success = translate_run(row(21, status="success", ref="main", **changes), {})
+                self.assertEqual(
+                    count_ci_failures([asdict(older_failed_push), asdict(newer_success)], set(), "main"), 1
+                )
+
     def test_refs_and_times(self) -> None:
         heads = {("topic", "b"): (3,)}
         for ref, tag, expected_ref, pulls in (
