@@ -1,3 +1,4 @@
+import os
 import subprocess
 import tempfile
 import unittest
@@ -10,6 +11,23 @@ from ledger.settings import normalize_remote, select_profile, selected_remote
 
 
 class ProfileMatchTests(unittest.TestCase):
+    def test_relative_home_fails_in_two_workdirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = Repo.at(root)
+            tilde_rule = ProfileFile({}, (Match("", "~/team", "work"),), (), ())
+            bad_env = {"HOME": "relative"}
+            previous = Path.cwd()
+            try:
+                for name in ("one", "two"):
+                    directory = root / name
+                    directory.mkdir()
+                    os.chdir(directory)
+                    with self.subTest(directory=name), self.assertRaisesRegex(ValueError, "HOME"):
+                        select_profile(repo, tilde_rule, bad_env)
+            finally:
+                os.chdir(previous)
+
     def test_remote_equivalence_and_path_boundaries(self):
         variants = [
             "https://USER@HOST:443/Group/Sub/Repo.git/",

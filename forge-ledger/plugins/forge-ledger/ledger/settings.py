@@ -22,6 +22,7 @@ from ledger.profiles import (
     load_profiles,
     profiles_path,
     render_search_hint,
+    validated_home,
 )
 from ledger.ratelimit import default_state_dir
 from ledger.errors import FlowError, UnsupportedError
@@ -98,7 +99,7 @@ def normalize_remote(raw: str) -> str:
 
 def _path(value: str, env: Mapping[str, str]) -> Path:
     if value == "~" or value.startswith("~/"):
-        home = env.get("HOME")
+        home = validated_home(env)
         if not home:
             raise ValueError("HOME 설정 없음")
         value = home + value[1:]

@@ -14,7 +14,15 @@ from .config import PlaneProject
 REPO_ENTRY_GUIDE = "프로필 파일의 repos 항목을 직접 작성하세요. 예시는 docs/profiles.md에 있습니다."
 
 
+def validated_home(env: Mapping[str, str]) -> Optional[str]:
+    home = env.get("HOME")
+    if home and not Path(home).is_absolute():
+        raise ValueError("HOME must be absolute")
+    return home
+
+
 def profiles_path(env: Mapping[str, str]) -> Optional[Path]:
+    home = validated_home(env)
     explicit = env.get("FORGE_LEDGER_PROFILES_FILE")
     if explicit:
         if not Path(explicit).is_absolute():
@@ -25,7 +33,6 @@ def profiles_path(env: Mapping[str, str]) -> Optional[Path]:
         if not Path(xdg).is_absolute():
             raise ValueError("XDG_CONFIG_HOME must be absolute")
         return Path(xdg) / "forge-ledger" / "profiles.yml"
-    home = env.get("HOME")
     if home:
         return Path(home) / ".config" / "forge-ledger" / "profiles.yml"
     return None

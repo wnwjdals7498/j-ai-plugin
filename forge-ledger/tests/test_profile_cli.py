@@ -1,4 +1,5 @@
 import io
+import os
 import secrets
 import subprocess
 import tempfile
@@ -12,10 +13,50 @@ from unittest.mock import patch
 from ledger import cli, flows
 from ledger.errors import UnavailableError
 from ledger.plane_documents import PlaneDocuments
-from tests.fakes import FakePlane
+from tests.fakes import FakePlane, FakePlaneServer
 
 
 class ProfileCliTests(unittest.TestCase):
+    def test_relative_home_fails_in_two_workdirs(self):
+        with tempfile.TemporaryDirectory() as tmp, FakePlaneServer() as fake:
+            root = Path(tmp)
+            profile = root / "profiles.yml"
+            profile.write_text(
+                "profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n"
+                "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+                'rules:\n  - path: "~/repo"\n    profile: sample\n', encoding="utf-8"
+            )
+            dirs = [root / "one", root / "two"]
+            for directory in dirs:
+                directory.mkdir()
+            sample_value = secrets.token_hex(16)
+            env = {"HOME": "relative", "FORGE_LEDGER_STATE_DIR": str(root / "state"),
+                   "FORGE_LEDGER_PLANE_URL": fake.base_url, "FORGE_LEDGER_PLANE_WORKSPACE": "sample",
+                   "FORGE_LEDGER_PLANE_TOKEN": sample_value}
+
+            def snapshot():
+                return sorted((str(p.relative_to(root)), p.read_bytes() if p.is_file() else None)
+                              for p in root.rglob("*"))
+
+            previous = Path.cwd()
+            try:
+                for explicit in (False, True):
+                    test_env = dict(env)
+                    if explicit:
+                        test_env["FORGE_LEDGER_PROFILES_FILE"] = str(profile)
+                    for directory in dirs:
+                        os.chdir(directory)
+                        for args in (["profile", "show"], ["log", "add", "작업"]):
+                            with self.subTest(explicit=explicit, directory=directory.name, args=args):
+                                before = snapshot()
+                                fake.requests.clear()
+                                out, err = io.StringIO(), io.StringIO()
+                                with redirect_stdout(out), redirect_stderr(err):
+                                    rc = cli.main(args, test_env)
+                                self.assertEqual((rc, fake.requests, snapshot()), (1, [], before))
+            finally:
+                os.chdir(previous)
+
     def test_memory_fact_add_does_not_contact_tracker(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
