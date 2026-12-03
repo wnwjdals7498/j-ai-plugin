@@ -11,7 +11,11 @@ from ledger.hubview import count_ci_failures
 
 def row(number: int = 8, **changes: Any) -> dict[str, Any]:
     result: dict[str, Any] = {
-        "id": number, "status": "failed", "source": "push", "ref": "topic", "sha": "b",
+        "id": number,
+        "status": "failed",
+        "source": "push",
+        "ref": "topic",
+        "sha": "b",
         "created_at": "2026-01-02T03:04:05+02:00",
     }
     result.update(changes)
@@ -22,9 +26,12 @@ class GitLabRunsTest(unittest.TestCase):
     def test_run_translation_table(self) -> None:
         heads = {("topic", "b"): (3, 5), ("topic", "other"): (9,)}
         for status, expected in (
-            ("success", ("completed", "success")), ("failed", ("completed", "failure")),
-            ("canceled", ("completed", "cancelled")), ("skipped", ("completed", "skipped")),
-            ("running", ("running", "")), ("future_state", ("future_state", "")),
+            ("success", ("completed", "success")),
+            ("failed", ("completed", "failure")),
+            ("canceled", ("completed", "cancelled")),
+            ("skipped", ("completed", "skipped")),
+            ("running", ("running", "")),
+            ("future_state", ("future_state", "")),
             ("completed", ("unknown", "")),
         ):
             with self.subTest(status=status):
@@ -40,8 +47,10 @@ class GitLabRunsTest(unittest.TestCase):
         self.assertEqual((unknown.status, unknown.conclusion), ("future_state", ""))
         self.assertEqual((reserved.status, reserved.conclusion), ("unknown", ""))
         translated = [
-            failed, translate_run(row(9, status="success", ref="refs/merge-requests/3/head", name="other"), heads),
-            older_failed_push, translate_run(row(40, status="running", ref="main"), heads),
+            failed,
+            translate_run(row(9, status="success", ref="refs/merge-requests/3/head", name="other"), heads),
+            older_failed_push,
+            translate_run(row(40, status="running", ref="main"), heads),
             translate_run(row(31, ref="main", tag=True), heads),
             translate_run(row(32, ref="main", source="schedule"), heads),
             translate_run(row(33, ref="main", source="web"), heads),
@@ -51,9 +60,18 @@ class GitLabRunsTest(unittest.TestCase):
         self.assertEqual(count_ci_failures([asdict(r) for r in translated], {3, 5}, "main"), 2)
         self.assertEqual(count_ci_failures([asdict(reserved), asdict(older_failed_push)], set(), "main"), 1)
         for invalid in (
-            row(id=True), row(id="8"), row(created_at=None), row(started_at=""),
-            row(started_at="2026-01-01T00:00:00"), row(started_at="bad-sensitive-value"),
-            row(sha=[]), row(status=[]), row(source=[]), row(ref=[]), row(started_at=5), row(tag="yes"),
+            row(id=True),
+            row(id="8"),
+            row(created_at=None),
+            row(started_at=""),
+            row(started_at="2026-01-01T00:00:00"),
+            row(started_at="bad-sensitive-value"),
+            row(sha=[]),
+            row(status=[]),
+            row(source=[]),
+            row(ref=[]),
+            row(started_at=5),
+            row(tag="yes"),
             {key: value for key, value in row().items() if key != "created_at"},
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ServiceError) as caught:
@@ -79,5 +97,6 @@ class GitLabRunsTest(unittest.TestCase):
                 run = translate_run(row(ref=ref, tag=tag), heads)
                 self.assertEqual((run.ref, run.pull_numbers), (expected_ref, pulls))
         self.assertEqual(translate_run(row(started_at=None), heads).started_at, "2026-01-02T01:04:05Z")
-        self.assertEqual(translate_run(row(started_at="2026-01-02T03:04:05Z"), heads).started_at,
-                         "2026-01-02T03:04:05Z")
+        self.assertEqual(
+            translate_run(row(started_at="2026-01-02T03:04:05Z"), heads).started_at, "2026-01-02T03:04:05Z"
+        )
