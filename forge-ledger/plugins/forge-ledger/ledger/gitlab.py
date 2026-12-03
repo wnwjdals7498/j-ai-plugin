@@ -7,9 +7,10 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
-from ledger.adapters import IssueInfo, PullInfo, RepoInfo, to_utc_iso
+from ledger.adapters import IssueInfo, PullInfo, RepoInfo, RunInfo, to_utc_iso
 from ledger.errors import AuthError, ServiceError, UnavailableError
 from ledger.forge_http import ForgeHTTP
+from ledger.gitlab_runs import translate_run
 from ledger.ratelimit import RateLimiter
 
 _ENV_URL = "FORGE_LEDGER_GITLAB_URL"
@@ -186,3 +187,56 @@ class GitLabClient(ForgeHTTP):
                 raise ServiceError("GitLab 초안 형식 오류")
             result.append(PullInfo(self._number(row), self._text(row, "title"), draft, self._created_at(row)))
         return result
+
+    def list_runs(self, owner: str, name: str, limit: int = 50) -> list[RunInfo]:
+        if limit <= 0:
+            return []
+        project = urllib.parse.quote(owner + "/" + name, safe="")
+        path = "/projects/" + project + "/pipelines"
+        rows = self._pages(path, {"order_by": "id", "sort": "desc"}, limit, per_page=min(50, limit))
+        candidates = [
+            row
+            for row in rows
+            if row.get("source") == "push"
+            and "tag" not in row
+            and isinstance(row.get("ref"), str)
+            and not row["ref"].startswith("refs/")
+        ]
+        details: dict[int, dict[str, Any]] = {}
+        if candidates:
+            tags = self._pages(path, {"scope": "tags", "order_by": "id", "sort": "desc"}, per_page=100, max_pages=1)
+            names = {row.get("ref") for row in tags if isinstance(row.get("ref"), str)}
+            ids: list[int] = []
+            for tag in tags:
+                value = tag.get("id")
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise ServiceError("파이프라인 응답 형식 오류")
+                ids.append(value)
+            cutoff = min(ids) if len(ids) == 100 else None
+            for row in candidates:
+                number = row.get("id")
+                if isinstance(number, bool) or not isinstance(number, int):
+                    raise ServiceError("파이프라인 응답 형식 오류")
+                if row["ref"] in names or (limit > 100 and cutoff is not None and number < cutoff):
+                    if number not in details:
+                        data, _ = self._get(path + "/" + str(number))
+                        details[number] = self._object(data)
+                    row.update({key: details[number][key] for key in ("tag", "started_at") if key in details[number]})
+        branch_rows = [
+            row
+            for row in rows
+            if not row.get("tag", False)
+            and isinstance(row.get("ref"), str)
+            and not row["ref"].startswith(("refs/tags/", "refs/merge-requests/"))
+            and isinstance(row.get("sha"), str)
+            and row["sha"]
+        ]
+        heads: dict[tuple[str, str], tuple[int, ...]] = {}
+        if branch_rows:
+            collected: dict[tuple[str, str], list[int]] = {}
+            for mr in self._open_mrs(owner, name):
+                branch, sha = mr.get("source_branch"), mr.get("sha")
+                if isinstance(branch, str) and branch and isinstance(sha, str) and sha:
+                    collected.setdefault((branch, sha), []).append(self._number(mr))
+            heads = {key: tuple(sorted(set(values))) for key, values in collected.items()}
+        return [translate_run(row, heads) for row in rows]

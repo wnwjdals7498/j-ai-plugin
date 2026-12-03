@@ -15,6 +15,11 @@ class FakeGitLab:
         self.token = secrets.token_hex()
         self.paths: list[str] = []
         self.issue_pages: list[int] = []
+        self.pipeline_pages = 0
+        self.scope_requests = 0
+        self.detail_requests = 0
+        self.ambiguous_push_ids: list[int] = []
+        self.mr_requests = 0
         self._matches: list[bool] = []
         self.responses: dict[str, list[tuple[int, Any, dict[str, str]]]] = {}
         self._closed = False
@@ -27,6 +32,17 @@ class FakeGitLab:
             def do_GET(self) -> None:
                 owner.paths.append(self.path)
                 parsed = urllib.parse.urlsplit(self.path)
+                query = urllib.parse.parse_qs(parsed.query)
+                if parsed.path.endswith("/pipelines"):
+                    if query.get("scope") == ["tags"]:
+                        owner.scope_requests += 1
+                    else:
+                        owner.pipeline_pages += 1
+                elif "/pipelines/" in parsed.path:
+                    owner.detail_requests += 1
+                    owner.ambiguous_push_ids.append(int(parsed.path.rsplit("/", 1)[1]))
+                elif parsed.path.endswith("/merge_requests"):
+                    owner.mr_requests += 1
                 if parsed.path.endswith("/issues"):
                     page = urllib.parse.parse_qs(parsed.query).get("page", [])
                     if page:

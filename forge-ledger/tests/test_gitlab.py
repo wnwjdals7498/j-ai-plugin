@@ -265,3 +265,196 @@ class GitLabListsTest(unittest.TestCase):
         self.fake.respond(path, 403, {})
         with self.assertRaises(ServiceError):
             self.client.list_open_issues("group", "repo")
+
+    def test_run_window_with_current_open_heads(self) -> None:
+        path = "/api/v4/projects/o%2Fn"
+        rows = [
+            {
+                "id": 9,
+                "source": "push",
+                "status": "failed",
+                "ref": "main",
+                "sha": "abc",
+                "created_at": "2026-01-01T00:00:00Z",
+            },
+            {
+                "id": 8,
+                "source": "push",
+                "status": "failed",
+                "ref": "main",
+                "sha": "abc",
+                "created_at": "2026-01-01T00:00:00Z",
+            },
+        ]
+        self.fake.respond(path + "/pipelines?order_by=id&sort=desc&page=1&per_page=2", 200, rows)
+        self.fake.respond(path + "/pipelines?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [rows[0]])
+        self.fake.respond(path + "/pipelines/9", 200, {"tag": True})
+        self.fake.respond(path + "/pipelines/8", 200, {"tag": False})
+        self.fake.respond(
+            path + "/merge_requests?state=opened&scope=all&page=1&per_page=50",
+            200,
+            [{"iid": 7, "source_branch": "main", "sha": "abc"}, {"iid": 8, "source_branch": "main", "sha": None}],
+        )
+        runs = self.client.list_runs("o", "n", 2)
+        self.assertEqual([r.run_id for r in runs], [9, 8])
+        self.assertEqual((runs[0].ref, runs[0].pull_numbers), ("refs/tags/main", ()))
+        self.assertEqual(runs[1].pull_numbers, (7,))
+        self.assertEqual(self.client.list_runs("o", "n", 0), [])
+        self.assertEqual((self.fake.scope_requests, self.fake.detail_requests), (1, 2))
+        self.assertLessEqual(self.fake.detail_requests, len(set(self.fake.ambiguous_push_ids)))
+
+    def test_run_windows_and_bounded_tag_requests(self) -> None:
+        windows_50_100_101 = []
+        for size in (50, 100, 101):
+            fake = FakeGitLab()
+            self.addCleanup(fake.close)
+            client = GitLabClient(GitLabSettings(fake.base_url, fake.token), sleep=lambda _: None)
+            path = "/api/v4/projects/o%2Fn/pipelines"
+            rows = [
+                {
+                    "id": n,
+                    "source": "push",
+                    "status": "failed",
+                    "ref": "main",
+                    "sha": "",
+                    "created_at": "2026-01-01T00:00:00Z",
+                }
+                for n in range(size, 0, -1)
+            ]
+            for page in range(1, (size + 49) // 50 + 1):
+                fake.respond(
+                    path + f"?order_by=id&sort=desc&page={page}&per_page=50",
+                    200,
+                    rows[(page - 1) * 50 : page * 50],
+                    {"X-Next-Page": str(page + 1)},
+                )
+            fake.respond(path + "?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [])
+            runs = client.list_runs("o", "n", size)
+            self.assertEqual((len(runs), runs[-1].run_id), (size, 1))
+            self.assertEqual((fake.scope_requests, fake.detail_requests), (1, 0))
+            windows_50_100_101.append(fake)
+        self.assertEqual([(f.pipeline_pages, f.scope_requests) for f in windows_50_100_101], [(1, 1), (2, 1), (3, 1)])
+
+    def test_large_window_old_candidate_requires_detail(self) -> None:
+        path = "/api/v4/projects/o%2Fn/pipelines"
+        rows = [
+            {
+                "id": n,
+                "source": "push",
+                "status": "failed",
+                "ref": "branch",
+                "sha": "",
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+            for n in range(101, 0, -1)
+        ]
+        for page in (1, 2, 3):
+            self.fake.respond(
+                path + f"?order_by=id&sort=desc&page={page}&per_page=50",
+                200,
+                rows[(page - 1) * 50 : page * 50],
+                {"X-Next-Page": str(page + 1)},
+            )
+        tags = [{"id": n, "ref": "other"} for n in range(101, 1, -1)]
+        self.fake.respond(path + "?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, tags)
+        self.fake.respond(path + "/1", 200, {"tag": True, "started_at": "2026-02-01T00:00:00Z"})
+        runs = self.client.list_runs("o", "n", 101)
+        self.assertEqual((runs[-1].ref, runs[-1].started_at), ("refs/tags/branch", "2026-02-01T00:00:00Z"))
+        self.assertEqual((self.fake.scope_requests, self.fake.detail_requests), (1, 1))
+
+    def test_explicit_refs_need_no_auxiliary_requests(self) -> None:
+        path = "/api/v4/projects/o%2Fn/pipelines?order_by=id&sort=desc&page=1&per_page=2"
+        self.fake.respond(
+            path,
+            200,
+            [
+                {
+                    "id": 2,
+                    "source": "push",
+                    "status": "failed",
+                    "ref": "main",
+                    "tag": True,
+                    "sha": "a",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "id": 1,
+                    "source": "push",
+                    "status": "failed",
+                    "ref": "refs/merge-requests/7/head",
+                    "sha": "a",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+            ],
+        )
+        self.assertEqual(len(self.client.list_runs("o", "n", 2)), 2)
+        self.assertEqual((self.fake.scope_requests, self.fake.detail_requests, self.fake.mr_requests), (0, 0, 0))
+
+    def test_current_heads_are_read_again_for_each_project(self) -> None:
+        for owner, sha in (("o", "a"), ("o", "b"), ("o", ""), ("other", "a")):
+            path = "/api/v4/projects/" + owner + "%2Fn"
+            self.fake.respond(
+                path + "/pipelines?order_by=id&sort=desc&page=1&per_page=1",
+                200,
+                [
+                    {
+                        "id": 1,
+                        "source": "push",
+                        "status": "failed",
+                        "ref": "branch",
+                        "sha": "a",
+                        "created_at": "2026-01-01T00:00:00Z",
+                    }
+                ],
+            )
+            self.fake.respond(path + "/pipelines?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [])
+            self.fake.respond(
+                path + "/merge_requests?state=opened&scope=all&page=1&per_page=50",
+                200,
+                [{"iid": 7, "source_branch": "branch", "sha": sha}] if sha else [],
+            )
+            pulls = self.client.list_runs(owner, "n", 1)[0].pull_numbers
+            self.assertEqual(pulls, (7,) if sha == "a" else ())
+        self.assertEqual((self.fake.scope_requests, self.fake.detail_requests, self.fake.mr_requests), (4, 0, 4))
+
+    def test_auxiliary_failures_propagate(self) -> None:
+        path = "/api/v4/projects/o%2Fn"
+        row = {
+            "id": 1,
+            "source": "push",
+            "status": "failed",
+            "ref": "main",
+            "sha": "a",
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+        for failure in ("tags", "detail", "mr"):
+            self.fake.respond(path + "/pipelines?order_by=id&sort=desc&page=1&per_page=1", 200, [row])
+            tags = path + "/pipelines?scope=tags&order_by=id&sort=desc&page=1&per_page=100"
+            self.fake.respond(tags, 403 if failure == "tags" else 200, [row] if failure == "detail" else [])
+            if failure == "detail":
+                self.fake.respond(path + "/pipelines/1", 403, {})
+            if failure == "mr":
+                self.fake.respond(path + "/merge_requests?state=opened&scope=all&page=1&per_page=50", 403, {})
+            with self.subTest(failure=failure), self.assertRaises(ServiceError):
+                self.client.list_runs("o", "n", 1)
+
+    def test_unknown_completed_does_not_hide_earlier_failure(self) -> None:
+        from dataclasses import asdict
+        from ledger.hubview import count_ci_failures
+
+        path = "/api/v4/projects/o%2Fn/pipelines"
+        rows = [
+            {
+                "id": n,
+                "source": "push",
+                "status": status,
+                "ref": "main",
+                "sha": "",
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+            for n, status in ((2, "completed"), (1, "failed"))
+        ]
+        self.fake.respond(path + "?order_by=id&sort=desc&page=1&per_page=2", 200, rows)
+        self.fake.respond(path + "?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [])
+        runs = self.client.list_runs("o", "n", 2)
+        self.assertEqual(count_ci_failures([asdict(row) for row in runs], set(), "main"), 1)
