@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 import unittest
+from contextlib import redirect_stderr
 
 from ledger.errors import ServiceError
 from ledger.gitlab import GitLabClient, GitLabSettings
@@ -46,8 +48,9 @@ class GitLabBoundaryTest(unittest.TestCase):
             {"FORGE_LEDGER_GITLAB_URL": self.fake.base_url, "FORGE_LEDGER_GITLAB_TOKEN": self.fake.token}
         )
         self.assertNotIn(self.fake.token, repr(settings))
-        with self.assertRaises(ServiceError):
-            GitLabClient(GitLabSettings("invalid", self.fake.token))
+        for url in ("invalid", "http://127.0.0.1:abc", "http://:8080", "http://[abc"):
+            with self.subTest(url=url), self.assertRaises(ServiceError):
+                GitLabClient(GitLabSettings(url, self.fake.token))
 
     def test_success_and_header(self) -> None:
         self.fake.respond("/api/v4/user", 200, {"username": "tester"}, {"X-Next-Page": "2"})
@@ -59,11 +62,15 @@ class GitLabBoundaryTest(unittest.TestCase):
         other = FakeGitLab()
         self.addCleanup(other.close)
         for status in (301, 302):
-            self.fake.respond("/api/v4/user", status, self.fake.token, {"Location": other.base_url})
-            with self.assertRaisesRegex(ServiceError, f"HTTP {status}") as caught:
+            body = "redirect-body-marker"
+            self.fake.respond("/api/v4/user", status, body, {"Location": other.base_url})
+            stderr = io.StringIO()
+            with redirect_stderr(stderr), self.assertRaisesRegex(ServiceError, f"HTTP {status}") as caught:
                 self.client.whoami()
-            self.assertNotIn(other.base_url, str(caught.exception))
-            self.assertNotIn(self.fake.token, str(caught.exception))
+            for sensitive in (other.base_url, body, self.fake.token):
+                self.assertNotIn(sensitive, str(caught.exception))
+                self.assertNotIn(sensitive, stderr.getvalue())
+            self.assertEqual(self.notices, [])
         self.assertEqual(other.paths, [])
 
     def test_status_errors(self) -> None:
@@ -84,6 +91,9 @@ class GitLabBoundaryTest(unittest.TestCase):
                 with self.assertRaises(error) as caught:
                     self.client.whoami()
                 self.assertNotIn(self.fake.token, str(caught.exception))
+                if status in (401, 403, 404):
+                    self.assertEqual(self.client.calls - start, 1)
+                    self.assertEqual(self.sleeps, [])
                 if status == 404:
                     self.assertIn("접근", str(caught.exception))
                     self.assertIn("경로", str(caught.exception))
@@ -101,12 +111,15 @@ class GitLabBoundaryTest(unittest.TestCase):
         ):
             with self.subTest(status=status, header=header):
                 self.sleeps.clear()
+                self.notices.clear()
                 start = self.client.calls
                 self.fake.respond("/api/v4/user", status, {}, {"Retry-After": header})
                 self.fake.respond("/api/v4/user", 200, {"username": "tester"})
                 self.assertEqual(self.client.whoami(), "tester")
                 self.assertEqual(self.sleeps, [delay])
                 self.assertEqual(self.client.calls - start, 2)
+                expected_notices = [f"GitLab 호출 한도에 걸려 {int(delay)}초 기다립니다"] if status == 429 else []
+                self.assertEqual(self.notices, expected_notices)
 
     def test_bad_json_and_header(self) -> None:
         self.fake.respond("/api/v4/user", 200, b"not json")

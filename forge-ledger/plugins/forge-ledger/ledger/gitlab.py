@@ -42,6 +42,13 @@ class GitLabClient(ForgeHTTP):
         notify: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._settings = settings
+        try:
+            parsed = urllib.parse.urlsplit(settings.base_url.rstrip("/"))
+            if not parsed.hostname:
+                raise ValueError
+            parsed.port
+        except ValueError:
+            raise self._url_error() from None
         self._init_http(settings.base_url, limiter, sleep, notify)
 
     def _url_error(self) -> Exception:

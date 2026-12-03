@@ -36,13 +36,9 @@ class ForgeHTTP:
     ) -> None:
         self.calls = 0
         self._base_url = base_url.rstrip("/")
-        try:
-            parsed = urllib.parse.urlsplit(self._base_url)
-            if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
-                raise ValueError
-            parsed.port
-        except ValueError:
-            raise self._url_error() from None
+        parsed = urllib.parse.urlsplit(self._base_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise self._url_error()
         self._sleep = sleep
         self._notify = notify if notify is not None else lambda message: print(message, file=sys.stderr)
         self._limiter = limiter if limiter is not None else LocalRateLimiter(per_minute=120, sleep=sleep)
