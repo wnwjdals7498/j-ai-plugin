@@ -204,6 +204,17 @@ class ParseRemoteTest(unittest.TestCase):
             parse_remote("https://user:secret@[invalid/a/b", **conn)
         self.assertNotIn("secret", str(caught.exception))
 
+    def test_gitlab_ipv6_zone_host_comparison(self) -> None:
+        base = "https://[2001:db8::a%ZoneA]/install"
+        for label, host, expected in (
+            ("same", "2001:db8::a%ZoneA", ("org", "repo")),
+            ("hex-case", "2001:DB8::A%ZoneA", ("org", "repo")),
+            ("zone-case", "2001:db8::a%zonea", ("install/org", "repo")),
+        ):
+            with self.subTest(label):
+                remote = f"https://[{host}]/install/org/repo.git"
+                self.assertEqual(parse_remote(remote, forge="gitlab", base_url=base), expected)
+
     def test_legacy_gitea_and_gitlab_validation(self) -> None:
         for url, expected in (
             ("https://forge.invalid/../n", ("..", "n")),

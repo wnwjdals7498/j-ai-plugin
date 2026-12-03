@@ -139,7 +139,7 @@ def remote_identity(url: str, *, forge: str, base_url: str) -> tuple[str, str, s
                     if not parsed.hostname:
                         raise ValueError("missing hostname")
                     _ = parsed.port
-                host = (parsed.hostname or "").lower()
+                host = parsed.hostname or ""
                 path = parsed.path
                 http = parsed.scheme in ("http", "https")
         except ValueError:
