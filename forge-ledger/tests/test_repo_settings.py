@@ -26,9 +26,10 @@ class RepoSettingsTests(unittest.TestCase):
             gitlab = replace(settings, forge="gitlab", forge_conn=replace(settings.forge_conn, kind="gitlab"))
             guard_command(gitlab, "decide", "")
             guard_command(gitlab, "hub", "sync")
-            with self.assertRaisesRegex(UnsupportedError, "GitLab.*ledger init"):
-                guard_command(gitlab, "init", "")
+            guard_command(gitlab, "init", "")
             linear = replace(gitlab, tracker="linear")
+            with self.assertRaisesRegex(UnsupportedError, "Linear.*ledger init"):
+                guard_command(linear, "init", "")
             with self.assertRaisesRegex(UnsupportedError, "Linear.*ledger hub sync"):
                 guard_command(linear, "hub", "sync")
 

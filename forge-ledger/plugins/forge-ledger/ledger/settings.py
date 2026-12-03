@@ -290,5 +290,3 @@ def guard_command(settings: RepoSettings, command: str, subcommand: str) -> None
         or (command == "migrate" and subcommand in {"preview", "apply"})
     ):
         raise UnsupportedError(f"지원하지 않음: Linear 프로젝트에서는 'ledger {name}'을 아직 지원하지 않습니다")
-    if command == "init" and settings.forge == "gitlab":
-        raise UnsupportedError(f"지원하지 않음: GitLab 저장소에서는 'ledger {name}'을 아직 지원하지 않습니다")

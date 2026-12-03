@@ -43,9 +43,9 @@ class ConfigTest(unittest.TestCase):
 
     def test_unsupported_and_unknown_values(self) -> None:
         base = "method_version: 1\nplane:\n  workspace: forge\n"
+        self.assertEqual(load_config_text(base + "forge: gitlab\n").forge, "gitlab")
         for line, message in (
             ("tracker: linear", "아직 지원하지 않음: tracker: linear"),
-            ("forge: gitlab", "아직 지원하지 않음: forge: gitlab"),
             ("tracker: jira", "알 수 없는 값: tracker: jira"),
             ("forge: 3", "expected string for forge"),
             ("tracker: 3", "expected string for tracker"),

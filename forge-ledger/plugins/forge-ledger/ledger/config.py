@@ -163,9 +163,9 @@ def _load_config_text(text: str, *, future: bool) -> LedgerConfig:
         ("tracker", tracker, "plane", "linear"),
         ("forge", forge, "gitea", "gitlab"),
     ):
-        if value == future_kind and not future:
+        if value == future_kind and not future and key == "tracker":
             raise MiniYamlError(f"아직 지원하지 않음: {key}: {value}")
-        if value != supported and not (future and value == future_kind):
+        if value != supported and not ((future or key == "forge") and value == future_kind):
             raise MiniYamlError(f"알 수 없는 값: {key}: {value}")
 
     return LedgerConfig(
