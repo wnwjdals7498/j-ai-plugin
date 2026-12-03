@@ -483,6 +483,11 @@ def registration_ref(
             raise RepoResolveError(_TRACKER_CONFLICT)
     if switch:
         for path in set(registry) - {ref.path}:
+            known_row = next((row for row in rows if path in row.local_paths), None)
+            if known_row is not None:
+                if (known_row.owner, known_row.name) == (ref.owner, ref.name):
+                    raise RepoResolveError(_FORGE_CONFLICT)
+                continue
             if not Path(path).is_dir():
                 continue
             try:
@@ -519,6 +524,8 @@ def registration_ref(
             try:
                 other = hub_settings(Path(path), env) if settings is not None else None
             except (RepoResolveError, OSError, ValueError, UnsupportedError):
+                if path_rows and path in known_paths:
+                    continue
                 if _remote_name_candidate(remote, ref):
                     raise RepoResolveError("저장소 등록 충돌: 기존 연결을 확인할 수 없습니다") from None
                 continue
@@ -574,10 +581,11 @@ def register_repo(
     store: HubStore, ref: RepoRef, env: Mapping[str, str], *, settings: Optional[RepoSettings] = None
 ) -> tuple[int, str]:
     """경로를 저장소에 등록한다. (repo_id, 저장소의 Plane 워크스페이스)를 돌려준다."""
-    ref = registration_ref(store, ref, env, settings=settings, registry=load_registry(store.path.parent))
+    ref = registration_ref(store, ref, env, settings=settings)
     workspace = _repo_tracker_workspace(store, ref, env)
     old = store.find_repo_by_path(ref.path)
     if old is not None and old.forge != ref.forge:
+        ref = registration_ref(store, ref, env, settings=settings, registry=load_registry(store.path.parent))
         if (
             settings is None
             or not settings.forge_explicit

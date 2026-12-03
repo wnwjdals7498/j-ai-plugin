@@ -526,6 +526,109 @@ class SyncRepoTest(_SyncCase):
 
 
 class SyncPathsTest(_SyncCase):
+    def test_broken_registered_clone_does_not_block_good_clone(self) -> None:
+        good = _git_repo(self.tmp / "clone-good", "host:o/same.git")
+        broken = _git_repo(self.tmp / "clone-broken", "host:o/same.git")
+        repo_id = self.store.upsert_repo("o", "same", str(good), "")
+        self.store.upsert_repo("o", "same", str(broken), "")
+        (broken / ".ledger").mkdir()
+        (broken / ".ledger" / "ledger.yml").write_text("invalid: [\n", encoding="utf-8")
+        save_registry(self.state_dir, [str(good), str(broken)])
+        [before_row] = self.store.repos()
+        before_registry = load_registry(self.state_dir)
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
+        outcomes = sync_paths(
+            self.store,
+            [str(good), str(broken)],
+            lambda: (self.forge, FORGE_URL),
+            lambda ws: (None, ""),
+            _now,
+            self.events.append,
+            env=env,
+        )
+        self.assertEqual([(x.repo, x.result) for x in outcomes], [("o/same", "ok"), (str(broken), "failed")])
+        [after_row] = self.store.repos()
+        self.assertEqual((after_row.id, after_row.local_paths), (before_row.id, before_row.local_paths))
+        self.assertEqual(load_registry(self.state_dir), before_registry)
+        self.assertIsNotNone(self.store.last_run(repo_id, "forge"))
+
+    def test_empty_db_gitlab_ssh_and_missing_https_sync_independently(self) -> None:
+        ssh = _git_repo(self.tmp / "gitlab-ssh", "host:Group/Repo.git")
+        https = _git_repo(self.tmp / "gitlab-https", "https://forge.invalid/lab/Group/Repo.git")
+        for path in (ssh, https):
+            save_config(
+                LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[]),
+                path / ".ledger" / "ledger.yml",
+            )
+        save_registry(self.state_dir, [str(ssh), str(https)])
+        registry = load_registry(self.state_dir)
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
+        with patch("ledger.hubsync.guard_command"), patch("ledger.hubsync.guard_repo_roles"):
+            outcomes = sync_paths(
+                self.store,
+                [str(ssh), str(https)],
+                lambda: (self.forge, FORGE_URL),
+                lambda ws: (None, ""),
+                _now,
+                self.events.append,
+                env=env,
+            )
+        self.assertEqual(
+            [(x.repo, x.source, x.result, x.error_kind) for x in outcomes],
+            [("Group/Repo", "gitlab", "ok", ""), (str(https), "gitlab", "skipped", "no_token")],
+        )
+        [row] = self.store.repos()
+        self.assertEqual((row.forge, row.local_paths), ("gitlab", (str(ssh),)))
+        self.assertEqual(load_registry(self.state_dir), registry)
+
+    def test_empty_db_different_host_same_name_processes_first(self) -> None:
+        first = _git_repo(self.tmp / "first-host", "first.invalid:o/same.git")
+        second = _git_repo(self.tmp / "second-host", "second.invalid:o/same.git")
+        save_registry(self.state_dir, [str(first), str(second)])
+        registry = load_registry(self.state_dir)
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
+        outcomes = sync_paths(
+            self.store,
+            [str(first), str(second)],
+            lambda: (self.forge, FORGE_URL),
+            lambda ws: (None, ""),
+            _now,
+            self.events.append,
+            env=env,
+        )
+        self.assertEqual([(x.repo, x.result) for x in outcomes], [("o/same", "ok"), (str(second), "failed")])
+        [row] = self.store.repos()
+        self.assertEqual(row.local_paths, (str(first),))
+        self.assertEqual(load_registry(self.state_dir), registry)
+
+    def test_switch_does_not_confuse_known_subgroup_suffix(self) -> None:
+        root = _git_repo(self.tmp / "switch-root", "host:G/R.git")
+        other = _git_repo(self.tmp / "known-subgroup", "host:Parent/G/R.git")
+        save_config(
+            LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[]), root / ".ledger" / "ledger.yml"
+        )
+        old_id = self.store.upsert_repo("G", "R", str(root), "")
+        other_id = self.store.upsert_repo("Parent/G", "R", str(other), "", forge="gitlab")
+        before_other = next(row for row in self.store.repos() if row.id == other_id)
+        save_registry(self.state_dir, [str(root), str(other)])
+        registry = load_registry(self.state_dir)
+        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
+        with patch("ledger.hubsync.guard_command"), patch("ledger.hubsync.guard_repo_roles"):
+            outcomes = sync_paths(
+                self.store,
+                [str(root)],
+                lambda: (self.forge, FORGE_URL),
+                lambda ws: (None, ""),
+                _now,
+                self.events.append,
+                env=env,
+            )
+        self.assertEqual([(x.repo, x.result) for x in outcomes], [("G/R", "ok")])
+        rows = self.store.repos()
+        self.assertEqual(next(row for row in rows if row.id == old_id).forge, "gitlab")
+        self.assertEqual(next(row for row in rows if row.id == other_id), before_other)
+        self.assertEqual(load_registry(self.state_dir), registry)
+
     def test_unrelated_unsupported_profile_does_not_block_target(self) -> None:
         target = _git_repo(self.tmp / "target-regression", "host:o/target.git")
         other = _git_repo(self.tmp / "unrelated-regression", "host:o/unrelated.git")
