@@ -34,7 +34,12 @@ class SkillTest(unittest.TestCase):
             with redirect_stdout(out), redirect_stderr(err):
                 rc = cli.main(["profile", "show", "--repo", str(repo)], env)
             self.assertEqual((rc, err.getvalue()), (0, ""))
-            for line in ("프로필: sample-gitlab (규칙)", "저장 방식: repo-ledger", "추적 도구: plane", "저장소 도구: gitlab"):
+            for line in (
+                "프로필: sample-gitlab (규칙)",
+                "저장 방식: repo-ledger",
+                "추적 도구: plane",
+                "저장소 도구: gitlab",
+            ):
                 self.assertIn(line, out.getvalue().splitlines())
         self.assertIn("read_api", guide)
         self.assertIn("ledger sync", guide)
