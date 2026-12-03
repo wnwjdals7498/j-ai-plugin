@@ -205,7 +205,7 @@ class GitLabClient(ForgeHTTP):
         details: dict[int, dict[str, Any]] = {}
         if candidates:
             tags = self._pages(path, {"scope": "tags", "order_by": "id", "sort": "desc"}, per_page=100, max_pages=1)
-            names = {row.get("ref") for row in tags if isinstance(row.get("ref"), str)}
+            names = {row["ref"].removeprefix("refs/tags/") for row in tags if isinstance(row.get("ref"), str)}
             ids: list[int] = []
             for tag in tags:
                 value = tag.get("id")
@@ -221,7 +221,11 @@ class GitLabClient(ForgeHTTP):
                     if number not in details:
                         data, _ = self._get(path + "/" + str(number))
                         details[number] = self._object(data)
-                    row.update({key: details[number][key] for key in ("tag", "started_at") if key in details[number]})
+                    detail = details[number]
+                    if "tag" in detail:
+                        row["tag"] = detail["tag"]
+                    if detail.get("started_at"):
+                        row["started_at"] = detail["started_at"]
         branch_rows = [
             row
             for row in rows

@@ -301,7 +301,71 @@ class GitLabListsTest(unittest.TestCase):
         self.assertEqual(runs[1].pull_numbers, (7,))
         self.assertEqual(self.client.list_runs("o", "n", 0), [])
         self.assertEqual((self.fake.scope_requests, self.fake.detail_requests), (1, 2))
-        self.assertLessEqual(self.fake.detail_requests, len(set(self.fake.ambiguous_push_ids)))
+        self.assertEqual(set(self.fake.ambiguous_push_ids), {8, 9})
+
+    def test_tag_representative_names_do_not_count_as_branch_failures(self) -> None:
+        from dataclasses import asdict
+        from ledger.hubview import count_ci_failures
+
+        path = "/api/v4/projects/o%2Fn/pipelines"
+        row = {
+            "id": 9,
+            "source": "push",
+            "status": "failed",
+            "ref": "main",
+            "sha": "",
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+        for name in ("main", "refs/tags/main"):
+            with self.subTest(name=name):
+                self.fake.respond(path + "?order_by=id&sort=desc&page=1&per_page=1", 200, [row])
+                self.fake.respond(
+                    path + "?scope=tags&order_by=id&sort=desc&page=1&per_page=100",
+                    200,
+                    [{"id": 9, "ref": name}],
+                )
+                self.fake.respond(path + "/9", 200, {"tag": True})
+                runs = self.client.list_runs("o", "n", 1)
+                self.assertEqual(runs[0].ref, "refs/tags/main")
+                self.assertEqual(count_ci_failures([asdict(run) for run in runs], set(), "main"), 0)
+
+    def test_detail_null_start_preserves_list_start(self) -> None:
+        path = "/api/v4/projects/o%2Fn/pipelines"
+        row = {
+            "id": 9,
+            "source": "push",
+            "status": "failed",
+            "ref": "main",
+            "sha": "",
+            "created_at": "2026-01-01T00:00:00Z",
+            "started_at": "2026-01-02T00:00:00Z",
+        }
+        self.fake.respond(path + "?order_by=id&sort=desc&page=1&per_page=1", 200, [row])
+        self.fake.respond(path + "?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [row])
+        self.fake.respond(path + "/9", 200, {"tag": True, "started_at": None})
+        self.assertEqual(self.client.list_runs("o", "n", 1)[0].started_at, "2026-01-02T00:00:00Z")
+
+    def test_detail_requests_only_for_expected_overlapping_push_ids(self) -> None:
+        path = "/api/v4/projects/o%2Fn/pipelines"
+        rows = [
+            {
+                "id": number,
+                "source": "push",
+                "status": "failed",
+                "ref": name,
+                "sha": "",
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+            for number, name in ((9, "main"), (8, "other"), (7, "main"))
+        ]
+        expected_ids = {9, 7}
+        self.fake.respond(path + "?order_by=id&sort=desc&page=1&per_page=3", 200, rows)
+        self.fake.respond(path + "?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [rows[0]])
+        for number in (9, 8, 7):
+            self.fake.respond(path + "/" + str(number), 200, {"tag": number == 9})
+        self.client.list_runs("o", "n", 3)
+        self.assertEqual(set(self.fake.ambiguous_push_ids), expected_ids)
+        self.assertLessEqual(self.fake.detail_requests, len(expected_ids))
 
     def test_run_windows_and_bounded_tag_requests(self) -> None:
         windows_50_100_101 = []
