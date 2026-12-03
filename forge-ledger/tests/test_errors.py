@@ -38,8 +38,15 @@ class ErrorTest(unittest.TestCase):
             "NAMED_TOKEN": named_token,
         }
         original_message = " ".join(
-            (standard_url, standard_token, named_url, named_token, standard_url.upper(),
-             "STANDARD.EXAMPLE", "named.example")
+            (
+                standard_url,
+                standard_token,
+                named_url,
+                named_token,
+                standard_url.upper(),
+                "STANDARD.EXAMPLE",
+                "named.example",
+            )
         )
         redacted = redact_connection_error(
             original_message, env, [Connection("gitlab", named_url, token_env="NAMED_TOKEN")]
