@@ -423,6 +423,8 @@ resolve_repo의 주입 git_remote와 기존 호출을 유지하고 env 생략 �
 
 HTTP(S) GitLab에서 선택한 프로필 url과 표준 FORGE_LEDGER_GITLAB_URL 모두 적용되지 않으면 owner를 추측하지 않는다. 새 경로와 과거 등록 경로 각각에 MissingForgeUrl을 주입해 `_run_sync`와 `sync_paths`가 일반 RepoResolveError보다 먼저 처리하는지 시험한다. 대상별 `SyncOutcome(경로, 'gitlab', 'skipped', 0, 'no_token')` 한 건, 단독 종료 0, 해당 경로의 어댑터 요청·새 등록 0건, 기존 행과 등록 목록 보존이 기대값이다. 명시 경로만 요청했다면 등록·일지 수집 전에 이 결과를 반환한다. 전체 대조는 다른 경로를 계속 처리한다. 작업 10a에서 가드 해제 뒤 같은 시험을 운영 진입점으로 반복한다. 주소가 있고 토큰만 없으면 기존 허브 등록·skipped 규칙을 따른다.
 
+대상 해석이나 등록 대조에서 나온 `MissingForgeUrl`은 대상당 기존 no_token 형식의 JSON 사건 한 줄을 남긴다(소스 gitlab, 결과 skipped, 호출 0, 실행 행이 없어 correlation_id는 빈 문자열, error_kind는 기존 프로필별 표기 규칙 적용). `sync_run`은 추가하지 않아 기존 `status`가 유지된다.
+
 시험 자료의 SSH와 scp는 예약 호스트에 git 사용자와 포트를 합성한 문자열로 만들고 원격 조회에 네트워크를 사용하지 않는다.
 
 - [ ] **Step 4. Step 2를 다시 실행한다.** `OK`를 확인하고 공통 확인 G의 전체 시험과 동결 검사를 실행한다.
@@ -467,6 +469,10 @@ self.assertEqual((missing.source, missing.error_kind), ('gitlab','path_missing')
 - [ ] **Step 3. 동명 저장소의 재등록과 이동에서 연결을 보존한다.**
 
 registration_ref의 다른 등록 경로도 그 경로의 설정 또는 저장된 역할을 이용해 해석한다. GitLab 복제본을 비교하는 두 쪽에서 normalize_remote 대신 작업 7의 remote_identity를 사용한다. 같은 그룹의 SSH/scp·하위 설치 HTTPS 복제본은 호스트 대소문자와 전송 포트가 달라도 한 행·경로 두 개여야 한다. 다른 호스트·다른 API 연결은 동명이어도 합치지 않는다. 살아 있는 복제본, 사라진 뒤 같은 연결 이동, 다른 설치 경로/서버 이동, 이력 없음, 빈 현재 주소(N2)를 별도 시험한다.
+
+`registration_ref`가 비교 대상 경로(이미 등록된 다른 복제본 포함)를 읽다가 `MissingForgeUrl`을 만나면 일반 `RepoResolveError` 처리보다 먼저 그대로 전파한다. 호출자는 지금 등록하려던 대상 전체를 작업 7의 no_token 건너뜀으로 처리한다. 전체 대조에서는 그 대상의 사건을 한 번만 남기고 다음 대상으로 진행한다.
+
+`tests/test_hubsync.py`의 `test_first_ssh_sync_skips_when_registered_https_clone_has_no_url`은 같은 프로젝트의 HTTPS 복제본을 먼저 등록하고 실행 이력과 등록 목록을 보관한다. GitLab 연결 주소만 비운 환경에서 새 SSH 복제본의 첫 `sync --repo`를 실행한다. 종료 0, `gitlab: skipped (no_token)`, 가짜 서버 요청 0건, 작업 7 형식의 사건 한 줄, `sync_run` 행 수와 등록 경로 불변을 단언한다. 준비 이후의 요청과 사건만 센다. 작업 8에서는 아직 닫혀 있는 GitLab 지원 가드만 시험에서 통과시키고 원격 해석·복제본 비교·건너뜀 기록은 실제 경로를 쓴다. 작업 10a의 가드 해제 후 같은 사례를 가드 대역 없이 실행한다.
 
 _check_previous_sources는 ref의 실제 forge 종류에 맞는 주소와 과거 요약값을 비교하고, _record_missing_path는 마지막 소스 우선, 이력 없고 표준 연결로 판별될 때만 해당 종류의 기본 주소를 쓴다. 재등록에서 명시적 근거 없는 행의 역할 복원은 유지한다. 복원 뒤 판정한 설정과 역할이 다르면 잘못된 클라이언트를 만들지 않도록 작업 10a의 가드에서 확인한다.
 
@@ -813,7 +819,7 @@ ledger() { python3 "$runner" "$@"; }
 `$trial/repo`에 둘 클론은 메인이 승인된 시험 저장소의 기존 로컬 복제본에서 만든다. 로컬 복제로 생긴 origin 대신 권한을 받은 원래 원격을 로컬 git 설정에 지정한다(토큰 없는 원격). 기존 설정이 없는 시험 사본에 `method_version: 1`, `forge: gitlab`, `plane.workspace`와 기존 프로젝트의 `projects[].key/title/default`만 담은 임시 `.ledger/ledger.yml`을 작성한다. 기본 회차는 프로필 파일을 만들지 않는다. 실측에서는 Plane 프로젝트를 생성하는 `init`을 실행하지 않는다. 모든 명령에 같은 복제 경로를 사용한다.
 
 - [ ] **Step 2. 기본 연결을 확인한다.** `ledger profile show --repo "$trial/repo"`에서 default·repo-ledger·plane·gitlab을 확인한다. `ledger sync --repo "$trial/repo"` 종료 0, gitlab·plane 각각 ok여야 한다. `ledger status --json`과 로컬 대시보드의 요약·상태·카드를 확인한다. 대시보드는 기본 루프백에서 실행하고 검증 후 프로세스를 종료한다. 기록에는 명령·종료·개수만 옮긴다. 실제 주소가 보이는 결과·접속 링크·화면 캡처를 첨부하지 않는다.
-- [ ] **Step 3. 같은 시점의 자료를 대조한다.** 사용자가 준 직전·직후 표와 메인의 조회 시각을 대조한다. 원천이 바뀌면 사용자 화면과 허브를 함께 다시 수집한다. 이슈 API에는 `state=opened`와 `scope=all`로 범위를 잡고 `issue_type`·`confidential`은 생략한다. 메인의 읽기 전용 비교 도구가 모든 쪽의 원시 응답에서 `issue_type`별 수와 보이는 비밀 이슈 수를 집계한다. 중립 IssueInfo나 DB 스키마에 필드를 더하지 않는다. 권한이 같은 사용자의 필터 없는 Open 총수·유형별 수·비밀 부분집합을 각각 비교한다. 유형 필터가 고정된 화면·다른 권한이라면 불일치 원인과 미관찰을 남긴다. SQLite의 `HubStore.entities(repo_id,"issue"/"pull")` 열린 행을 UI의 모든 열린 이슈·MR 수와 비교한다. `status --json`의 open_issues는 전체 열린 이슈, review_prs.count는 초안을 제외한 열린 MR로 비교한다. 메인은 사용자가 표에 적은 최근 50건의 대상별 최신 완료 결과에서 실패 기여를 합산해 ci_failures와 비교한다. 저장소에 실제 실패가 있으면 MR 실패와 기본 브랜치 실패 각각의 기여를 확인한다. 실패·하위 그룹·태그·여러 쪽 표본이 없으면 ‘대상 자료 없음, 작업 3~5·7에서 가짜로 검증’으로 기록한다. 실제 실패 사례를 만들기 위한 push나 원격 변경은 하지 않는다.
+- [ ] **Step 3. 같은 시점의 자료를 대조한다.** 사용자가 준 직전·직후 표와 메인의 조회 시각을 대조한다. 원천이 바뀌면 사용자 화면과 허브를 함께 다시 수집한다. 이슈 API에는 `state=opened`와 `scope=all`로 범위를 잡고 `issue_type`·`confidential`은 생략한다. 메인의 읽기 전용 비교 도구는 검토한 HEAD의 `ledger.gitlab`에서 `GitLabClient`와 `GitLabSettings`를 가져와 `client = GitLabClient(GitLabSettings.from_env(env))`로 연결한다. 인코딩한 프로젝트 이슈 경로와 위 조회 조건을 `client._pages(path, query)`에 넘겨 같은 리다이렉트 거부 정책으로 모든 쪽을 읽는다. 응답은 메모리에서 집계하고 전체·`issue_type`별·보이는 비밀 이슈 건수만 출력한다. 표준 출력과 표준 오류에 응답 본문·주소·토큰을 내보내지 않는다. 비교 스크립트와 필요한 임시 파일은 이번 시험 폴더 `$trial` 안에 둔다. 중립 IssueInfo나 DB 스키마에 필드를 더하지 않는다. 권한이 같은 사용자의 필터 없는 Open 총수·유형별 수·비밀 부분집합을 각각 비교한다. 유형 필터가 고정된 화면·다른 권한이라면 불일치 원인과 미관찰을 남긴다. SQLite의 `HubStore.entities(repo_id,"issue"/"pull")` 열린 행을 UI의 모든 열린 이슈·MR 수와 비교한다. `status --json`의 open_issues는 전체 열린 이슈, review_prs.count는 초안을 제외한 열린 MR로 비교한다. 메인은 사용자가 표에 적은 최근 50건의 대상별 최신 완료 결과에서 실패 기여를 합산해 ci_failures와 비교한다. 저장소에 실제 실패가 있으면 MR 실패와 기본 브랜치 실패 각각의 기여를 확인한다. 실패·하위 그룹·태그·여러 쪽 표본이 없으면 ‘대상 자료 없음, 작업 3~5·7에서 가짜로 검증’으로 기록한다. 실제 실패 사례를 만들기 위한 push나 원격 변경은 하지 않는다.
 - [ ] **Step 4. 서버별 확인표를 작성한다.** G1은 관찰한 status/source/ref 종류, G2는 프로젝트·이슈·MR·파이프라인 필드와 태그·head·시각의 존재 여부, G3는 페이지·속도 제한 헤더 존재 여부. 429를 유발하지 않는다. V5는 부여받은 역할에서 프로젝트 조회 성공 여부(최소 역할 실험과 구분), V6은 별도 `whoami()`의 성공/실패만, V7은 읽을 수 있는 파이프라인 가시성 설정·기본값 근거를 기록한다. 배포 종류와 버전은 사용자가 도움말 또는 관리자 표시에서 읽어 준 값과 근거 화면 이름을 기록한다. 보이지 않는 값은 ‘관찰 불가’로 남긴다. C1은 해당 HEAD의 격리된 실제 Claude Code 세션을 두 번 새로 연다. 첫 회는 GitLab만 설정하고 모든 Plane 설정을 비운다. 둘째 회는 Plane 설정 중 `plane_mcp_url`만 시험용 URL로 주고 `plane_api_key`는 빈 값이다. 두 회차 모두 `plane_workspace`를 포함한 실제 옵션의 빈 값·기본값 적용 여부를 값 출력 없이 기록한다. 기존 사용자 설정이 주입되지 않게 하고 제품이 기본 workspace를 강제하면 관찰된 차이를 명시한다. 각 세션을 열 때 사용자가 신뢰 창을, 시험 명령 실행 시 해당 권한 창을 처리한다. 메인은 설정 조합별 플러그인 로드·명령 목록·훅 실행·번들 MCP 진단을 각각 확인한다. 로드가 깨지면 빈 값과 현상을 기록하고 번들 제거/별도 등록에 따른 Plane 사용자 영향은 설계 10절대로 사용자 판단에 맡긴다. 회사 환경 G4~G6은 이 시험의 대상 밖이다.
 - [ ] **Step 5. 공통 확인 G를 실행한다.** 개수 일치·불일치와 관찰 범위를 해시에 연결한다. 입력 미제공은 ‘미실행’으로 남긴다. 성공으로 집계하지 않는다. 작업 16에는 수치·조건과 시험 사본만 이어 주고, 실패/중단 시 이번 회차 전용 자격 환경을 해제하고 생성한 임시 자료를 정리한다.
 
