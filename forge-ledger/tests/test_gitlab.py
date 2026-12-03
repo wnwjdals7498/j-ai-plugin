@@ -329,7 +329,7 @@ class GitLabListsTest(unittest.TestCase):
                 self.assertEqual(runs[0].ref, "refs/tags/main")
                 self.assertEqual(count_ci_failures([asdict(run) for run in runs], set(), "main"), 0)
 
-    def test_detail_null_start_preserves_list_start(self) -> None:
+    def test_detail_start_validation_and_missing_values(self) -> None:
         path = "/api/v4/projects/o%2Fn/pipelines"
         row = {
             "id": 9,
@@ -340,10 +340,21 @@ class GitLabListsTest(unittest.TestCase):
             "created_at": "2026-01-01T00:00:00Z",
             "started_at": "2026-01-02T00:00:00Z",
         }
-        self.fake.respond(path + "?order_by=id&sort=desc&page=1&per_page=1", 200, [row])
-        self.fake.respond(path + "?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [row])
-        self.fake.respond(path + "/9", 200, {"tag": True, "started_at": None})
-        self.assertEqual(self.client.list_runs("o", "n", 1)[0].started_at, "2026-01-02T00:00:00Z")
+        for detail, invalid in (
+            ({"tag": True, "started_at": False}, True),
+            ({"tag": True, "started_at": 0}, True),
+            ({"tag": True, "started_at": None}, False),
+            ({"tag": True}, False),
+        ):
+            with self.subTest(detail=detail):
+                self.fake.respond(path + "?order_by=id&sort=desc&page=1&per_page=1", 200, [row])
+                self.fake.respond(path + "?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [row])
+                self.fake.respond(path + "/9", 200, detail)
+                if invalid:
+                    with self.assertRaises(ServiceError):
+                        self.client.list_runs("o", "n", 1)
+                else:
+                    self.assertEqual(self.client.list_runs("o", "n", 1)[0].started_at, "2026-01-02T00:00:00Z")
 
     def test_detail_requests_only_for_expected_overlapping_push_ids(self) -> None:
         path = "/api/v4/projects/o%2Fn/pipelines"

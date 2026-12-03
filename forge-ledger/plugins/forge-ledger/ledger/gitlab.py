@@ -224,7 +224,7 @@ class GitLabClient(ForgeHTTP):
                     detail = details[number]
                     if "tag" in detail:
                         row["tag"] = detail["tag"]
-                    if detail.get("started_at"):
+                    if detail.get("started_at") is not None:
                         row["started_at"] = detail["started_at"]
         branch_rows = [
             row
