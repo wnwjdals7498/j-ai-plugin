@@ -159,7 +159,9 @@ class GitLabListsTest(unittest.TestCase):
         self.addCleanup(self.fake.close)
         self.client = GitLabClient(GitLabSettings(self.fake.base_url, self.fake.token), sleep=lambda _: None)
 
-    def respond_page(self, kind: str, page: int, rows: object, headers: dict[str, str] | None = None, size: int = 50) -> None:
+    def respond_page(
+        self, kind: str, page: int, rows: object, headers: dict[str, str] | None = None, size: int = 50
+    ) -> None:
         path = f"/api/v4/projects/group%2Frepo/{kind}?state=opened&scope=all&page={page}&per_page={size}"
         self.fake.respond(path, 200, rows, headers)
 
@@ -168,26 +170,42 @@ class GitLabListsTest(unittest.TestCase):
         other = FakeGitLab()
         self.addCleanup(other.close)
         for page, start, end in ((1, 1, 51), (2, 51, 101), (3, 101, 121)):
-            rows = [{"id": i + 1000, "iid": i, "title": "제목", "labels": ["버그"],
-                     "created_at": "2026-12-03T09:00:00+09:00"} for i in range(start, end)]
-            self.respond_page("issues", page, rows, {"X-Next-Page": str(page + 1) if page < 3 else "",
-                                                     "Link": other.base_url})
-        self.respond_page("merge_requests", 1, [{"id": 2001, "iid": 1, "title": "초안", "draft": None,
-                                                   "created_at": "2026-12-03T09:00:00+09:00"},
-                                                  {"id": 2002, "iid": 2, "title": "초안", "draft": True,
-                                                   "sha": None}], {"X-Next-Page": "2"})
-        self.respond_page("merge_requests", 2, [{"id": 2003, "iid": 3, "title": "다음", "draft": True}],
-                          {"X-Next-Page": ""})
+            rows = [
+                {
+                    "id": i + 1000,
+                    "iid": i,
+                    "title": "제목",
+                    "labels": ["버그"],
+                    "created_at": "2026-12-03T09:00:00+09:00",
+                }
+                for i in range(start, end)
+            ]
+            self.respond_page(
+                "issues", page, rows, {"X-Next-Page": str(page + 1) if page < 3 else "", "Link": other.base_url}
+            )
+        self.respond_page(
+            "merge_requests",
+            1,
+            [
+                {"id": 2001, "iid": 1, "title": "초안", "draft": None, "created_at": "2026-12-03T09:00:00+09:00"},
+                {"id": 2002, "iid": 2, "title": "초안", "draft": True, "sha": None},
+            ],
+            {"X-Next-Page": "2"},
+        )
+        self.respond_page(
+            "merge_requests", 2, [{"id": 2003, "iid": 3, "title": "다음", "draft": True}], {"X-Next-Page": ""}
+        )
         issues = self.client.list_open_issues("group", "repo")
         pulls = self.client.list_open_pulls("group", "repo")
         null_draft_pull = pulls[0]
+        self.assertEqual(fake.issue_pages, [1, 2, 3])
+        self.assertEqual((pulls[1].number, pulls[1].title), (2, "초안"))
         self.respond_page("issues", 1, [{"iid": 1, "labels": None}], {"X-Next-Page": ""})
         null_labels_issue = self.client.list_open_issues("group", "repo")[0]
         self.assertEqual([row.number for row in issues], list(range(1, 121)))
-        self.assertEqual((issues[0].labels, pulls[-1].draft), (('버그',), True))
+        self.assertEqual((issues[0].labels, pulls[-1].draft), (("버그",), True))
         self.assertIs(null_draft_pull.draft, False)
         self.assertEqual(null_labels_issue.labels, ())
-        self.assertEqual(fake.issue_pages[:3], [1, 2, 3])
         self.assertEqual(other.paths, [])
         self.assertEqual(issues[0].created_at, "2026-12-03T00:00:00Z")
 
@@ -217,8 +235,7 @@ class GitLabListsTest(unittest.TestCase):
                     self.client._pages(path, query)
 
     def test_empty_and_invalid_responses(self) -> None:
-        for kind, method in (("issues", self.client.list_open_issues),
-                             ("merge_requests", self.client.list_open_pulls)):
+        for kind, method in (("issues", self.client.list_open_issues), ("merge_requests", self.client.list_open_pulls)):
             with self.subTest(kind=kind):
                 self.respond_page(kind, 1, [], {"X-Next-Page": ""})
                 self.assertEqual(method("group", "repo"), [])

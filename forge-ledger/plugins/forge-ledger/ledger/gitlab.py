@@ -110,8 +110,13 @@ class GitLabClient(ForgeHTTP):
         return self._text(self._object(data), "username")
 
     def _pages(
-        self, path: str, query: dict[str, str], limit: Optional[int] = None, *,
-        per_page: int = 50, max_pages: Optional[int] = None,
+        self,
+        path: str,
+        query: dict[str, str],
+        limit: Optional[int] = None,
+        *,
+        per_page: int = 50,
+        max_pages: Optional[int] = None,
     ) -> list[dict[str, Any]]:
         if per_page <= 0 or (limit is not None and limit <= 0) or (max_pages is not None and max_pages <= 0):
             return []
