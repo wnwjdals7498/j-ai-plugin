@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from ledger.secrets import find_secrets
+from ledger import cli
 from ledger.profiles import load_profiles
+from ledger.secrets import find_secrets
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugins" / "forge-ledger"
@@ -15,6 +18,29 @@ COMMANDS = PLUGIN / "commands"
 
 
 class SkillTest(unittest.TestCase):
+    def test_gitlab_guide_profile_is_loadable(self) -> None:
+        guide = (PLUGIN / "docs/gitlab.md").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "sample-repo"
+            repo.mkdir()
+            path = root / "profiles.yml"
+            path.write_text(guide.split("```yaml\n", 1)[1].split("```", 1)[0], encoding="utf-8")
+            env = {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(path)}
+            p = load_profiles(env).profiles["sample-gitlab"]
+            self.assertEqual((p.storage, p.tracker_conn.kind, p.forge_conn.kind), ("repo-ledger", "plane", "gitlab"))
+            self.assertEqual(p.forge_conn.token_env, "SAMPLE_GITLAB_READ")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = cli.main(["profile", "show", "--repo", str(repo)], env)
+            self.assertEqual((rc, err.getvalue()), (0, ""))
+            for needle in ("sample-gitlab", "repo-ledger", "plane", "gitlab"):
+                self.assertIn(needle, out.getvalue())
+        self.assertIn("read_api", guide)
+        self.assertIn("ledger sync", guide)
+        for needle in ("모든 컴퓨터", "상대 HOME", "hub.sqlite3", "여러 그룹"):
+            self.assertIn(needle, guide)
+
     def test_skills_guard_storage_and_decide_accepts_memory(self) -> None:
         plan_skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         migrate_skill = (PLUGIN / "skills/ledger-migrate/SKILL.md").read_text(encoding="utf-8")
