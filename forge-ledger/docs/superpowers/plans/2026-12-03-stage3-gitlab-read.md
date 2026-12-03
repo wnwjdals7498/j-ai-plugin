@@ -42,7 +42,7 @@
 | `L/gitlab.py`, `tests/test_gitlab.py` | 2 생성 → 3 수정 → 5 수정 |
 | `tests/gitlab_fake.py` | 2 생성 → 3 수정 → 5 수정 → 10a 수정 → 10b 수정 |
 | `L/gitea.py` | 2 수정 |
-| `tests/test_gitea.py` | 2 시험 |
+| `tests/test_gitea.py` | 2 수정 |
 | `tests/contract/test_gitea_contract.py` | 2 시험 → 5 시험 → 17 시험 |
 | `L/gitlab_runs.py` | 4 생성 |
 | `tests/test_gitlab_runs.py` | 4 생성 → 5 시험 |
@@ -188,7 +188,7 @@ bash scripts/ci-local.sh lint
 **Files:**
 
 - Create: `L/forge_http.py`, `L/gitlab.py`, `tests/gitlab_fake.py`, `tests/test_gitlab.py`
-- Modify: `L/gitea.py`
+- Modify: `L/gitea.py`, `tests/test_gitea.py`
 - Test: `tests/test_gitlab.py`, `tests/test_gitea.py`, `tests/contract/test_gitea_contract.py`
 
 **Interfaces:**
@@ -207,6 +207,8 @@ with self.assertRaisesRegex(ServiceError, '프로젝트 경로가 바뀌었을 �
 self.assertNotIn(other.base_url, str(caught.exception))
 self.assertEqual(other.paths, [])
 ```
+
+공용 모듈로 재시도·대기·opener를 옮기기 전에 `tests/test_gitea.py`에 기존 Gitea 동작의 회귀 시험을 추가한다. 독립된 두 회차에서 429 뒤에 성공 응답을 주고, `Retry-After` 7과 120에 대해 주입한 `sleep`의 호출 목록이 각각 `[7.0]`, `[65.0]`인지 단언한다. `notify`도 회차마다 정확히 한 번 `Gitea 호출 한도에 걸려 7초 기다립니다`, `Gitea 호출 한도에 걸려 65초 기다립니다`를 받는지 비교한다. `ut tests.test_gitea`로 옮기기 전 통과를 확인한다.
 
 - [ ] **Step 2. `ut tests.test_gitlab tests.test_gitea tests.contract.test_gitea_contract`를 실행해 실패를 확인한다.** 클라이언트가 없어 가져오기가 실패한다. 마지막 두 단언은 /user에 다른 가짜 서버를 가리키는 302를 준 회차다.
 
@@ -227,7 +229,8 @@ git add -- plugins/forge-ledger/ledger/forge_http.py \
     plugins/forge-ledger/ledger/gitea.py \
     plugins/forge-ledger/ledger/gitlab.py \
     tests/gitlab_fake.py \
-    tests/test_gitlab.py
+    tests/test_gitlab.py \
+    tests/test_gitea.py
 git commit -m "feat(gitlab): 읽기 전송과 프로젝트 조회 추가"
 bash scripts/ci-local.sh lint
 ```
@@ -508,7 +511,7 @@ registration_ref의 다른 등록 경로도 그 경로의 설정 또는 저장�
 
 `registration_ref`는 저장된 같은 행 또는 같은 `(owner,name)` 후보로 확인한 복제본에서만 `MissingForgeUrl`을 먼저 전파한다. 등록 목록에만 있고 비교 근거가 없는 경로의 주소 누락은 현재 대상에 전파하지 않는다. 전체 sync에서 그 경로 차례에만 작업 7의 건너뜀 사건을 한 번 내고 나머지 경로를 계속 처리한다.
 
-`tests/test_hubsync.py`의 `test_first_ssh_sync_skips_when_registered_https_clone_has_no_url`은 같은 행의 HTTPS 복제본·이력·등록 목록을 준비한 뒤 주소를 비우고 새 SSH의 첫 `sync --repo`를 실행한다. 종료 0, gitlab의 `skipped (no_token)` 사건 1건, 준비 후 요청 0건, 실행 행 수·등록 목록 불변을 단언한다. 두 번째 사례는 다른 이름의 정상 SSH 대상에 독립된 유효 연결을 주고, 등록 목록에만 있는 무관한 HTTPS 경로의 주소를 비운다. 정상 대상은 등록·동기화되고 전체 sync는 누락 경로만 한 번 건너뛴다. 등록 자료 준비를 공유하고 8에서는 닫힌 GitLab 지원 가드만 대체한다. 10a가 같은 두 시험에서 대역을 제거한다.
+`tests/test_hubsync.py`의 `test_first_ssh_sync_skips_when_registered_https_clone_has_no_url`은 같은 행의 HTTPS 복제본·이력·등록 목록을 준비한 뒤 주소를 비우고 새 SSH의 첫 `sync --repo`를 실행한다. 종료 0, gitlab의 `skipped (no_token)` 사건 1건, 준비 후 요청 0건, 실행 행 수·등록 목록 불변을 단언한다. `test_full_sync_skips_unrelated_https_path_without_url_and_syncs_ssh_repo`은 다른 이름의 정상 SSH 대상에 독립된 유효 연결을 주고, 등록 목록에만 있는 무관한 HTTPS 경로의 주소를 비운다. 정상 SSH 대상의 `sync --repo`는 등록·동기화에 성공해 종료 0이다. 이어 전체 `sync`도 종료 0이고, HTTPS 경로만 `skipped (no_token)` 한 번, 정상 대상은 `ok`임을 단언한다. 등록 자료 준비를 공유하고 8에서는 닫힌 GitLab 지원 가드만 대체한다. 10a가 같은 두 시험에서 대역을 제거한다.
 
 _check_previous_sources는 ref의 실제 forge 종류에 맞는 주소와 과거 요약값을 비교하고, _record_missing_path는 마지막 소스 우선, 이력 없고 표준 연결로 판별될 때만 해당 종류의 기본 주소를 쓴다. 재등록에서 명시적 근거 없는 행의 역할 복원은 유지한다. 복원 뒤 판정한 설정과 역할이 다르면 잘못된 클라이언트를 만들지 않도록 작업 10a의 가드에서 확인한다.
 
@@ -600,7 +603,7 @@ self.assertEqual((after_rows, after_registry, adapters_created), (before_rows, b
 ```
 
 - [ ] **Step 2. `ut tests.test_repo_settings tests.test_hubsync tests.test_hubcli`로 실패를 확인한다.** 기존 허브 가드는 첫 왕복을 종료 5로 막는다.
-- [ ] **Step 3. 판정한 종류로 허브를 연결한다.** hub의 Plane+GitLab을 허용하고 init 해제는 작업 11, Linear는 기존 미지원 5로 둔다. 기본 프로필도 `settings.forge`를 써서 작업 6 팩터리와 같은 실효 주소·토큰을 얻는다. 캐시 키는 종류·선택한 주소·워크스페이스·bucket_name(주소, 실제 토큰)이다. 기본 Plane의 hub_workspace, 이름 있는 Plane의 workspace, 표준 일지 팩터리를 보존한다. `FakeGitLab.user_requests: int`로 /user 요청 0건을 확인한다. `tests/test_hubsync.py`의 `test_first_ssh_sync_skips_when_registered_https_clone_has_no_url`과 무관한 주소 누락 사례에서 8의 지원 가드 대역을 제거하고 등록 자료·단언을 그대로 재실행한다.
+- [ ] **Step 3. 판정한 종류로 허브를 연결한다.** hub의 Plane+GitLab을 허용하고 init 해제는 작업 11, Linear는 기존 미지원 5로 둔다. 기본 프로필도 `settings.forge`를 써서 작업 6 팩터리와 같은 실효 주소·토큰을 얻는다. 캐시 키는 종류·선택한 주소·워크스페이스·bucket_name(주소, 실제 토큰)이다. 기본 Plane의 hub_workspace, 이름 있는 Plane의 workspace, 표준 일지 팩터리를 보존한다. `FakeGitLab.user_requests: int`로 /user 요청 0건을 확인한다. `tests/test_hubsync.py`의 `test_first_ssh_sync_skips_when_registered_https_clone_has_no_url`과 `test_full_sync_skips_unrelated_https_path_without_url_and_syncs_ssh_repo`에서 8의 지원 가드 대역을 제거하고 등록 자료·단언을 그대로 재실행한다.
 
   `_run_sync`는 `registration_ref` 직후, `register_repo`·`save_registry` 전에 `guard_repo_roles(ref, settings)`를 호출한다. `sync_paths`도 복원 직후, `adapters_for`나 주입 팩터리 호출 전에 같은 가드를 부른다. `ref.forge != settings.forge` 또는 지원하지 않는 역할 조합이면 `RepoResolveError("지원하지 않는 저장소 역할")`이다. 명시 경로는 종료 1과 원래 문구, 전체 대조는 해당 경로 failed·나머지 계속·최종 2, 해당 경로 등록 변경·연결 생성·요청 0이다. 작업 8에서 허용한 명시 전환은 새 ref와 설정이 일치한다. 주소가 없는 HTTP(S) 원격은 작업 7의 별도 건너뜀으로 두 진입점에서 확인한다. 주소는 있고 토큰만 없으면 기존 skipped 처리다.
 
@@ -862,7 +865,7 @@ ledger() { python3 "$runner" "$@"; }
 `$trial/repo`에 둘 클론은 메인이 승인된 시험 저장소의 기존 로컬 복제본에서 만든다. 로컬 복제로 생긴 origin 대신 권한을 받은 원래 원격을 로컬 git 설정에 지정한다(토큰 없는 원격). 기존 설정이 없는 시험 사본에 `method_version: 1`, `forge: gitlab`, `plane.workspace`와 기존 프로젝트의 `projects[].key/title/default`만 담은 임시 `.ledger/ledger.yml`을 작성한다. 기본 회차는 프로필 파일을 만들지 않는다. 실측에서는 Plane 프로젝트를 생성하는 `init`을 실행하지 않는다. 모든 명령에 같은 복제 경로를 사용한다.
 
 - [ ] **Step 2. 기본 연결을 확인한다.** `ledger profile show --repo "$trial/repo"`에서 default·repo-ledger·plane·gitlab을 확인한다. `ledger sync --repo "$trial/repo"` 종료 0, gitlab·plane 각각 ok여야 한다. `ledger status --json`과 로컬 대시보드의 요약·상태·카드를 확인한다. 대시보드는 기본 루프백에서 실행하고 검증 후 프로세스를 종료한다. 기록에는 명령·종료·개수만 옮긴다. 실제 주소가 보이는 결과·접속 링크·화면 캡처를 첨부하지 않는다.
-- [ ] **Step 3. 같은 시점의 자료를 대조한다.** 사용자가 준 직전·직후 표와 메인의 조회 시각을 대조한다. 원천이 바뀌면 사용자 화면과 허브를 함께 다시 수집한다. 이슈 API에는 `state=opened`와 `scope=all`로 범위를 잡고 `issue_type`·`confidential`은 생략한다. 임시 도구는 `Path(runner).resolve().parents[1]`를 `sys.path` 맨 앞에 넣고 `ledger.gitlab.__file__`이 그 루트의 `ledger/gitlab.py`인지 대조한다. 그 모듈에서 `GitLabClient`와 `GitLabSettings`를 가져와 `client = GitLabClient(GitLabSettings.from_env(env))`로 연결한다. 인코딩한 프로젝트 이슈 경로와 위 조회 조건을 `client._pages(path, query)`에 넘겨 같은 리다이렉트 거부 정책으로 모든 쪽을 읽는다. 응답은 메모리에서 집계하고 전체·`issue_type`별·보이는 비밀 이슈 건수만 출력한다. 표준 출력과 표준 오류에 응답 본문·주소·토큰을 내보내지 않는다. 비교 스크립트와 필요한 임시 파일은 이번 시험 폴더 `$trial` 안에 둔다. 중립 IssueInfo나 DB 스키마에 필드를 더하지 않는다. 권한이 같은 사용자의 필터 없는 Open 총수·유형별 수·비밀 부분집합을 각각 비교한다. 유형 필터가 고정된 화면·다른 권한이라면 불일치 원인과 미관찰을 남긴다. SQLite의 `HubStore.entities(repo_id,"issue"/"pull")` 열린 행을 UI의 모든 열린 이슈·MR 수와 비교한다. `status --json`의 open_issues는 전체 열린 이슈, review_prs.count는 초안을 제외한 열린 MR로 비교한다. 메인은 사용자가 표에 적은 최근 50건의 대상별 최신 완료 결과에서 실패 기여를 합산해 ci_failures와 비교한다. 저장소에 실제 실패가 있으면 MR 실패와 기본 브랜치 실패 각각의 기여를 확인한다. 실패·하위 그룹·태그·여러 쪽 표본이 없으면 ‘대상 자료 없음, 작업 3~5·7에서 가짜로 검증’으로 기록한다. 실제 실패 사례를 만들기 위한 push나 원격 변경은 하지 않는다.
+- [ ] **Step 3. 같은 시점의 자료를 대조한다.** 사용자가 준 직전·직후 표와 메인의 조회 시각을 대조한다. 원천이 바뀌면 사용자 화면과 허브를 함께 다시 수집한다. 이슈 API에는 `state=opened`와 `scope=all`로 범위를 잡고 `issue_type`·`confidential`은 생략한다. 임시 도구는 `Path(runner).resolve().parents[1]`를 `sys.path` 맨 앞에 넣고 `ledger.gitlab.__file__`이 그 루트의 `ledger/gitlab.py`인지 대조한다. 그 모듈에서 `GitLabClient`와 `GitLabSettings`를 가져와 `client = GitLabClient(GitLabSettings.from_env(env))`로 연결한다. 같은 임시 프로세스에서 `urllib.request.OpenerDirector.open`을 감싸 `get_repo`, `list_open_issues`, `list_open_pulls`, `list_runs`를 호출한다. 각 호출의 원래 응답과 자연 발생한 `HTTPError`에서 `X-Next-Page`, `Link`, 속도 제한 헤더와 `Retry-After`의 존재 여부만 기록한다. 응답은 그대로 반환하고 예외는 다시 올리며 관찰 후 원래 메서드를 복원한다. 인코딩한 프로젝트 이슈 경로와 위 조회 조건을 `client._pages(path, query)`에 넘겨 같은 리다이렉트 거부 정책으로 모든 쪽을 읽는다. 응답은 메모리에서 집계하고 전체·`issue_type`별·보이는 비밀 이슈 건수만 출력한다. 표준 출력과 표준 오류에 응답 본문·주소·토큰을 내보내지 않는다. 비교 스크립트와 필요한 임시 파일은 이번 시험 폴더 `$trial` 안에 둔다. 중립 IssueInfo나 DB 스키마에 필드를 더하지 않는다. 권한이 같은 사용자의 필터 없는 Open 총수·유형별 수·비밀 부분집합을 각각 비교한다. 유형 필터가 고정된 화면·다른 권한이라면 불일치 원인과 미관찰을 남긴다. SQLite의 `HubStore.entities(repo_id,"issue"/"pull")` 열린 행을 UI의 모든 열린 이슈·MR 수와 비교한다. `status --json`의 open_issues는 전체 열린 이슈, review_prs.count는 초안을 제외한 열린 MR로 비교한다. 메인은 사용자가 표에 적은 최근 50건의 대상별 최신 완료 결과에서 실패 기여를 합산해 ci_failures와 비교한다. 저장소에 실제 실패가 있으면 MR 실패와 기본 브랜치 실패 각각의 기여를 확인한다. 실패·하위 그룹·태그·여러 쪽 표본이 없으면 ‘대상 자료 없음, 작업 3~5·7에서 가짜로 검증’으로 기록한다. 실제 실패 사례를 만들기 위한 push나 원격 변경은 하지 않는다.
 - [ ] **Step 4. 서버별 확인표를 작성한다.** G1은 관찰한 status/source/ref 종류, G2는 프로젝트·이슈·MR·파이프라인 필드와 태그·head·시각의 존재 여부, G3는 GitLab 응답 수신 시점에 `X-Next-Page`, `Link`, 속도 제한 헤더와 `Retry-After`의 존재 여부만 기록한다. 원시 헤더값을 보관하거나 429를 유발하지 않는다. V5는 부여받은 역할에서 프로젝트 조회 성공 여부(최소 역할 실험과 구분), V6은 별도 `whoami()`의 성공/실패만, V7은 읽을 수 있는 파이프라인 가시성 설정·기본값 근거를 기록한다. 배포 종류와 버전은 사용자가 도움말 또는 관리자 표시에서 읽어 준 값과 근거 화면 이름을 기록한다. 보이지 않는 값은 ‘관찰 불가’로 남긴다. C1은 해당 HEAD의 격리된 실제 Claude Code 세션을 두 번 새로 연다. 첫 회는 GitLab만 설정하고 모든 Plane 설정을 비운다. 둘째 회는 Plane 설정 중 `plane_mcp_url`만 시험용 URL로 주고 `plane_api_key`는 빈 값이다. 두 회차 모두 `plane_workspace`를 포함한 실제 옵션의 빈 값·기본값 적용 여부를 값 출력 없이 기록한다. 기존 사용자 설정이 주입되지 않게 하고 제품이 기본 workspace를 강제하면 관찰된 차이를 명시한다. 각 세션을 열 때 사용자가 신뢰 창을, 시험 명령 실행 시 해당 권한 창을 처리한다. 메인은 설정 조합별 플러그인 로드·명령 목록·훅 실행·번들 MCP 진단을 각각 확인한다. 로드가 깨지면 빈 값과 현상을 기록하고 번들 제거/별도 등록에 따른 Plane 사용자 영향은 설계 10절대로 사용자 판단에 맡긴다. 회사 환경 G4~G6은 이 시험의 대상 밖이다.
 - [ ] **Step 5. 공통 확인 G를 실행한다.** 개수 일치·불일치와 관찰 범위를 해시에 연결한다. 입력 미제공은 ‘미실행’으로 남긴다. 성공으로 집계하지 않는다. 작업 16에는 수치·조건과 시험 사본만 이어 주고, 실패/중단 시 이번 회차 전용 자격 환경을 해제하고 생성한 임시 자료를 정리한다.
 
@@ -876,7 +879,7 @@ ledger() { python3 "$runner" "$@"; }
 - Produces: 완료 조건 5의 프로필 선택·수치 동등성·목적지 확인 결과.
 
 - [ ] **Step 1. 새 상태 폴더로 분리한다.** 작업 15의 시험 사본을 계속 쓰고 절대 `FORGE_LEDGER_PROFILES_FILE`에 이름 있는 프로필에 필수인 `storage: repo-ledger`, `worklog: off`를 명시한다. `tracker.kind=plane`, `forge.kind=gitlab`, `forge.url`에 승인받은 주소, `forge.token_env`에 `SAMPLE_GITLAB_READ`, `rules[].path`에 시험 저장소 절대 경로, `profile`에 같은 프로필 이름을 지정한다. 승인된 토큰 값을 자식 환경의 `SAMPLE_GITLAB_READ`에 비공개로 주입한 뒤 표준 GitLab URL·토큰을 제거한다. 값은 출력하지 않고 기존 Plane 연결은 같은 권한을 유지한다. 새 상태 폴더는 비워 과거 캐시로 성공할 가능성을 없앤다.
-- [ ] **Step 2. 전송 경계에서 목적지를 검사한다.** 새 임시 Python 프로세스에서 `Path(runner).resolve().parents[1]`를 `sys.path` 맨 앞에 넣고 `ledger.cli`·`ledger.gitlab`의 `__file__`을 해당 커밋의 두 파일과 대조한다. 여기서 `urllib.request.OpenerDirector.open`을 감싼 뒤 동일 프로세스에서 `ledger.cli.main`을 호출한다. `Request`에 대소문자 무시 `PRIVATE-TOKEN` 헤더가 있을 때만 검사한다. 설정한 기본 주소와 요청의 (scheme, hostname, 유효 port) 및 설치 경로+`/api/v4/` 경계를 비교하고 다른 목적지는 **전송 전에** 거부한다. 요청 측은 일치·불일치 횟수만, 응답 측은 작업 15와 같은 헤더의 존재 여부만 기록한다. 헤더값·경로·주소는 기록하지 않는다. 정상 요청은 원래 opener로 보내고 시험 후 원복한다. 작업 2·3의 두 가짜 서버 시험이 목적지 차단기 없이 통과한 결과도 함께 남긴다.
+- [ ] **Step 2. 전송 경계에서 목적지를 검사한다.** 새 임시 Python 프로세스에서 `Path(runner).resolve().parents[1]`를 `sys.path` 맨 앞에 넣고 `ledger.cli`·`ledger.gitlab`의 `__file__`을 해당 커밋의 두 파일과 대조한다. 여기서 `urllib.request.OpenerDirector.open`을 감싼 뒤 동일 프로세스에서 `ledger.cli.main`을 호출한다. `Request`에 대소문자 무시 `PRIVATE-TOKEN` 헤더가 있을 때만 검사한다. 설정한 기본 주소와 요청의 (scheme, hostname, 유효 port) 및 설치 경로+`/api/v4/` 경계를 비교하고 다른 목적지는 **전송 전에** 거부한다. 요청 측은 일치·불일치 횟수만, 응답 측은 작업 15 Step 3과 같은 방법으로 위 네 조회(`get_repo`, `list_open_issues`, `list_open_pulls`, `list_runs`)의 정상 응답·`HTTPError`에서 다음 쪽·속도 제한 헤더의 존재 여부만 기록한다. 헤더값·경로·주소는 기록하지 않는다. 정상 요청은 원래 opener로 보내고 시험 후 원복한다. 작업 2·3의 두 가짜 서버 시험이 목적지 차단기 없이 통과한 결과도 함께 남긴다.
 - [ ] **Step 3. 새 상태에서 실측한다.** `ledger profile show --repo "$trial/repo"`에서 이름 있는 프로필·규칙 선택·GitLab을 확인한다. Step 2 실행기로 `sync --repo "$trial/repo"`, 이어 `status --json`을 실행한다. 새 상태 폴더의 `HubStore.find_repo_by_path`로 시험 사본의 행 번호를 얻고 `len(store.entities(repo_id, 'pull'))`을 초안 포함 총수로, `review_prs.count`를 리뷰 수로 각각 비교한다. 일치 요청 > 0, 불일치 0, 종료 0, gitlab·plane 정상, 열린 이슈·전체 열린 MR·리뷰 대기 MR·CI 실패가 작업 15와 각각 일치해야 한다. 비교 자료는 사용자가 작업 16에서도 같은 양식으로 제공한다. 두 회차 사이 원천이 바뀌면 같은 구간에서 두 회차를 다시 측정한다. `SAMPLE_GITLAB_READ`를 제거한 별도 회차는 GitLab 요청 0·no_token인지 확인한다.
 - [ ] **Step 4. 공통 확인 G를 실행한다.** 해시·기본/이름 있는 두 회차·자격 누락 회차의 결과를 기록한다. 개수나 목적지 불일치는 해당 구현 작업에서 재현하고 수정한 새 HEAD에서 메인 실측을 반복한다.
 - [ ] **Step 5. 정리한다.** 대시보드와 시험 세션을 종료하고 전용 환경 변수를 해제한다. 이번에 만든 로컬 사본·프로필·상태 폴더·임시 실행기만 정리하고 임시 경로 부재를 확인한다. 실서버의 항목은 읽기만 수행한다.
