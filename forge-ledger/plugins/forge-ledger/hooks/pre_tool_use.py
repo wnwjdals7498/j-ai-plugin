@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Block secrets in `.ledger/` writes and bundled Plane or profile-added MCP inputs."""
+"""Block secrets in `.ledger/` writes and protected MCP inputs."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from ledger.secrets import find_secrets  # noqa: E402
 from ledger.profiles import load_profiles  # noqa: E402
 
 _FILE_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
-_PLANE_MCP_PREFIX = "mcp__plugin_forge-ledger_plane__"
+_DEFAULT_MCP_SERVERS = ("plane", "linear", "gitea", "gitlab")
 
 
 def _is_ledger_path(file_path: str) -> bool:
@@ -59,7 +59,7 @@ def should_block(payload: dict[str, Any], extra_servers: Sequence[str] = ()) -> 
             return None
         for text in _extract_file_texts(tool_input):
             found.update(find_secrets(text))
-    elif tool_name.startswith(_PLANE_MCP_PREFIX) or _matches_extra_server(tool_name, extra_servers):
+    elif _matches_extra_server(tool_name, (*_DEFAULT_MCP_SERVERS, *extra_servers)):
         serialized = json.dumps(tool_input, ensure_ascii=False)
         found.update(find_secrets(serialized))
     else:

@@ -18,6 +18,7 @@ class LayoutTest(unittest.TestCase):
         expected_pre_tool_use_command = 'python3 "${CLAUDE_PLUGIN_ROOT}"/hooks/pre_tool_use.py'
         self.assertEqual(installed_matcher, "Write|Edit|MultiEdit|mcp__.*")
         self.assertEqual(installed_hook_command, expected_pre_tool_use_command)
+        self.assertTrue((PLUGIN / "hooks/pre_tool_use.py").is_file())
 
     def test_migration_skill_and_command_exist(self) -> None:
         self.assertTrue((PLUGIN / "skills/ledger-migrate/SKILL.md").is_file())

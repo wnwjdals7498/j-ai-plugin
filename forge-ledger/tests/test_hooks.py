@@ -799,6 +799,7 @@ class HooksTest(unittest.TestCase):
 
     def test_relative_home_warns_and_still_exports_gitlab_options(self) -> None:
         env = {
+            **self.state_env,
             "HOME": "relative-home",
             "CLAUDE_PROJECT_DIR": str(self.repo),
             "CLAUDE_ENV_FILE": str(self.envfile),
@@ -814,6 +815,25 @@ class HooksTest(unittest.TestCase):
         self.assertIn("추가 MCP 검사 목록을 적용하지 못했습니다", out.getvalue())
         self.assertEqual(self.envfile.read_text(), "export FORGE_LEDGER_GITLAB_TOKEN=sample-token\n")
         spawned.assert_not_called()
+
+    def test_default_gitlab_refresh_uses_selected_token(self) -> None:
+        config = self.repo / ".ledger" / "ledger.yml"
+        config.write_text(config.read_text() + "forge: gitlab\n", encoding="utf-8")
+        self._register()
+        for option, expected in (("GITLAB", 1), ("GITEA", 0)):
+            env = {
+                **self.state_env,
+                "HOME": str(self.tmp_path),
+                "CLAUDE_PROJECT_DIR": str(self.repo),
+                f"CLAUDE_PLUGIN_OPTION_{option}_TOKEN": "sample-token",
+            }
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(session_start, "_spawn_detached") as spawned,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(session_start.main(), 0)
+            self.assertEqual(spawned.call_count, expected)
 
     def test_hub_summary_none_without_db_or_registration(self) -> None:
         self.assertIsNone(hub_summary(self.repo, self.state_env, NOW))
@@ -999,6 +1019,40 @@ class HooksTest(unittest.TestCase):
             "tool_input": {"description_html": "plane_api_" + "b" * 32},
         }
         self.assertIsNotNone(should_block(p))
+
+    def test_mcp_defaults_match_server_only(self) -> None:
+        token = "ghp_" + "x" * 24
+        secret_input = {"nested": {"text": token}}
+
+        def check(name: str, data: dict[str, object]) -> str | None:
+            return should_block(json.loads(json.dumps({"tool_name": name, "tool_input": data})))
+
+        for server in ("myPlane", "LINEAR-test", "gItEa", "team-GitLab"):
+            with self.subTest(server=server):
+                self.assertIsNotNone(check("mcp__" + server + "__write", secret_input))
+                self.assertIsNone(check("mcp__" + server + "__write", {"text": "clean"}))
+        self.assertIsNotNone(check("mcp__team-GitLab", secret_input))
+        self.assertIsNone(check("mcp__other__gitlab_write", secret_input))
+        for home in (str(self.tmp_path), "relative-home"):
+            profile = self.tmp_path / "broken.yml"
+            profile.write_text("profiles: [broken", encoding="utf-8")
+            env = {**self.state_env, "HOME": home}
+            if home != "relative-home":
+                env["FORGE_LEDGER_PROFILES_FILE"] = str(profile)
+            blocked = run_hook(
+                "pre_tool_use.py", {"tool_name": "mcp__team-GitLab__write", "tool_input": secret_input}, env=env
+            )
+            unrelated = run_hook(
+                "pre_tool_use.py", {"tool_name": "mcp__other__gitlab_write", "tool_input": secret_input}, env=env
+            )
+            extra = run_hook(
+                "pre_tool_use.py", {"tool_name": "mcp__example-memory__write", "tool_input": secret_input}, env=env
+            )
+            broken_defaults_rc, unrelated_rc = blocked.returncode, unrelated.returncode
+            self.assertEqual((broken_defaults_rc, unrelated_rc), (2, 0))
+            self.assertEqual(extra.returncode, 0)
+            self.assertEqual(blocked.stderr, "forge-ledger: 비밀값(github_token)이 있어 쓰기를 막았습니다\n")
+            self.assertNotIn(token, blocked.stderr)
 
     def test_file_writes_skip_broken_profiles(self) -> None:
         profile = self.tmp_path / "broken.yml"
