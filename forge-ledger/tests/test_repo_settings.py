@@ -23,10 +23,11 @@ class RepoSettingsTests(unittest.TestCase):
     def test_hub_guard_checks_future_connections_only_for_hub(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings = resolve_settings(Path(tmp), {"HOME": tmp})
-            gitlab = replace(settings, forge="gitlab")
+            gitlab = replace(settings, forge="gitlab", forge_conn=replace(settings.forge_conn, kind="gitlab"))
             guard_command(gitlab, "decide", "")
-            with self.assertRaisesRegex(UnsupportedError, "GitLab.*ledger hub sync"):
-                guard_command(gitlab, "hub", "sync")
+            guard_command(gitlab, "hub", "sync")
+            with self.assertRaisesRegex(UnsupportedError, "GitLab.*ledger init"):
+                guard_command(gitlab, "init", "")
             linear = replace(gitlab, tracker="linear")
             with self.assertRaisesRegex(UnsupportedError, "Linear.*ledger hub sync"):
                 guard_command(linear, "hub", "sync")

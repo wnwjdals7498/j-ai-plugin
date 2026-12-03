@@ -14,6 +14,7 @@ class FakeGitLab:
     def __init__(self) -> None:
         self.token = secrets.token_hex()
         self.paths: list[str] = []
+        self.user_requests = 0
         self.issue_pages: list[int] = []
         self.pipeline_pages = 0
         self.scope_requests = 0
@@ -33,6 +34,8 @@ class FakeGitLab:
                 owner.paths.append(self.path)
                 parsed = urllib.parse.urlsplit(self.path)
                 query = urllib.parse.parse_qs(parsed.query)
+                if parsed.path.endswith("/user"):
+                    owner.user_requests += 1
                 if parsed.path.endswith("/pipelines"):
                     if query.get("scope") == ["tags"]:
                         owner.scope_requests += 1

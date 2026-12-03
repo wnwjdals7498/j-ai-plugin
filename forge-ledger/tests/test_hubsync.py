@@ -563,16 +563,15 @@ class SyncPathsTest(_SyncCase):
         save_registry(self.state_dir, [str(ssh), str(https)])
         registry = load_registry(self.state_dir)
         env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
-        with patch("ledger.hubsync.guard_command"), patch("ledger.hubsync.guard_repo_roles"):
-            outcomes = sync_paths(
-                self.store,
-                [str(ssh), str(https)],
-                lambda: (self.forge, FORGE_URL),
-                lambda ws: (None, ""),
-                _now,
-                self.events.append,
-                env=env,
-            )
+        outcomes = sync_paths(
+            self.store,
+            [str(ssh), str(https)],
+            lambda: (self.forge, FORGE_URL),
+            lambda ws: (None, ""),
+            _now,
+            self.events.append,
+            env=env,
+        )
         self.assertEqual(
             [(x.repo, x.source, x.result, x.error_kind) for x in outcomes],
             [("Group/Repo", "gitlab", "ok", ""), (str(https), "gitlab", "skipped", "no_token")],
@@ -613,16 +612,15 @@ class SyncPathsTest(_SyncCase):
         save_registry(self.state_dir, [str(root), str(other)])
         registry = load_registry(self.state_dir)
         env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
-        with patch("ledger.hubsync.guard_command"), patch("ledger.hubsync.guard_repo_roles"):
-            outcomes = sync_paths(
-                self.store,
-                [str(root)],
-                lambda: (self.forge, FORGE_URL),
-                lambda ws: (None, ""),
-                _now,
-                self.events.append,
-                env=env,
-            )
+        outcomes = sync_paths(
+            self.store,
+            [str(root)],
+            lambda: (self.forge, FORGE_URL),
+            lambda ws: (None, ""),
+            _now,
+            self.events.append,
+            env=env,
+        )
         self.assertEqual([(x.repo, x.result) for x in outcomes], [("G/R", "ok")])
         rows = self.store.repos()
         self.assertEqual(next(row for row in rows if row.id == old_id).forge, "gitlab")
@@ -718,11 +716,10 @@ class SyncPathsTest(_SyncCase):
             encoding="utf-8",
         )
         env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(profile)}
-        with patch("ledger.hubsync.guard_command"):
-            register_repo(self.store, resolve_repo(first, env=env), env, settings=hub_settings(first, env))
-            before = self.store.repos()
-            with self.assertRaisesRegex(RepoResolveError, "충돌"):
-                register_repo(self.store, resolve_repo(second, env=env), env, settings=hub_settings(second, env))
+        register_repo(self.store, resolve_repo(first, env=env), env, settings=hub_settings(first, env))
+        before = self.store.repos()
+        with self.assertRaisesRegex(RepoResolveError, "충돌"):
+            register_repo(self.store, resolve_repo(second, env=env), env, settings=hub_settings(second, env))
         self.assertEqual(self.store.repos(), before)
 
     def test_tracker_only_conflict_has_tracker_guidance(self) -> None:
@@ -838,27 +835,11 @@ class SyncPathsTest(_SyncCase):
 
     def _gitlab_cli(self, env: dict[str, str], *args: str) -> tuple[int, str, str]:
         from ledger.cli import main
-        from ledger.hubsync import guard_repo_roles
-        from ledger.settings import guard_command
-
-        def allow_gitlab(settings: Any, command: str, subcommand: str) -> None:
-            if settings.forge == "gitlab" and settings.tracker == "plane" and command == "hub":
-                return
-            guard_command(settings, command, subcommand)
-
-        def allow_gitlab_role(ref: RepoRef) -> None:
-            if ref.forge == "gitlab" and ref.tracker == "plane":
-                return
-            guard_repo_roles(ref)
-
         out, err = io.StringIO(), io.StringIO()
         previous = Path.cwd()
         os.chdir(self.tmp)
         try:
             with (
-                patch("ledger.hubsync.guard_command", side_effect=allow_gitlab),
-                patch("ledger.hubsync.guard_repo_roles", side_effect=allow_gitlab_role),
-                patch("ledger.hubcli.guard_repo_roles", side_effect=allow_gitlab_role),
                 redirect_stdout(out),
                 redirect_stderr(err),
             ):
@@ -953,11 +934,10 @@ class SyncPathsTest(_SyncCase):
                 LedgerConfig(method_version=1, workspace="ws", forge="gitlab", projects=[]),
                 path / ".ledger" / "ledger.yml",
             )
-        with patch("ledger.hubsync.guard_command"):
-            ssh_id, _ = register_repo(self.store, resolve_repo(ssh, env=env), env, settings=hub_settings(ssh, env))
-            https_id, _ = register_repo(
-                self.store, resolve_repo(https, env=env), env, settings=hub_settings(https, env)
-            )
+        ssh_id, _ = register_repo(self.store, resolve_repo(ssh, env=env), env, settings=hub_settings(ssh, env))
+        https_id, _ = register_repo(
+            self.store, resolve_repo(https, env=env), env, settings=hub_settings(https, env)
+        )
         [row] = self.store.repos()
         self.assertEqual((ssh_id, https_id, len(row.local_paths)), (ssh_id, ssh_id, 2))
         other = _git_repo(self.tmp / "other", "other.invalid:Group/Sub/Repo.git")
@@ -966,7 +946,7 @@ class SyncPathsTest(_SyncCase):
             other / ".ledger" / "ledger.yml",
         )
         before = self.store.repos()
-        with patch("ledger.hubsync.guard_command"), self.assertRaisesRegex(RepoResolveError, "충돌"):
+        with self.assertRaisesRegex(RepoResolveError, "충돌"):
             register_repo(self.store, resolve_repo(other, env=env), env, settings=hub_settings(other, env))
         self.assertEqual(self.store.repos(), before)
 

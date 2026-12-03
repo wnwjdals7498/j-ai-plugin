@@ -571,9 +571,9 @@ def registration_ref(
     return ref
 
 
-def guard_repo_roles(ref: RepoRef) -> None:
+def guard_repo_roles(ref: RepoRef, settings: RepoSettings) -> None:
     """현재 허브에서 사용할 수 없는 저장소 역할을 거부한다."""
-    if ref.forge != "gitea" or ref.tracker != "plane":
+    if ref.forge not in {"gitea", "gitlab"} or ref.tracker != "plane" or ref.forge != settings.forge:
         raise RepoResolveError("지원하지 않는 저장소 역할")
 
 
@@ -753,7 +753,7 @@ def sync_paths(
             settings = hub_settings(root, env)
             ref = hub_repo_ref(settings, env=env)
             ref = registration_ref(store, ref, env, settings=settings)
-            guard_repo_roles(ref)
+            guard_repo_roles(ref, settings)
         except MissingForgeUrl:
             outcomes.append(missing_forge_url(path, settings, now, log))
             continue

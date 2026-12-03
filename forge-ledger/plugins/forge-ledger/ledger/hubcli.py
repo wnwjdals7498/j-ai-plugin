@@ -15,7 +15,7 @@ from typing import Any, Callable, Mapping, Optional, TextIO
 from ledger.dashboard import DashboardApp, serve
 from ledger.flows import git_toplevel
 from ledger.errors import ServiceError, UnsupportedError, redact_connection_error
-from ledger.factory import connection_env, make_forge, make_pm
+from ledger.factory import connection_env, forge_credentials, make_forge, make_pm
 from ledger.hubstore import HubStore, load_registry, save_registry
 from ledger.hubsync import (
     RepoResolveError,
@@ -91,8 +91,7 @@ def _sync(
     def adapters_for(settings: RepoSettings) -> Any:
         forge_env = connection_env(settings.forge_conn, env)
         tracker_env = connection_env(settings.tracker_conn, env)
-        forge_url = forge_env.get("FORGE_LEDGER_GITEA_URL", "").strip()
-        forge_token = forge_env.get("FORGE_LEDGER_GITEA_TOKEN", "").strip()
+        forge_url, forge_token = forge_credentials(settings.forge, forge_env)
         pm_url = tracker_env.get("FORGE_LEDGER_PLANE_URL", "").strip()
         pm_token = tracker_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip()
         workspace = settings.hub_workspace
@@ -101,7 +100,7 @@ def _sync(
         forge_key = (settings.forge, forge_url, "", bucket_name(forge_url, forge_token))
         pm_key = (settings.tracker, pm_url, workspace, bucket_name(pm_url, pm_token))
         if forge_key not in cache:
-            cache[forge_key] = make_forge("gitea" if settings.profile == "default" else settings, env)
+            cache[forge_key] = make_forge(settings.forge if settings.profile == "default" else settings, env)
         if pm_key not in cache:
             cache[pm_key] = make_pm("plane" if settings.profile == "default" else settings, env, workspace)
         return (*cache[forge_key], *cache[pm_key])
@@ -169,7 +168,7 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
         if target is not None and ref is not None:
             try:
                 ref = registration_ref(store, ref, env, settings=settings, registry=registry)
-                guard_repo_roles(ref)
+                guard_repo_roles(ref, settings)
                 register_repo(store, ref, env, settings=settings)
             except MissingForgeUrl:
                 missing_outcome = missing_forge_url(str(target), settings, now, json_logger(err))

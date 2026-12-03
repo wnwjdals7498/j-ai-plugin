@@ -598,6 +598,51 @@ repos:
                 )
                 self.assertEqual((rc, err.strip()), (1, "지원하지 않는 저장소 역할"))
 
+    def test_restored_forge_must_match_settings(self) -> None:
+        from ledger.hubstore import HubStore, save_registry
+
+        repo = self._git_repo("stored-forge", "git@host:o/stored-forge.git")
+        store = HubStore(self.state_dir)
+        store.upsert_repo("o", "stored-forge", str(repo), "", forge="gitlab", tracker="plane")
+        save_registry(self.state_dir, [str(repo)])
+        before_rows, before_registry = store.repos(), load_registry(self.state_dir)
+        env = {**self.env, "HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "absent.yml")}
+        with patch("ledger.hubcli.make_forge") as forge, patch("ledger.hubcli.make_pm") as pm:
+            mismatch_rc, _, mismatch_err = self._cli("sync", "--repo", str(repo), env=env)
+        adapters_created = forge.mock_calls + pm.mock_calls
+        self.assertEqual((mismatch_rc, mismatch_err.strip()), (1, "지원하지 않는 저장소 역할"))
+        self.assertEqual((store.repos(), load_registry(self.state_dir), adapters_created),
+                         (before_rows, before_registry, []))
+        with patch("ledger.hubcli.make_forge") as forge, patch("ledger.hubcli.make_pm") as pm:
+            rc, out, _ = self._cli("sync", env=env)
+        self.assertEqual(rc, 2)
+        self.assertIn(f"{repo} -: failed", out)
+        self.assertEqual((store.repos(), load_registry(self.state_dir)), (before_rows, before_registry))
+        forge.assert_not_called()
+        pm.assert_not_called()
+
+    def test_default_gitlab_sync_round_trip(self) -> None:
+        from tests.gitlab_fake import FakeGitLab
+
+        fake = FakeGitLab()
+        self.addCleanup(fake.close)
+        repo = self._git_repo("gitlab", "git@host:o/n.git")
+        save_config(LedgerConfig(method_version=1, workspace="forge", forge="gitlab",
+                                 projects=[PlaneProject("HUB", "허브", True)]), repo / ".ledger" / "ledger.yml")
+        base = "/api/v4/projects/o%2Fn"
+        fake.respond(base, 200, {"path_with_namespace": "o/n", "default_branch": "main", "web_url": ""})
+        for suffix in ("issues?state=opened&scope=all&page=1&per_page=50",
+                       "merge_requests?state=opened&scope=all&page=1&per_page=50",
+                       "pipelines?order_by=id&sort=desc&page=1&per_page=50"):
+            fake.respond(base + "/" + suffix, 200, [])
+        env = {**self.env, "HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "absent.yml"),
+               "FORGE_LEDGER_GITLAB_URL": fake.base_url, "FORGE_LEDGER_GITLAB_TOKEN": fake.token}
+        rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+        self.assertEqual(rc, 0, err)
+        row = self._status()["o/n"]
+        self.assertEqual((rc, row["sources"]["gitlab"]["state"], row["sources"]["plane"]["state"]), (0, "ok", "ok"))
+        self.assertEqual((fake.auth_matches, fake.user_requests, self.gitea.requests), (True, 0, []))
+
     def test_sync_cache_separates_credentials(self) -> None:
         from dataclasses import replace
         from ledger.hubcli import _sync
