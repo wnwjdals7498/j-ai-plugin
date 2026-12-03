@@ -14,6 +14,9 @@ class FakeGitLab:
     def __init__(self) -> None:
         self.token = secrets.token_hex()
         self.paths: list[str] = []
+        self.expected_tokens: dict[str, str] = {}
+        self.foreign_requests = 0
+        self.accepted_by_project: dict[str, int] = {}
         self.user_requests = 0
         self.issue_pages: list[int] = []
         self.pipeline_pages = 0
@@ -33,6 +36,14 @@ class FakeGitLab:
             def do_GET(self) -> None:
                 owner.paths.append(self.path)
                 parsed = urllib.parse.urlsplit(self.path)
+                if "/projects/" in parsed.path:
+                    project = urllib.parse.unquote(parsed.path.split("/projects/", 1)[1].split("/", 1)[0])
+                    expected = owner.expected_tokens.get(project)
+                    if owner.expected_tokens:
+                        if self.headers.get("PRIVATE-TOKEN") == expected:
+                            owner.accepted_by_project[project] = owner.accepted_by_project.get(project, 0) + 1
+                        else:
+                            owner.foreign_requests += 1
                 query = urllib.parse.parse_qs(parsed.query)
                 if parsed.path.endswith("/user"):
                     owner.user_requests += 1

@@ -867,6 +867,8 @@ class SyncPathsTest(_SyncCase):
         save_registry(self.state_dir, [str(old)])
         before_runs = self._run_count()
         before = load_registry(self.state_dir)
+        with sqlite3.connect(self.store.path) as conn:
+            before_database = list(conn.iterdump())
         env = {
             "HOME": str(self.tmp),
             "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml"),
@@ -879,6 +881,32 @@ class SyncPathsTest(_SyncCase):
         self.assertEqual([(e["source"], e["result"], e["api_calls"]) for e in events], [("gitlab", "skipped", 0)])
         self.assertEqual((self._run_count(), load_registry(self.state_dir)), (before_runs, before))
         self.assertEqual(fake.paths, [])
+        with sqlite3.connect(self.store.path) as conn:
+            self.assertEqual(list(conn.iterdump()), before_database)
+
+        previous = Path.cwd()
+        os.chdir(new)
+        try:
+            from ledger.cli import main
+
+            output, errors = io.StringIO(), io.StringIO()
+            with redirect_stdout(output), redirect_stderr(errors):
+                full_rc = main(["sync"], env=env)
+        finally:
+            os.chdir(previous)
+        self.assertEqual(full_rc, 0, errors.getvalue())
+        for path in (old, new):
+            self.assertIn(f"{path} gitlab: skipped (no_token)", output.getvalue())
+        full_events = [json.loads(line) for line in errors.getvalue().splitlines()]
+        self.assertEqual(
+            [(event["source"], event["result"], event["api_calls"]) for event in full_events],
+            [("gitlab", "skipped", 0), ("gitlab", "skipped", 0)],
+        )
+        self.assertEqual((self._run_count(), load_registry(self.state_dir)), (before_runs, before))
+        self.assertEqual(fake.paths, [])
+
+        with sqlite3.connect(self.store.path) as conn:
+            self.assertEqual(list(conn.iterdump()), before_database)
 
     def test_full_sync_skips_unrelated_https_path_without_url_and_syncs_ssh_repo(self) -> None:
         from tests.gitlab_fake import FakeGitLab
