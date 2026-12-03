@@ -12,8 +12,13 @@ def redact_connection_error(message: str, env: Mapping[str, str], connections: S
     values = {
         env.get("FORGE_LEDGER_PLANE_TOKEN", ""),
         env.get("FORGE_LEDGER_GITEA_TOKEN", ""),
+        env.get("FORGE_LEDGER_GITLAB_TOKEN", ""),
     }
-    urls = {env.get("FORGE_LEDGER_PLANE_URL", ""), env.get("FORGE_LEDGER_GITEA_URL", "")}
+    urls = {
+        env.get("FORGE_LEDGER_PLANE_URL", ""),
+        env.get("FORGE_LEDGER_GITEA_URL", ""),
+        env.get("FORGE_LEDGER_GITLAB_URL", ""),
+    }
     for conn in connections:
         urls.add(conn.url)
         if conn.token_env:

@@ -7,17 +7,46 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from ledger.factory import CAPABILITIES, connection_env, make_forge, make_pm, make_tracker
+from ledger.factory import CAPABILITIES, connection_env, forge_credentials, make_forge, make_pm, make_tracker
 from ledger.flows import SecretFound
 from ledger.plane import PlaneError
 from ledger.profiles import Connection
 from ledger.settings import resolve_settings
 from tests.fakes import FakePlaneServer
+from tests.gitlab_fake import FakeGitLab
 
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger"
 
 
 class FactoryTest(unittest.TestCase):
+    def test_gitlab_named_credentials_and_redaction(self) -> None:
+        default, selected = FakeGitLab(), FakeGitLab()
+        self.addCleanup(default.close)
+        self.addCleanup(selected.close)
+        env = {
+            **self.env,
+            "FORGE_LEDGER_GITLAB_URL": default.base_url,
+            "FORGE_LEDGER_GITLAB_TOKEN": default.token,
+            "NAMED_TOKEN": "  " + selected.token + "  ",
+        }
+        conn = Connection("gitlab", "  " + selected.base_url + "  ", token_env="NAMED_TOKEN")
+        settings = replace(resolve_settings(Path(env["FORGE_LEDGER_STATE_DIR"]), env), forge="gitlab", forge_conn=conn)
+        missing_named = {key: value for key, value in env.items() if key != "NAMED_TOKEN"}
+        self.assertEqual(make_forge(settings, missing_named), (None, selected.base_url))
+        selected.respond("/api/v4/projects/o%2Fn", 200, {"path_with_namespace": "o/n"})
+        with patch("ledger.factory.make_shared_limiter", return_value=None) as limiter:
+            adapter, url = make_forge(settings, env)
+        self.assertEqual(url, selected.base_url)
+        self.assertEqual(limiter.call_args.args[:2], (selected.base_url, selected.token))
+        self.assertEqual(limiter.call_args.kwargs["per_minute"], 120)
+        assert adapter is not None
+        self.assertEqual(adapter.get_repo("o", "n").full_name, "o/n")
+        self.assertEqual((selected.auth_matches, default.paths), (True, []))
+        self.assertEqual(make_forge("gitlab", {}), (None, ""))
+        self.assertEqual(forge_credentials("gitlab", connection_env(conn, env)), (selected.base_url, selected.token))
+        with self.assertRaises(ValueError):
+            make_forge("other", env)
+
     def test_make_pm_uses_selected_connection_and_workspace_fallback(self) -> None:
         other = FakePlaneServer()
         self.addCleanup(other.close)
