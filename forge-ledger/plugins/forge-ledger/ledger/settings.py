@@ -170,6 +170,7 @@ class RepoSettings:
     config_path: Optional[Path]
     state_dir: Path
     has_repo_entry: bool
+    forge_explicit: bool = False
 
 
 def _config_exists(path: Path) -> bool:
@@ -268,6 +269,13 @@ def resolve_settings(
         profiles_path(env),
         default_state_dir(env),
         selection.entry is not None,
+        config.forge_explicit
+        if config is not None
+        else (
+            bool(selection.entry and selection.entry.forge)
+            if profile.storage == "agent-memory"
+            else selection.name != "default"
+        ),
     )
 
 

@@ -46,6 +46,7 @@ class LedgerConfig:
     hub: str = ""
     tracker: str = "plane"
     forge: str = "gitea"
+    forge_explicit: bool = False
 
     def default_project(self) -> PlaneProject:
         """Return the project marked `default: true`, or raise LookupError."""
@@ -177,6 +178,7 @@ def _load_config_text(text: str, *, future: bool) -> LedgerConfig:
         hub=hub,
         tracker=tracker,
         forge=forge,
+        forge_explicit="forge" in raw,
     )
 
 

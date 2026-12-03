@@ -311,6 +311,32 @@ class EntityTest(_StoreCase):
 
 
 class RepoTest(_StoreCase):
+    def test_change_repo_forge_preserves_tracker_and_rolls_back(self) -> None:
+        store = HubStore(self.state_dir)
+        forge, repo = self._seed(store)
+        tracker = store.source_id("tracker", "http://pm.invalid")
+        store.set_repo_meta(repo, "main", "http://forge.invalid/owner/repo")
+        for source, kind in ((forge, "issue"), (tracker, "cycle")):
+            store.apply_kind(source, repo, kind, [EntityRow(kind, "1", "open", {})], T1)
+            store.start_run(source, repo, T1)
+        with sqlite3.connect(store.path) as conn:
+            conn.execute("CREATE TRIGGER abort_switch BEFORE UPDATE ON repo BEGIN SELECT RAISE(ABORT, 'test'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.change_repo_forge(repo, "/work/repo", "gitea", "owner/sub", "repo", "gitlab")
+        self.assertEqual(len(store.entities(repo, "issue")), 1)
+        self.assertIsNotNone(store.last_source_id(repo, "forge"))
+        with sqlite3.connect(store.path) as conn:
+            conn.execute("DROP TRIGGER abort_switch")
+        store.change_repo_forge(repo, "/work/repo", "gitea", "owner/sub", "repo", "gitlab")
+        [row] = store.repos()
+        self.assertEqual(
+            (row.id, row.forge, row.owner, row.default_branch, row.html_url), (repo, "gitlab", "owner/sub", "", "")
+        )
+        self.assertEqual(store.entities(repo, "issue"), [])
+        self.assertEqual(len(store.entities(repo, "cycle")), 1)
+        self.assertIsNone(store.last_source_id(repo, "forge"))
+        self.assertEqual(store.last_source_id(repo, "tracker"), tracker)
+
     def test_upsert_repo_merges_clones_by_owner_and_name(self) -> None:
         store = HubStore(self.state_dir)
         first = store.upsert_repo("owner", "repo", "/b/repo", "")

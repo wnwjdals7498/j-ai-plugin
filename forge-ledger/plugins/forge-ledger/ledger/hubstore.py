@@ -261,6 +261,28 @@ class HubStore:
                 "UPDATE repo SET default_branch = ?, html_url = ? WHERE id = ?", (default_branch, html_url, repo_id)
             )
 
+    def change_repo_forge(
+        self, repo_id: int, path: str, old_forge: str, ref_owner: str, ref_name: str, new_forge: str
+    ) -> None:
+        """단일 복제본의 역할과 해당 역할의 이력을 원자적으로 바꾼다."""
+        with self._write() as conn:
+            row = conn.execute("SELECT forge, local_paths FROM repo WHERE id = ?", (repo_id,)).fetchone()
+            occupied = conn.execute(
+                "SELECT 1 FROM repo WHERE forge = ? AND owner = ? AND name = ? AND id != ?",
+                (new_forge, ref_owner, ref_name, repo_id),
+            ).fetchone()
+            if row is None or row["forge"] != old_forge or json.loads(row["local_paths"]) != [path] or occupied:
+                raise ValueError("저장소 등록 충돌")
+            for table in ("entity", "sync_run"):
+                conn.execute(
+                    f"DELETE FROM {table} WHERE repo_id = ? AND source_id IN (SELECT id FROM source WHERE kind = 'forge')",
+                    (repo_id,),
+                )
+            conn.execute(
+                "UPDATE repo SET forge = ?, owner = ?, name = ?, default_branch = '', html_url = '' WHERE id = ?",
+                (new_forge, ref_owner, ref_name, repo_id),
+            )
+
     def repos(self) -> list[RepoRow]:
         with _open(self.path) as conn:
             rows = conn.execute("SELECT * FROM repo ORDER BY owner, name").fetchall()
