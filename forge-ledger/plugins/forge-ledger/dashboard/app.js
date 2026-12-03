@@ -4,7 +4,7 @@
 const REFRESH_MS = 60000;
 const LATER_TEXT = "1차에서 제공";
 const EMPTY_TEXT = "등록된 저장소 없음 — ledger sync로 등록하세요";
-const SOURCE_NAMES = { gitea: "Gitea", plane: "Plane" };
+const SOURCE_NAMES = { gitea: "Gitea", gitlab: "GitLab", plane: "Plane" };
 const STATE_TONES = { ok: "good", stale: "warn", partial: "warn", failed: "bad" };
 const ALERT_STATES = ["stale", "failed"];
 
@@ -107,11 +107,12 @@ function sourceBanners(sources) {
 
 function commonTiles(repo) {
   const review = repo.review_prs;
+  const gitlab = Object.prototype.hasOwnProperty.call(repo.sources, "gitlab");
   const oldest = review.oldest_days === null ? "" : `가장 오래된 ${review.oldest_days}일`;
   const node = el("div", "tiles");
   node.append(
-    tile("열린 결함 (Gitea)", repo.open_issues),
-    tile("리뷰 대기 PR", review.count, oldest),
+    tile(gitlab ? "열린 결함 (GitLab)" : "열린 결함 (Gitea)", repo.open_issues),
+    tile(gitlab ? "리뷰 대기 MR" : "리뷰 대기 PR", review.count, oldest),
     tile("CI 실패", repo.ci_failures, `최근 실행 ${repo.ci_window}건 기준`),
     laterTile("Penpot 변경"),
     laterTile("열린 알림"),

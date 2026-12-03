@@ -178,6 +178,23 @@ class DashboardServerTest(unittest.TestCase):
         repo = json.loads(self._request("/api/v1/repos/o/n", _bearer())[2])
         self.assertEqual((repo["repo"], repo["sources"]["gitea"]["state"]), ("o/n", "never"))
 
+    def test_gitlab_summary_health_and_detail(self) -> None:
+        self.store.upsert_repo("group/sub", "project", "/work/project", "ws", forge="gitlab")
+        gitlab_repo, gitea_repo = "group/sub/project", "o/n"
+        status, _, body = self._request("/api/v1/summary", _bearer())
+        self.assertEqual(status, 200)
+        rows = {row["repo"]: row for row in json.loads(body)["repos"]}
+        self.assertEqual(set(rows[gitlab_repo]["sources"]), {"gitlab", "plane"})
+        self.assertEqual(set(rows[gitea_repo]["sources"]), {"gitea", "plane"})
+        status, _, body = self._request("/api/v1/health", _bearer())
+        self.assertEqual(status, 200)
+        health_rows = json.loads(body)["sources"]
+        for repo_name, forge_kind in ((gitlab_repo, "gitlab"), (gitea_repo, "gitea")):
+            self.assertEqual({r["source"] for r in health_rows if r["repo"] == repo_name}, {forge_kind, "plane"})
+        status, _, body = self._request("/api/v1/repos/group%2Fsub/project", _bearer())
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), rows[gitlab_repo])
+
     def test_worklog_api(self) -> None:
         from ledger.hubstore import EntityRow, WORKSPACE_REPO_ID
 
@@ -293,6 +310,16 @@ class DashboardServerTest(unittest.TestCase):
 
 
 class DashboardScriptTest(unittest.TestCase):
+    def test_gitlab_labels_and_source_names(self) -> None:
+        source = (_STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn('gitlab: "GitLab"', source)
+        self.assertIn('"열린 결함 (GitLab)"', source)
+        self.assertIn('"리뷰 대기 MR"', source)
+        self.assertIn('"열린 결함 (Gitea)"', source)
+        self.assertIn('"리뷰 대기 PR"', source)
+        self.assertIn('Object.prototype.hasOwnProperty.call(repo.sources, "gitlab")', source)
+        self.assertIn('SOURCE_NAMES[source]', source)
+
     def test_app_js_never_uses_html_sinks(self) -> None:
         source = (_STATIC / "app.js").read_text(encoding="utf-8")
         for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):

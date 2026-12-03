@@ -231,6 +231,35 @@ class RepoSummaryTest(_ViewCase):
             ],
         )
 
+    def test_gitlab_summary_health_and_labels(self) -> None:
+        gitlab_id = self.store.upsert_repo("group/sub", "project", "/work/gitlab", "ws", forge="gitlab")
+        gitea_id = self._repo("gitea")
+        gitlab_repo, gitea_repo = "group/sub/project", "o/gitea"
+        pulls = [PullInfo(1, "ready", False, _ago(days=2)), PullInfo(2, "draft", True, _ago(days=1))]
+        self._put(self.gitea, gitlab_id, "pull", [EntityRow("pull", str(p.number), "open", asdict(p)) for p in pulls])
+        issues = [IssueInfo(n, "issue", (), _ago(days=1)) for n in (1, 2, 3)]
+        self._put(self.gitea, gitlab_id, "issue", [EntityRow("issue", str(i.number), "open", asdict(i)) for i in issues])
+        for repo_id in (gitlab_id, gitea_id):
+            self._record(self.gitea, repo_id, "ok", _ago(minutes=1))
+            self._record(self.plane, repo_id, "ok", _ago(minutes=1))
+        report = summary(self.store, NOW)
+        summary_row = next(row for row in report["repos"] if row["repo"] == gitlab_repo)
+        self.assertEqual(set(summary_row["sources"]), {"gitlab", "plane"})
+        self.assertEqual((summary_row["open_issues"], summary_row["review_prs"]["count"]), (3, 1))
+        self.assertEqual(len(self.store.entities(gitlab_id, "pull")), 2)
+        text = render_text(report)
+        session = render_session(summary_row, NOW)
+        self.assertIn("열린 결함 (GitLab): 3", text)
+        self.assertIn("리뷰 대기 MR: 1", text)
+        self.assertIn("GitLab: 정상", session)
+        gitea_row = next(row for row in report["repos"] if row["repo"] == gitea_repo)
+        gitea_text = render_text({"repos": [gitea_row]})
+        self.assertIn("열린 결함 (Gitea): 0", gitea_text)
+        self.assertIn("리뷰 대기 PR: 0", gitea_text)
+        health_rows = health(self.store, NOW)["sources"]
+        for repo_name, forge_kind in ((gitlab_repo, "gitlab"), (gitea_repo, "gitea")):
+            self.assertEqual({r["source"] for r in health_rows if r["repo"] == repo_name}, {forge_kind, "plane"})
+
     def test_skipped_label_follows_error_kind(self) -> None:
         repo_id = self._repo()
         self._record(self.gitea, repo_id, "skipped", _ago(minutes=1), "no_token")
