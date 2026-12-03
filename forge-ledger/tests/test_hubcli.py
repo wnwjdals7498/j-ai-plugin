@@ -113,6 +113,32 @@ class HubCliTest(unittest.TestCase):
                 self.assertIn("docs/profiles.md", err)
         self.assertEqual((self.gitea.requests, self.plane.requests), ([], []))
 
+    def test_rule_only_unsupported_profiles_exit_five(self) -> None:
+        repo = self._git_repo("rule-future", "https://forge.invalid/group/repo.git")
+        profile = self._profiles([], rule=repo)
+        original = profile.read_text(encoding="utf-8").replace("    profile: memory", "    profile: future")
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        for forge in ("gitlab", "gitea"):
+            profile.write_text(original.replace("      kind: gitlab", f"      kind: {forge}"), encoding="utf-8")
+            rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+            self.assertEqual(rc, 5, err)
+            self.assertIn("Linear", err)
+
+    def test_registered_clone_with_unsupported_tracker_does_not_block_sync(self) -> None:
+        clone = self._git_repo("other-clone", "git@host:o/n.git")
+        self._write_ledger(clone)
+        for repo in (self.repo, clone):
+            rc, _, err = self._cli("sync", "--repo", str(repo))
+            self.assertEqual(rc, 0, err)
+        (clone / ".ledger" / "ledger.yml").write_text(
+            "method_version: 1\ntracker: linear\nlinear:\n  workspace: ws\n  team: APP\n"
+            "  projects:\n    - key: id\n      title: App\n",
+            encoding="utf-8",
+        )
+        rc, out, err = self._cli("sync", "--repo", str(self.repo))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("o/n gitea: ok", out)
+
     def test_mixed_registered_profiles_continue_after_future(self) -> None:
         from ledger.hubsync import sync_repo
 
@@ -340,6 +366,42 @@ repos:
             self.assertEqual(load_registry(self.state_dir), before)
             forge.assert_not_called()
             pm.assert_not_called()
+
+    def test_linear_gitlab_https_without_url_is_unsupported(self) -> None:
+        repo = self._git_repo("linear-http", "https://forge.invalid/group/repo.git")
+        profile = self._profiles([(repo, "future")])
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+        self.assertEqual(rc, 5, err)
+        self.assertIn("Linear", err)
+        subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True, capture_output=True)
+        rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+        self.assertEqual(rc, 5, err)
+
+    def test_missing_gitlab_url_does_not_stop_other_registered_repos(self) -> None:
+        from ledger.hubstore import HubStore, save_registry
+
+        bad = self._git_repo("missing-cwd", "https://forge.invalid/lab/group/repo.git")
+        save_config(
+            LedgerConfig(
+                method_version=1, workspace="ws", forge="gitlab", projects=[PlaneProject("APP", "Project", True)]
+            ),
+            bad / ".ledger" / "ledger.yml",
+        )
+        env = {**self.env, "HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo), env=env)[0], 0)
+        store = HubStore(self.state_dir)
+        store.upsert_repo("group", "repo", str(bad), "ws", forge="gitlab")
+        save_registry(self.state_dir, [str(bad), str(self.repo)])
+        self.gitea.requests.clear()
+        rc, out, err = self._cli("sync", env=env, cwd=bad)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"{bad} gitlab: skipped (no_token)", out)
+        self.assertIn("o/n gitea: ok", out)
+        self.assertTrue(self.gitea.requests)
+        self.assertEqual(load_registry(self.state_dir), [str(bad), str(self.repo)])
+        events = [json.loads(line) for line in err.splitlines()]
+        self.assertEqual(sum(event["source"] == "gitlab" for event in events), 1)
 
     def test_status_empty_message(self) -> None:
         code, out, err = self._cli("status")

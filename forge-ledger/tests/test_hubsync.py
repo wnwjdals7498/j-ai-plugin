@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -201,6 +202,19 @@ class ParseRemoteTest(unittest.TestCase):
             parse_remote("https://user:secret@[invalid/a/b", **conn)
         self.assertNotIn("secret", str(caught.exception))
 
+    def test_legacy_gitea_and_gitlab_validation(self) -> None:
+        for url, expected in (
+            ("https://forge.invalid/../n", ("..", "n")),
+            ("https://forge.invalid:abc/o/n", ("o", "n")),
+            ("https://:abc/o/n", ("o", "n")),
+        ):
+            self.assertEqual(parse_remote(url), expected)
+            with self.assertRaises(RepoResolveError):
+                parse_remote(url, forge="gitlab", base_url="https://forge.invalid")
+        for base in ("forge.invalid/lab", "https:///lab", "https://[invalid", "https://forge.invalid:abc/lab"):
+            with self.assertRaises(MissingForgeUrl):
+                parse_remote("https://forge.invalid/lab/group/repo", forge="gitlab", base_url=base)
+
     def test_parse_remote_forms(self) -> None:
         for url in (
             "https://host/o/n",
@@ -237,7 +251,17 @@ class ResolveRepoTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.env = {"HOME": str(self.root), "FORGE_LEDGER_PROFILES_FILE": str(self.root / "profiles.yml")}
+        profile_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(profile_dir.cleanup)
+        self.env = {
+            "HOME": profile_dir.name,
+            "FORGE_LEDGER_PROFILES_FILE": str(Path(profile_dir.name) / "profiles.yml"),
+        }
+        hostile = Path(profile_dir.name) / "hostile.yml"
+        hostile.write_text("profiles: [invalid\n", encoding="utf-8")
+        patcher = patch.dict(os.environ, {"FORGE_LEDGER_PROFILES_FILE": str(hostile)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_gitlab_settings_first(self) -> None:
         config = LedgerConfig(
@@ -501,6 +525,22 @@ class SyncRepoTest(_SyncCase):
 
 
 class SyncPathsTest(_SyncCase):
+    def test_missing_url_continues_other_paths(self) -> None:
+        bad = _git_repo(self.tmp / "missing", "https://forge.invalid/lab/group/repo.git")
+        good = _git_repo(self.tmp / "good", "git@host:o/good.git")
+        save_config(
+            LedgerConfig(
+                method_version=1, workspace="ws", forge="gitlab", projects=[PlaneProject("APP", "Project", True)]
+            ),
+            bad / ".ledger" / "ledger.yml",
+        )
+        outcomes = self._sync_paths([str(bad), str(good)])
+        self.assertEqual(outcomes[0], SyncOutcome(str(bad), "gitlab", "skipped", 0, "no_token"))
+        self.assertTrue(
+            any(item.repo == "o/good" and item.source == "gitea" and item.result == "ok" for item in outcomes)
+        )
+        self.assertEqual([row.name for row in self.store.repos()], ["good"])
+
     def test_missing_url_only_affects_comparable_registered_paths(self) -> None:
         env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
         endpoint = "git@" + "forge.invalid"

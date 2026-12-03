@@ -101,6 +101,7 @@ def hub_settings(path: Path, env: Mapping[str, str]) -> RepoSettings:
                 raise RepoResolveError("ledger.yml을 읽지 못했다") from None
         raise
     if settings.storage == "agent-memory" and not settings.has_repo_entry:
+        guard_command(settings, "hub", "sync")
         raise MissingRepoEntryError(REPO_ENTRY_GUIDE)
     return settings
 
@@ -129,11 +130,14 @@ def remote_identity(url: str, *, forge: str, base_url: str) -> tuple[str, str, s
     if "://" in url:
         try:
             parsed = urllib.parse.urlsplit(url)
-            if parsed.scheme in ("http", "https", "ssh") and parsed.netloc and parsed.hostname:
-                host = parsed.hostname.lower()
+            if parsed.scheme in ("http", "https", "ssh") and parsed.netloc:
+                if forge == "gitlab":
+                    if not parsed.hostname:
+                        raise ValueError("missing hostname")
+                    _ = parsed.port
+                host = (parsed.hostname or "").lower()
                 path = parsed.path
                 http = parsed.scheme in ("http", "https")
-                _ = parsed.port
         except ValueError:
             path = None
     else:
@@ -153,15 +157,18 @@ def remote_identity(url: str, *, forge: str, base_url: str) -> tuple[str, str, s
                 raise MissingForgeUrl("GitLab 연결 주소가 없습니다")
             try:
                 base = urllib.parse.urlsplit(base_url)
+                if base.scheme not in ("http", "https") or not base.hostname:
+                    raise ValueError("invalid base URL")
+                _ = base.port
                 prefix = base.path.strip("/").split("/") if base.path.strip("/") else []
                 if base.hostname and base.hostname.lower() == host and parts[: len(prefix)] == prefix:
                     parts = parts[len(prefix) :]
             except ValueError:
-                pass
+                raise MissingForgeUrl("GitLab 연결 주소가 없습니다") from None
         if (
             len(parts) >= 2
             and (forge == "gitlab" or len(parts) == 2)
-            and all(part and part not in (".", "..") for part in parts)
+            and all(part and (forge != "gitlab" or part not in (".", "..")) for part in parts)
         ):
             return host, "/".join(parts[:-1]), parts[-1]
     raise RepoResolveError("원격 주소에서 owner/name을 읽지 못했다")
@@ -183,6 +190,15 @@ def _git_remote_url(path: Path) -> str:
     if url is None:
         raise RepoResolveError("git 원격 주소를 읽지 못했다")
     return url
+
+
+def hub_repo_ref(settings: RepoSettings, *, env: Mapping[str, str]) -> RepoRef:
+    """주소 누락 분류와 지원 판정의 순서를 유지한다."""
+    if settings.tracker != "plane":
+        guard_command(settings, "hub", "sync")
+    ref = repo_ref(settings, _git_remote_url(settings.repo.root), env=env)
+    guard_command(settings, "hub", "sync")
+    return ref
 
 
 def project_root(start: Path) -> Path:
@@ -471,6 +487,7 @@ def registration_ref(
             if settings is not None:
                 try:
                     other = hub_settings(Path(path), env)
+                    guard_command(other, "hub", "sync")
                 except (RepoResolveError, OSError, ValueError, UnsupportedError):
                     if path_rows and path in known_paths:
                         continue
@@ -646,10 +663,7 @@ def sync_paths(
             continue
         try:
             settings = hub_settings(root, env)
-            if settings.tracker != "plane":
-                guard_command(settings, "hub", "sync")
-            ref = repo_ref(settings, _git_remote_url(root), env=env)
-            guard_command(settings, "hub", "sync")
+            ref = hub_repo_ref(settings, env=env)
             ref = registration_ref(store, ref, env, settings=settings)
             guard_repo_roles(ref)
         except MissingForgeUrl:

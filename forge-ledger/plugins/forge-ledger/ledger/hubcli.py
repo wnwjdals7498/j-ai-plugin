@@ -32,9 +32,8 @@ from ledger.hubsync import (
     register_repo,
     registration_ref,
     guard_repo_roles,
-    repo_ref,
+    hub_repo_ref,
     hub_settings,
-    _git_remote_url,
     sync_lock,
     sync_paths,
 )
@@ -42,7 +41,7 @@ from ledger.hubview import render_text, summary
 from ledger.logcli import make_worklog_store
 from ledger.ratelimit import bucket_name, default_state_dir
 from ledger.profiles import load_profiles
-from ledger.settings import RepoSettings, guard_command
+from ledger.settings import RepoSettings
 
 HUB_COMMANDS = ("sync", "status", "dashboard")
 
@@ -147,10 +146,7 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
                 raise
         else:
             try:
-                if settings.tracker != "plane":
-                    guard_command(settings, "hub", "sync")
-                ref = repo_ref(settings, _git_remote_url(target), env=env)
-                guard_command(settings, "hub", "sync")
+                ref = hub_repo_ref(settings, env=env)
             except MissingForgeUrl:
                 outcome = missing_forge_url(str(target), settings, now, json_logger(err))
                 missing_outcome = outcome
