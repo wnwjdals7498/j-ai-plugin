@@ -413,6 +413,27 @@ repos:
                 self.assertIn("o/n gitea: ok", out)
                 self.assertNotIn("private-marker", out + err)
 
+    def test_full_sync_source_failure_outranks_config_error(self) -> None:
+        from ledger.hubstore import save_registry
+
+        bad = self._git_repo("bad-url-mixed", "https://forge.invalid/lab/group/repo.git")
+        save_config(
+            LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[]), bad / ".ledger" / "ledger.yml"
+        )
+        save_registry(self.state_dir, [str(bad), str(self.repo)])
+        env = {
+            **self.env,
+            "HOME": str(self.tmp),
+            "FORGE_LEDGER_GITLAB_URL": "private-marker",
+            "FORGE_LEDGER_GITLAB_TOKEN": secrets.token_hex(),
+        }
+        self.gitea.status_queue = [401] * 4
+        rc, out, err = self._cli("sync", env=env)
+        self.assertEqual(rc, 2, err)
+        self.assertIn(f"{bad} gitlab: failed (config)", out)
+        self.assertIn("o/n gitea: failed (auth)", out)
+        self.assertNotIn("private-marker", out + err)
+
     def test_missing_gitlab_url_skips_before_registration(self) -> None:
         from ledger.hubstore import HubStore, save_registry
 

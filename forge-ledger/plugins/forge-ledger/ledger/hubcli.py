@@ -200,9 +200,10 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
             outcomes.append(missing_outcome or path_failure(str(target), now, json_logger(err)))
         outcomes.extend(_sync(store, paths, env, now, err, explicit=bool(args.repo)))
     say("\n".join(map(_outcome_line, outcomes)) if outcomes else render_text({"repos": []}))
-    if any(outcome.error_kind == "config" for outcome in outcomes):
-        return 1
-    return 2 if any(outcome.result == "failed" for outcome in outcomes) else 0
+    failed = [outcome for outcome in outcomes if outcome.result == "failed"]
+    if any(outcome.error_kind != "config" for outcome in failed):
+        return 2
+    return 1 if failed else 0
 
 
 def _run_status(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: TextIO) -> None:
