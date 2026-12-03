@@ -151,3 +151,100 @@ class GitLabBoundaryTest(unittest.TestCase):
         self.assertNotIn(self.fake.token, str(caught.exception))
         self.assertEqual(client.calls, 4)
         self.assertEqual(self.sleeps, [1.0, 2.0, 4.0])
+
+
+class GitLabListsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fake = FakeGitLab()
+        self.addCleanup(self.fake.close)
+        self.client = GitLabClient(GitLabSettings(self.fake.base_url, self.fake.token), sleep=lambda _: None)
+
+    def respond_page(self, kind: str, page: int, rows: object, headers: dict[str, str] | None = None, size: int = 50) -> None:
+        path = f"/api/v4/projects/group%2Frepo/{kind}?state=opened&scope=all&page={page}&per_page={size}"
+        self.fake.respond(path, 200, rows, headers)
+
+    def test_open_lists_use_local_page_numbers(self) -> None:
+        fake = self.fake
+        other = FakeGitLab()
+        self.addCleanup(other.close)
+        for page, start, end in ((1, 1, 51), (2, 51, 101), (3, 101, 121)):
+            rows = [{"id": i + 1000, "iid": i, "title": "제목", "labels": ["버그"],
+                     "created_at": "2026-12-03T09:00:00+09:00"} for i in range(start, end)]
+            self.respond_page("issues", page, rows, {"X-Next-Page": str(page + 1) if page < 3 else "",
+                                                     "Link": other.base_url})
+        self.respond_page("merge_requests", 1, [{"id": 2001, "iid": 1, "title": "초안", "draft": None,
+                                                   "created_at": "2026-12-03T09:00:00+09:00"},
+                                                  {"id": 2002, "iid": 2, "title": "초안", "draft": True,
+                                                   "sha": None}], {"X-Next-Page": "2"})
+        self.respond_page("merge_requests", 2, [{"id": 2003, "iid": 3, "title": "다음", "draft": True}],
+                          {"X-Next-Page": ""})
+        issues = self.client.list_open_issues("group", "repo")
+        pulls = self.client.list_open_pulls("group", "repo")
+        null_draft_pull = pulls[0]
+        self.respond_page("issues", 1, [{"iid": 1, "labels": None}], {"X-Next-Page": ""})
+        null_labels_issue = self.client.list_open_issues("group", "repo")[0]
+        self.assertEqual([row.number for row in issues], list(range(1, 121)))
+        self.assertEqual((issues[0].labels, pulls[-1].draft), (('버그',), True))
+        self.assertIs(null_draft_pull.draft, False)
+        self.assertEqual(null_labels_issue.labels, ())
+        self.assertEqual(fake.issue_pages[:3], [1, 2, 3])
+        self.assertEqual(other.paths, [])
+        self.assertEqual(issues[0].created_at, "2026-12-03T00:00:00Z")
+
+    def test_pagination_headers_and_bounds(self) -> None:
+        query = {"state": "opened", "scope": "all"}
+        path = "/projects/group%2Frepo/issues"
+        self.respond_page("issues", 1, [{"iid": 1}], {"X-Next-Page": "3"}, size=2)
+        self.respond_page("issues", 3, [{"iid": 3}], {"X-Next-Page": ""}, size=2)
+        self.assertEqual([x["iid"] for x in self.client._pages(path, query, per_page=2)], [1, 3])
+        self.respond_page("issues", 1, [{"iid": 1}, {"iid": 2}], size=2)
+        self.respond_page("issues", 2, [], size=2)
+        self.assertEqual(len(self.client._pages(path, query, per_page=2)), 2)
+        self.respond_page("issues", 1, [{"iid": 1}, {"iid": 2}], {"X-Next-Page": "2"}, size=2)
+        self.assertEqual(len(self.client._pages(path, query, limit=2)), 2)
+        self.respond_page("issues", 1, [{"iid": i} for i in range(100)], size=100)
+        before = len(self.fake.paths)
+        self.assertEqual(len(self.client._pages(path, query, per_page=100, max_pages=1)), 100)
+        self.assertEqual(len(self.fake.paths) - before, 1)
+        self.respond_page("issues", 1, [{"iid": i} for i in range(100)], {"X-Next-Page": "2"}, size=100)
+        before = len(self.fake.paths)
+        self.assertEqual(len(self.client._pages(path, query, per_page=100, max_pages=1)), 100)
+        self.assertEqual(len(self.fake.paths) - before, 1)
+        for header in ("bad", "1", "0", "-1", "https://example.invalid/"):
+            with self.subTest(header=header):
+                self.respond_page("issues", 1, [], {"X-Next-Page": header})
+                with self.assertRaises(ServiceError):
+                    self.client._pages(path, query)
+
+    def test_empty_and_invalid_responses(self) -> None:
+        for kind, method in (("issues", self.client.list_open_issues),
+                             ("merge_requests", self.client.list_open_pulls)):
+            with self.subTest(kind=kind):
+                self.respond_page(kind, 1, [], {"X-Next-Page": ""})
+                self.assertEqual(method("group", "repo"), [])
+                for body in ({}, None, [None], ["bad"]):
+                    self.respond_page(kind, 1, body)
+                    with self.assertRaises(ServiceError):
+                        method("group", "repo")
+                for number in (True, "1", None):
+                    self.respond_page(kind, 1, [{"iid": number}], {"X-Next-Page": ""})
+                    with self.assertRaises(ServiceError):
+                        method("group", "repo")
+        for labels in ({}, "bug", [1], ["ok", None]):
+            self.respond_page("issues", 1, [{"iid": 1, "labels": labels}])
+            with self.assertRaises(ServiceError):
+                self.client.list_open_issues("group", "repo")
+        for draft in ("true", 1, {}):
+            self.respond_page("merge_requests", 1, [{"iid": 1, "draft": draft}])
+            with self.assertRaises(ServiceError):
+                self.client.list_open_pulls("group", "repo")
+
+    def test_raw_mrs_and_page_failure(self) -> None:
+        rows = [{"id": 55, "iid": 2, "title": "제목", "sha": None}]
+        self.respond_page("merge_requests", 1, rows, {"X-Next-Page": ""})
+        self.assertEqual(self.client._open_mrs("group", "repo"), rows)
+        self.respond_page("issues", 1, [{"iid": 1}], {"X-Next-Page": "2"})
+        path = "/api/v4/projects/group%2Frepo/issues?state=opened&scope=all&page=2&per_page=50"
+        self.fake.respond(path, 403, {})
+        with self.assertRaises(ServiceError):
+            self.client.list_open_issues("group", "repo")

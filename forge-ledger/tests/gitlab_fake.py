@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Optional
 
@@ -13,6 +14,7 @@ class FakeGitLab:
     def __init__(self) -> None:
         self.token = secrets.token_hex()
         self.paths: list[str] = []
+        self.issue_pages: list[int] = []
         self._matches: list[bool] = []
         self.responses: dict[str, list[tuple[int, Any, dict[str, str]]]] = {}
         self._closed = False
@@ -24,6 +26,11 @@ class FakeGitLab:
 
             def do_GET(self) -> None:
                 owner.paths.append(self.path)
+                parsed = urllib.parse.urlsplit(self.path)
+                if parsed.path.endswith("/issues"):
+                    page = urllib.parse.parse_qs(parsed.query).get("page", [])
+                    if page:
+                        owner.issue_pages.append(int(page[0]))
                 owner._matches.append(self.headers.get("PRIVATE-TOKEN") == owner.token)
                 queue = owner.responses.get(self.path, [])
                 status, body, headers = queue.pop(0) if queue else (404, {}, {})
