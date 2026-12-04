@@ -18,10 +18,12 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Protocol, Sequence, TextIO, TypeVar
 
 from ledger.adapters import ForgeAdapter, PmAdapter, WorklogStore
-from ledger.config import LedgerConfig, PlaneProject, load_config, load_settings_config_text
+from ledger.config import PlaneProject, load_settings_config_text
 from ledger.errors import AuthError, ServiceError, UnavailableError, UnsupportedError
+from ledger.factory import connection_env, forge_credentials
 from ledger.flows import Repo
-from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, url_digest
+from ledger.gitlab import InvalidGitLabUrl, parse_gitlab_url
+from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, load_registry, url_digest
 from ledger.profiles import REPO_ENTRY_GUIDE, load_profiles
 from ledger.settings import (
     GitExecutionError,
@@ -40,6 +42,8 @@ HUB_RECENT_MONTHS = 2
 
 _SCP_RE = re.compile(r"^(?:[^/@:]+@)?[^/@:]+:(?P<path>[^:]*)$")  # git@host:owner/name
 _LOG_LEVELS = {"ok": "info", "partial": "warning", "skipped": "warning", "failed": "error"}
+_FORGE_CONFLICT = "저장소 등록 충돌: 복제본의 forge 설정을 맞춘 뒤 허브 DB를 재생성하세요(docs/gitlab.md)"
+_TRACKER_CONFLICT = "저장소 등록 충돌: 복제본의 tracker 설정을 맞춘 뒤 허브 DB를 재생성하세요(docs/gitlab.md)"
 
 _Now = Callable[[], datetime]
 _Log = Callable[[dict[str, Any]], None]
@@ -48,6 +52,10 @@ _Apply = Callable[..., None]  # (kind, rows, close_missing=True)
 
 class RepoResolveError(Exception):
     """로컬 경로에서 저장소 정보를 읽지 못했다."""
+
+
+class MissingForgeUrl(RepoResolveError):
+    """GitLab HTTP 원격에 필요한 연결 주소가 없다."""
 
 
 class MissingRepoEntryError(RepoResolveError):
@@ -66,8 +74,9 @@ class RepoRef:
     projects: tuple[PlaneProject, ...] = ()
 
 
-def repo_ref(settings: RepoSettings, remote: str) -> RepoRef:
-    owner, name = parse_remote(remote)
+def repo_ref(settings: RepoSettings, remote: str, *, env: Mapping[str, str]) -> RepoRef:
+    base_url, _ = forge_credentials(settings.forge, connection_env(settings.forge_conn, env))
+    owner, name = parse_remote(remote, forge=settings.forge, base_url=base_url)
     return RepoRef(
         str(settings.repo.root),
         owner,
@@ -94,8 +103,8 @@ def hub_settings(path: Path, env: Mapping[str, str]) -> RepoSettings:
             except (ValueError, OSError, UnicodeError):
                 raise RepoResolveError("ledger.yml을 읽지 못했다") from None
         raise
-    guard_command(settings, "hub", "sync")
     if settings.storage == "agent-memory" and not settings.has_repo_entry:
+        guard_command(settings, "hub", "sync")
         raise MissingRepoEntryError(REPO_ENTRY_GUIDE)
     return settings
 
@@ -116,28 +125,55 @@ class _Counted(Protocol):
 _AdapterT = TypeVar("_AdapterT", bound=_Counted)
 
 
-def parse_remote(url: str) -> tuple[str, str]:
-    """git 원격 주소에서 (owner, name)을 뽑는다."""
+def remote_identity(url: str, *, forge: str, base_url: str) -> tuple[str, str, str]:
+    """원격의 호스트와 저장소 경로를 반환한다."""
+    base = parse_gitlab_url(base_url) if forge == "gitlab" and base_url.strip() else None
     path: Optional[str] = None
+    host = ""
+    http = False
     if "://" in url:
         try:
             parsed = urllib.parse.urlsplit(url)
+            if parsed.scheme in ("http", "https", "ssh") and parsed.netloc:
+                if forge == "gitlab":
+                    if not parsed.hostname:
+                        raise ValueError("missing hostname")
+                    _ = parsed.port
+                host = parsed.hostname or ""
+                path = parsed.path
+                http = parsed.scheme in ("http", "https")
         except ValueError:
-            parsed = None
-        if parsed is not None and parsed.scheme in ("http", "https", "ssh") and parsed.netloc:
-            path = parsed.path
+            path = None
     else:
         match = _SCP_RE.match(url)
         if match is not None:
             path = match.group("path")
+            host = url.split(":", 1)[0].rsplit("@", 1)[-1].lower()
     if path is not None:
         trimmed = path.strip("/")
+        if forge == "gitlab" and path.startswith("//"):
+            raise RepoResolveError("원격 주소에서 owner/name을 읽지 못했다")
         if trimmed.endswith(".git"):
-            trimmed = trimmed[: -len(".git")].rstrip("/")
+            trimmed = trimmed[:-4].rstrip("/")
         parts = trimmed.split("/")
-        if len(parts) == 2 and all(parts):
-            return parts[0], parts[1]
+        if forge == "gitlab" and http:
+            if base is None:
+                raise MissingForgeUrl("GitLab 연결 주소가 없습니다")
+            prefix = base.path.strip("/").split("/") if base.path.strip("/") else []
+            if base.hostname == host and parts[: len(prefix)] == prefix:
+                parts = parts[len(prefix) :]
+        if (
+            len(parts) >= 2
+            and (forge == "gitlab" or len(parts) == 2)
+            and all(part and (forge != "gitlab" or part not in (".", "..")) for part in parts)
+        ):
+            return host, "/".join(parts[:-1]), parts[-1]
     raise RepoResolveError("원격 주소에서 owner/name을 읽지 못했다")
+
+
+def parse_remote(url: str, *, forge: str = "gitea", base_url: str = "") -> tuple[str, str]:
+    _, owner, name = remote_identity(url, forge=forge, base_url=base_url)
+    return owner, name
 
 
 def _git_remote_url(path: Path) -> str:
@@ -153,36 +189,26 @@ def _git_remote_url(path: Path) -> str:
     return url
 
 
-def _ledger_config(root: Path) -> Optional[LedgerConfig]:
-    path = root / ".ledger" / "ledger.yml"
-    try:
-        return load_config(path)
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError):
-        raise RepoResolveError("ledger.yml을 읽지 못했다") from None
+def hub_repo_ref(settings: RepoSettings, *, env: Mapping[str, str]) -> RepoRef:
+    """주소 누락 분류와 지원 판정의 순서를 유지한다."""
+    if settings.tracker != "plane":
+        guard_command(settings, "hub", "sync")
+    ref = repo_ref(settings, _git_remote_url(settings.repo.root), env=env)
+    guard_command(settings, "hub", "sync")
+    return ref
 
 
 def project_root(start: Path) -> Path:
-    """허브가 저장소로 등록하는 폴더. 규칙은 `Repo.discover`를 따른다."""
+    """허브가 저장소로 등록하는 폴더."""
     return Repo.discover(start).root
 
 
-def resolve_repo(path: Path, git_remote: Callable[[Path], str] = _git_remote_url) -> RepoRef:
-    owner, name = parse_remote(git_remote(path))
-    config = _ledger_config(path)
-    if config is None:
-        return RepoRef(str(path), owner, name, "", ())
-    return RepoRef(
-        str(path),
-        owner,
-        name,
-        config.workspace,
-        tuple(project.key for project in config.projects),
-        config.forge,
-        config.tracker,
-        tuple(config.projects),
-    )
+def resolve_repo(
+    path: Path, git_remote: Callable[[Path], str] = _git_remote_url, *, env: Optional[Mapping[str, str]] = None
+) -> RepoRef:
+    selected_env = os.environ if env is None else env
+    settings = hub_settings(path, selected_env)
+    return repo_ref(settings, git_remote(path), env=selected_env)
 
 
 def _stamp(now: _Now) -> str:
@@ -236,7 +262,7 @@ def _sync_forge(store: HubStore, repo_id: int, ref: RepoRef, forge: ForgeAdapter
         ("repo", repo_rows, True),
         ("issue", issue_rows, True),
         ("pull", pull_rows, True),
-        ("ci_run", run_rows, False),  # 최근 일부만 조회하므로 목록에 없어도 닫지 않는다
+        ("ci_run", run_rows, ref.forge == "gitlab"),
     )
     errors: list[str] = []
     for kind, fetch, close_missing in steps:
@@ -376,10 +402,14 @@ def _repo_tracker_workspace(store: HubStore, ref: RepoRef, env: Mapping[str, str
 
 
 def _check_previous_sources(
-    store: HubStore, repo_id: int, settings: Optional[RepoSettings], env: Mapping[str, str]
+    store: HubStore, repo_id: int, settings: Optional[RepoSettings], env: Mapping[str, str], *, forge: str
 ) -> None:
     for role, override, key in (
-        ("forge", settings.forge_conn.url if settings else "", "FORGE_LEDGER_GITEA_URL"),
+        (
+            "forge",
+            settings.forge_conn.url if settings else "",
+            f"FORGE_LEDGER_{forge.upper()}_URL",
+        ),
         ("tracker", settings.tracker_conn.url if settings else "", "FORGE_LEDGER_PLANE_URL"),
     ):
         url = (override or env.get(key, "")).strip()
@@ -388,6 +418,29 @@ def _check_previous_sources(
         source = store.last_source(repo_id, role)
         if source is not None and source[1] != url_digest(url):
             raise RepoResolveError("저장소 등록 충돌: 같은 이름의 다른 연결은 지원하지 않습니다")
+
+
+def _remote_name_candidate(remote: str, ref: RepoRef) -> bool:
+    """설정 판독이 실패했을 때도 동명일 수 있는 경로를 보수적으로 찾는다."""
+    try:
+        if "://" in remote:
+            parsed = urllib.parse.urlsplit(remote)
+            if parsed.scheme not in ("ssh", "http", "https"):
+                return False
+            http = parsed.scheme in ("http", "https")
+            path = parsed.path.strip("/")
+        else:
+            match = _SCP_RE.match(remote)
+            if match is None:
+                return False
+            http = False
+            path = match.group("path").strip("/")
+    except ValueError:
+        return False
+    if path.endswith(".git"):
+        path = path[:-4].rstrip("/")
+    expected = f"{ref.owner}/{ref.name}"
+    return path == expected or (http and path.endswith("/" + expected))
 
 
 def registration_ref(
@@ -401,7 +454,17 @@ def registration_ref(
     """기존 경로의 역할과 다른 복제본의 연결을 확인한다. 호출자는 대조 잠금을 보유한다."""
     rows = store.repos()
     path_rows = [row for row in rows if ref.path in row.local_paths]
-    if len(path_rows) > 1 or any((row.owner, row.name) != (ref.owner, ref.name) for row in path_rows):
+    switch = bool(
+        len(path_rows) == 1
+        and path_rows[0].forge != ref.forge
+        and path_rows[0].tracker == ref.tracker
+        and path_rows[0].local_paths == (ref.path,)
+        and settings is not None
+        and settings.forge_explicit
+    )
+    if len(path_rows) > 1 or (not switch and any((row.owner, row.name) != (ref.owner, ref.name) for row in path_rows)):
+        if settings is not None and settings.forge_explicit and any(row.forge != ref.forge for row in path_rows):
+            raise RepoResolveError(_FORGE_CONFLICT)
         raise RepoResolveError("저장소 등록 충돌: 경로의 소속을 구분할 수 없습니다")
     explicit = (
         (ref.forge, ref.tracker) != ("gitea", "plane")
@@ -411,34 +474,100 @@ def registration_ref(
     if path_rows and not explicit:
         ref = replace(ref, forge=path_rows[0].forge, tracker=path_rows[0].tracker)
     matches = [row for row in rows if (row.owner, row.name) == (ref.owner, ref.name)]
-    if any((row.forge, row.tracker) != (ref.forge, ref.tracker) for row in matches):
-        raise RepoResolveError("저장소 등록 충돌: 같은 이름의 연결을 구분할 수 없습니다")
+    for row in matches:
+        if switch and row == path_rows[0]:
+            continue
+        if row.forge != ref.forge or switch:
+            raise RepoResolveError(_FORGE_CONFLICT)
+        if row.tracker != ref.tracker:
+            raise RepoResolveError(_TRACKER_CONFLICT)
+    if switch:
+        for path in set(registry) - {ref.path}:
+            known_row = next((row for row in rows if path in row.local_paths), None)
+            if known_row is not None:
+                if (known_row.owner, known_row.name) == (ref.owner, ref.name):
+                    raise RepoResolveError(_FORGE_CONFLICT)
+                continue
+            if not Path(path).is_dir():
+                continue
+            try:
+                remote = _git_remote_url(Path(path))
+            except (RepoResolveError, OSError):
+                continue
+            if not _remote_name_candidate(remote, ref):
+                continue
+            try:
+                other_ref = repo_ref(hub_settings(Path(path), env), remote, env=env)
+            except (RepoResolveError, InvalidGitLabUrl, OSError, ValueError, UnsupportedError):
+                raise RepoResolveError(_FORGE_CONFLICT) from None
+            if (other_ref.owner, other_ref.name) == (ref.owner, ref.name):
+                raise RepoResolveError(_FORGE_CONFLICT)
+        return ref
     other_paths = {path for row in matches for path in row.local_paths if path != ref.path}
     if not path_rows:
         for row in matches:
             if any(not Path(path).is_dir() for path in row.local_paths):
-                _check_previous_sources(store, row.id, settings, env)
+                _check_previous_sources(store, row.id, settings, env, forge=ref.forge)
     known_paths = {path for row in rows for path in row.local_paths}
     other_paths.update(path for path in registry if path != ref.path and path not in known_paths)
     if other_paths:
-        target_remote = normalize_remote(_git_remote_url(Path(ref.path)))
+        base_url = forge_credentials(ref.forge, connection_env(settings.forge_conn, env))[0] if settings else ""
+        target_url = _git_remote_url(Path(ref.path))
+        target_remote = (
+            remote_identity(target_url, forge=ref.forge, base_url=base_url)
+            if ref.forge == "gitlab"
+            else normalize_remote(target_url)
+        )
         for path in other_paths:
             if not Path(path).is_dir():
                 continue
             try:
                 remote = _git_remote_url(Path(path))
-                owner, name = parse_remote(remote)
-            except RepoResolveError:
+            except (RepoResolveError, OSError):
+                if path in known_paths and not path_rows:
+                    raise RepoResolveError("저장소 등록 충돌: 기존 연결을 확인할 수 없습니다") from None
+                continue
+            try:
+                other = hub_settings(Path(path), env) if settings is not None else None
+            except (RepoResolveError, OSError, ValueError, UnsupportedError):
+                if path_rows and path in known_paths:
+                    continue
+                if _remote_name_candidate(remote, ref):
+                    raise RepoResolveError("저장소 등록 충돌: 기존 연결을 확인할 수 없습니다") from None
+                continue
+            try:
+                other_row = next((row for row in rows if path in row.local_paths), None)
+                other_forge = (
+                    other_row.forge
+                    if other_row is not None and other is not None and not other.forge_explicit
+                    else (other.forge if other else ref.forge)
+                )
+                other_base = (
+                    forge_credentials(other_forge, connection_env(other.forge_conn, env))[0] if other else base_url
+                )
+                owner, name = parse_remote(remote, forge=other_forge, base_url=other_base)
+            except (MissingForgeUrl, InvalidGitLabUrl):
+                if path in {item for row in matches for item in row.local_paths} or (
+                    _remote_name_candidate(remote, ref)
+                ):
+                    raise
+                continue
+            except (RepoResolveError, OSError, ValueError):
                 if path in known_paths and not path_rows:
                     raise RepoResolveError("저장소 등록 충돌: 기존 연결을 확인할 수 없습니다") from None
                 continue
             if (owner, name) != (ref.owner, ref.name):
                 continue
-            if normalize_remote(remote) != target_remote:
+            identity = (
+                remote_identity(remote, forge=other_forge, base_url=other_base)
+                if ref.forge == "gitlab"
+                else normalize_remote(remote)
+            )
+            if identity != target_remote:
                 raise RepoResolveError("저장소 등록 충돌: 같은 이름의 다른 연결은 지원하지 않습니다")
-            if settings is not None:
+            if settings is not None and other is not None:
                 try:
-                    other = hub_settings(Path(path), env)
+                    guard_command(other, "hub", "sync")
                 except (RepoResolveError, OSError, ValueError, UnsupportedError):
                     if path_rows and path in known_paths:
                         continue
@@ -448,9 +577,9 @@ def registration_ref(
     return ref
 
 
-def guard_repo_roles(ref: RepoRef) -> None:
+def guard_repo_roles(ref: RepoRef, settings: RepoSettings) -> None:
     """현재 허브에서 사용할 수 없는 저장소 역할을 거부한다."""
-    if ref.forge != "gitea" or ref.tracker != "plane":
+    if ref.forge not in {"gitea", "gitlab"} or ref.tracker != "plane" or ref.forge != settings.forge:
         raise RepoResolveError("지원하지 않는 저장소 역할")
 
 
@@ -460,6 +589,20 @@ def register_repo(
     """경로를 저장소에 등록한다. (repo_id, 저장소의 Plane 워크스페이스)를 돌려준다."""
     ref = registration_ref(store, ref, env, settings=settings)
     workspace = _repo_tracker_workspace(store, ref, env)
+    old = store.find_repo_by_path(ref.path)
+    if old is not None and old.forge != ref.forge:
+        ref = registration_ref(store, ref, env, settings=settings, registry=load_registry(store.path.parent))
+        if (
+            settings is None
+            or not settings.forge_explicit
+            or old.local_paths != (ref.path,)
+            or old.tracker != ref.tracker
+        ):
+            raise RepoResolveError(_TRACKER_CONFLICT if old.tracker != ref.tracker else _FORGE_CONFLICT)
+        try:
+            store.change_repo_forge(old.id, ref.path, old.forge, ref.owner, ref.name, ref.forge)
+        except ValueError:
+            raise RepoResolveError(_FORGE_CONFLICT) from None
     return store.upsert_repo(ref.owner, ref.name, ref.path, workspace, forge=ref.forge, tracker=ref.tracker), workspace
 
 
@@ -552,10 +695,10 @@ def _record_missing_path(
             except (ValueError, OSError):
                 profiles = None
             standard = profiles is not None and not profiles.rules and not profiles.repos
-            forge_url = env.get("FORGE_LEDGER_GITEA_URL", "").strip()
+            forge_url = env.get(f"FORGE_LEDGER_{repo.forge.upper()}_URL", "").strip()
             pm_url = env.get("FORGE_LEDGER_PLANE_URL", "").strip()
             for role, name, url, eligible in (
-                ("forge", repo.forge, forge_url, repo.forge == "gitea" and bool(forge_url)),
+                ("forge", repo.forge, forge_url, repo.forge in ("gitea", "gitlab") and bool(forge_url)),
                 ("tracker", repo.tracker, pm_url, repo.tracker == "plane" and bool(repo.tracker_workspace)),
             ):
                 source_id = store.last_source_id(repo.id, role)
@@ -578,6 +721,17 @@ def _record_missing_path(
 def path_failure(path: str, now: _Now, log: _Log) -> SyncOutcome:
     _emit(log, now, "", "failed", 0, "", 0)
     return SyncOutcome(path, "", "failed", 0, "error")
+
+
+def invalid_gitlab_url(path: str, now: _Now, log: _Log) -> SyncOutcome:
+    _emit(log, now, "gitlab", "failed", 0, "", 0, {"error_kind": "config"})
+    return SyncOutcome(path, "gitlab", "failed", 0, "config")
+
+
+def missing_forge_url(path: str, settings: RepoSettings, now: _Now, log: _Log) -> SyncOutcome:
+    extra = {"error_kind": "no_token"} if settings.profile != "default" else None
+    _emit(log, now, "gitlab", "skipped", 0, "", 0, extra)
+    return SyncOutcome(path, "gitlab", "skipped", 0, "no_token")
 
 
 def sync_paths(
@@ -608,9 +762,17 @@ def sync_paths(
             continue
         try:
             settings = hub_settings(root, env)
-            ref = repo_ref(settings, _git_remote_url(root))
+            ref = hub_repo_ref(settings, env=env)
             ref = registration_ref(store, ref, env, settings=settings)
-            guard_repo_roles(ref)
+            guard_repo_roles(ref, settings)
+        except InvalidGitLabUrl:
+            if explicit:
+                raise
+            outcomes.append(invalid_gitlab_url(path, now, log))
+            continue
+        except MissingForgeUrl:
+            outcomes.append(missing_forge_url(path, settings, now, log))
+            continue
         except (RepoResolveError, OSError, ValueError, UnsupportedError):
             outcomes.append(path_failure(path, now, log))
             continue

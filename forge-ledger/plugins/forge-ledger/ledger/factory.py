@@ -9,6 +9,7 @@ from typing import Mapping, Optional, Union
 from ledger.adapters import ForgeAdapter, PmAdapter
 from ledger.flows import SecretFound
 from ledger.gitea import GiteaClient, GiteaSettings
+from ledger.gitlab import GitLabClient, GitLabSettings
 from ledger.plane import PlaneClient, PlaneSettings
 from ledger.plane_documents import PlaneDocuments
 from ledger.plane_migration import PlaneMigration
@@ -23,7 +24,9 @@ CAPABILITIES = frozenset({"work", "hub", "documents", "plan_admin", "migration"}
 
 def connection_env(conn: Connection, env: Mapping[str, str]) -> dict[str, str]:
     result = dict(env)
-    prefix = {"plane": "FORGE_LEDGER_PLANE", "gitea": "FORGE_LEDGER_GITEA"}.get(conn.kind)
+    prefix = {"plane": "FORGE_LEDGER_PLANE", "gitea": "FORGE_LEDGER_GITEA", "gitlab": "FORGE_LEDGER_GITLAB"}.get(
+        conn.kind
+    )
     if prefix:
         if conn.url:
             result[prefix + "_URL"] = conn.url
@@ -71,17 +74,23 @@ def make_tracker(
     )
 
 
+def forge_credentials(kind: str, env: Mapping[str, str]) -> tuple[str, str]:
+    prefix = {"gitea": "FORGE_LEDGER_GITEA", "gitlab": "FORGE_LEDGER_GITLAB"}.get(kind)
+    if prefix is None:
+        raise ValueError(f"지원하지 않는 저장소: {kind}")
+    return env.get(prefix + "_URL", "").strip(), env.get(prefix + "_TOKEN", "").strip()
+
+
 def make_forge(kind: Union[str, RepoSettings], env: Mapping[str, str]) -> tuple[Optional[ForgeAdapter], str]:
     if isinstance(kind, RepoSettings):
         env = connection_env(kind.forge_conn, env)
         kind = kind.forge
-    if kind != "gitea":
-        raise ValueError(f"지원하지 않는 저장소: {kind}")
-    url = env.get("FORGE_LEDGER_GITEA_URL", "").strip()
-    token = env.get("FORGE_LEDGER_GITEA_TOKEN", "").strip()
+    url, token = forge_credentials(kind, env)
     if not url or not token:
         return None, url
     limiter = make_shared_limiter(url, token, env, per_minute=120)
+    if kind == "gitlab":
+        return GitLabClient(GitLabSettings(url, token), limiter=limiter), url
     return GiteaClient(GiteaSettings(url, token), limiter=limiter), url
 
 

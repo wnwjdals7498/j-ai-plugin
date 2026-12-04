@@ -27,6 +27,35 @@ from tests.test_logcli import FakePlane, NOW
 
 
 class ErrorTest(unittest.TestCase):
+    def test_gitlab_named_credentials_and_redaction(self):
+        standard_url = "https://standard.example:8443/"
+        named_url = "https://named.example/"
+        standard_token = "-".join(("standard", "synthetic", "credential"))
+        named_token = "-".join(("named", "synthetic", "credential"))
+        env = {
+            "FORGE_LEDGER_GITLAB_URL": standard_url,
+            "FORGE_LEDGER_GITLAB_TOKEN": standard_token,
+            "NAMED_TOKEN": named_token,
+        }
+        original_message = " ".join(
+            (
+                standard_url,
+                standard_token,
+                named_url,
+                named_token,
+                standard_url.upper(),
+                "STANDARD.EXAMPLE",
+                "named.example",
+            )
+        )
+        redacted = redact_connection_error(
+            original_message, env, [Connection("gitlab", named_url, token_env="NAMED_TOKEN")]
+        )
+        for value in (standard_url, standard_token, named_url, named_token):
+            self.assertIn(value, original_message)
+            self.assertNotIn(value, redacted)
+        self.assertEqual(redacted, " ".join(["[REDACTED]"] * 7))
+
     def test_custom_token_never_falls_back_to_standard(self):
         custom_value = "synthetic-credential-long"
         fake_server = type("Server", (), {"base_url": "https://" + "test.invalid"})()

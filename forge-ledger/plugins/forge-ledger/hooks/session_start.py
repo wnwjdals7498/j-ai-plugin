@@ -17,7 +17,7 @@ if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
 from ledger.flows import Repo, default_project, project_from_settings  # noqa: E402
-from ledger.factory import connection_env, make_tracker  # noqa: E402
+from ledger.factory import connection_env, forge_credentials, make_tracker  # noqa: E402
 from ledger.records import make_record_store  # noqa: E402
 from ledger.profiles import REPO_ENTRY_GUIDE  # noqa: E402
 from ledger.settings import RepoSettings, resolve_settings  # noqa: E402
@@ -30,7 +30,6 @@ from ledger.ratelimit import default_state_dir  # noqa: E402
 from ledger.worklog import LocalLog  # noqa: E402
 
 _REFRESH_AFTER = timedelta(seconds=600)
-_TOKEN_KEYS = ("FORGE_LEDGER_GITEA_TOKEN", "FORGE_LEDGER_PLANE_TOKEN")
 
 _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
     ("CLAUDE_PLUGIN_OPTION_PLANE_URL", "FORGE_LEDGER_PLANE_URL"),
@@ -38,6 +37,8 @@ _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
     ("CLAUDE_PLUGIN_OPTION_PLANE_API_KEY", "FORGE_LEDGER_PLANE_TOKEN"),
     ("CLAUDE_PLUGIN_OPTION_GITEA_URL", "FORGE_LEDGER_GITEA_URL"),
     ("CLAUDE_PLUGIN_OPTION_GITEA_TOKEN", "FORGE_LEDGER_GITEA_TOKEN"),
+    ("CLAUDE_PLUGIN_OPTION_GITLAB_URL", "FORGE_LEDGER_GITLAB_URL"),
+    ("CLAUDE_PLUGIN_OPTION_GITLAB_TOKEN", "FORGE_LEDGER_GITLAB_TOKEN"),
     ("CLAUDE_PLUGIN_OPTION_DASHBOARD_BIND", "FORGE_LEDGER_DASHBOARD_BIND"),
     ("CLAUDE_PLUGIN_OPTION_WORKLOG_PROJECT_KEY", "FORGE_LEDGER_WORKLOG_PROJECT"),
     ("CLAUDE_PLUGIN_OPTION_WORKLOG_HOST_LABEL", "FORGE_LEDGER_WORKLOG_HOST"),
@@ -45,22 +46,43 @@ _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _incomplete_gitlab_options(env: Mapping[str, str]) -> bool:
+    url = env.get("CLAUDE_PLUGIN_OPTION_GITLAB_URL", "").strip()
+    token = env.get("CLAUDE_PLUGIN_OPTION_GITLAB_TOKEN", "").strip()
+    return bool(url) != bool(token)
+
+
+def _option_updates(env: Mapping[str, str]) -> dict[str, Optional[str]]:
+    updates: dict[str, Optional[str]] = {}
+    incomplete = _incomplete_gitlab_options(env)
+    for src, dst in _OPTION_EXPORTS:
+        value = env.get(src, "")
+        if dst.startswith("FORGE_LEDGER_GITLAB_"):
+            if incomplete:
+                updates[dst] = None
+                continue
+            if not value.strip():
+                continue
+        if value:
+            updates[dst] = value
+    return updates
+
+
 def build_exports(env: Mapping[str, str]) -> list[str]:
-    """Build shell export lines from non-empty plugin option environment variables."""
-    lines: list[str] = []
-    for src_key, dst_key in _OPTION_EXPORTS:
-        val = env.get(src_key, "")
-        if not val:
-            continue
-        lines.append(f"export {dst_key}={shlex.quote(val)}")
-    return lines
+    """Build shell commands applying the same connection options as the hook."""
+    return [
+        f"unset {key}" if value is None else f"export {key}={shlex.quote(value)}"
+        for key, value in _option_updates(env).items()
+    ]
 
 
 def child_env_with_options(env: Mapping[str, str]) -> dict[str, str]:
     child = dict(env)
-    for src_key, dst_key in _OPTION_EXPORTS:
-        if env.get(src_key, ""):
-            child[dst_key] = env[src_key]
+    for key, value in _option_updates(env).items():
+        if value is None:
+            child.pop(key, None)
+        else:
+            child[key] = value
     return child
 
 
@@ -144,13 +166,14 @@ def _refresh_prepared(
 ) -> bool:
     if (
         settings.tracker != "plane"
-        or settings.forge != "gitea"
+        or settings.forge not in ("gitea", "gitlab")
         or (settings.storage == "agent-memory" and not settings.has_repo_entry)
     ):
         return False
     tracker_env = connection_env(settings.tracker_conn, child_env)
     forge_env = connection_env(settings.forge_conn, child_env)
-    if not any(value.strip() for value in (tracker_env.get(_TOKEN_KEYS[1], ""), forge_env.get(_TOKEN_KEYS[0], ""))):
+    _, forge_token = forge_credentials(settings.forge, forge_env)
+    if not (tracker_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip() or forge_token):
         return False
     state_dir = default_state_dir(child_env)
     path = str(repo_root.resolve())
@@ -192,6 +215,8 @@ def main() -> int:
     """Run SessionStart hook; fail open on any error."""
     try:
         env = os.environ
+        if _incomplete_gitlab_options(env):
+            print("경고: GitLab 설치 옵션의 주소와 토큰을 함께 지정해야 기본 연결을 사용할 수 있습니다")
         env_file = env.get("CLAUDE_ENV_FILE", "")
         if env_file:
             _append_exports(Path(env_file), build_exports(env))

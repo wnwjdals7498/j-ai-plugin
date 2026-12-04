@@ -56,7 +56,8 @@ def _build_parser() -> _ArgumentParser:
     parser.add_argument("--repo", default=None, help="작업 저장소 경로")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("init", parents=[repo_parent], help="저장소와 유지보수 프로젝트 초기화")
+    p_init = sub.add_parser("init", parents=[repo_parent], help="저장소와 유지보수 프로젝트 초기화")
+    p_init.add_argument("--forge", choices=("gitea", "gitlab"), default=None)
 
     profile_parser = sub.add_parser("profile", parents=[repo_parent], help="프로필 판정 조회")
     profile_sub = profile_parser.add_subparsers(dest="profile_command", required=True)
@@ -309,6 +310,8 @@ def main(
         if args.command == "init" and settings.tracker == "linear" and (repo.root / ".ledger" / "ledger.yml").exists():
             raise flows.FlowError("이미 초기화된 저장소입니다: .ledger/ledger.yml")
         guard_command(settings, args.command, subcommand)
+        if args.command == "init" and args.forge and settings.profile != "default" and args.forge != settings.forge:
+            raise ValueError("repository forge conflicts with profile")
         if settings.storage == "agent-memory" and args.command == "next" and not settings.has_repo_entry:
             raise flows.FlowError(REPO_ENTRY_GUIDE)
         if args.command == "fact":
@@ -339,6 +342,7 @@ def main(
                 settings.tracker_conn.workspace,
                 _TEMPLATES_DIR,
                 today,
+                forge=args.forge or settings.forge,
             )
             print(f"초기화 완료: {cfg.default_project().key} ({cfg.workspace})")
             return 0

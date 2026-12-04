@@ -19,6 +19,26 @@ from ledger.profiles import (
 
 
 class ProfilesTests(unittest.TestCase):
+    def test_relative_home_fails_in_two_workdirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            explicit_env = {"FORGE_LEDGER_PROFILES_FILE": str(root / "profiles.yml")}
+            previous = Path.cwd()
+            try:
+                for name in ("one", "two"):
+                    directory = root / name
+                    directory.mkdir()
+                    os.chdir(directory)
+                    for env in (
+                        {"HOME": "relative"},
+                        {**explicit_env, "HOME": "relative"},
+                        {"XDG_CONFIG_HOME": str(root), "HOME": "relative"},
+                    ):
+                        with self.subTest(directory=name, env=env), self.assertRaisesRegex(ValueError, "HOME"):
+                            profiles_path(env)
+            finally:
+                os.chdir(previous)
+
     def test_selector_paths_must_be_absolute_or_home_relative(self) -> None:
         profile = "profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
         with tempfile.TemporaryDirectory() as tmp:

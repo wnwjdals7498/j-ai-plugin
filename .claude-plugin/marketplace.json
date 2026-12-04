@@ -33,7 +33,7 @@
       "name": "forge-ledger",
       "source": "./forge-ledger/plugins/forge-ledger",
       "description": "작업 계획서 작성방식으로 프로젝트를 이끌고 Plane·Gitea를 잇는 플러그인(허브 대시보드 개발 중).",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "category": "Productivity",
       "strict": true
     }

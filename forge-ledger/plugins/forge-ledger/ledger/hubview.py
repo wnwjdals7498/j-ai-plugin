@@ -20,7 +20,7 @@ STATE_LABELS = {
 
 _PATH_MISSING_LABEL = "경로 없음"  # `skipped`의 다른 이유(error_kind=path_missing)
 _STALE_GRACE_SECONDS = 300
-_SOURCE_NAMES = {"gitea": "Gitea", "plane": "Plane"}
+_SOURCE_NAMES = {"gitea": "Gitea", "gitlab": "GitLab", "plane": "Plane"}
 _PENDING_NAMES = {
     "missing_docs": "빠진 문서",
     "penpot_changes": "Penpot 변경",
@@ -178,10 +178,13 @@ def _source_line(source: str, status: dict[str, Any]) -> str:
 def _repo_lines(repo_sum: dict[str, Any]) -> list[str]:
     """저장소 하나의 본문. 잘려도 수치가 남도록 길이가 늘어나는 프로젝트 줄을 뒤에 둔다."""
     review = repo_sum["review_prs"]
+    gitlab = "gitlab" in repo_sum["sources"]
+    forge_name = "GitLab" if gitlab else "Gitea"
+    review_name = "MR" if gitlab else "PR"
     oldest = "" if review["oldest_days"] is None else f" (가장 오래된 {review['oldest_days']}일)"
     return [
-        f"  열린 결함 (Gitea): {repo_sum['open_issues']}",
-        f"  리뷰 대기 PR: {review['count']}{oldest}",
+        f"  열린 결함 ({forge_name}): {repo_sum['open_issues']}",
+        f"  리뷰 대기 {review_name}: {review['count']}{oldest}",
         f"  CI 실패: {repo_sum['ci_failures']} (최근 실행 {repo_sum['ci_window']}건 기준)",
         *(_source_line(source, status) for source, status in repo_sum["sources"].items()),
         *(_project_line(project) for project in repo_sum["projects"]),

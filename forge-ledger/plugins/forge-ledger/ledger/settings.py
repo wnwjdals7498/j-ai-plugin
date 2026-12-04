@@ -22,6 +22,7 @@ from ledger.profiles import (
     load_profiles,
     profiles_path,
     render_search_hint,
+    validated_home,
 )
 from ledger.ratelimit import default_state_dir
 from ledger.errors import FlowError, UnsupportedError
@@ -98,7 +99,7 @@ def normalize_remote(raw: str) -> str:
 
 def _path(value: str, env: Mapping[str, str]) -> Path:
     if value == "~" or value.startswith("~/"):
-        home = env.get("HOME")
+        home = validated_home(env)
         if not home:
             raise ValueError("HOME 설정 없음")
         value = home + value[1:]
@@ -169,6 +170,7 @@ class RepoSettings:
     config_path: Optional[Path]
     state_dir: Path
     has_repo_entry: bool
+    forge_explicit: bool = False
 
 
 def _config_exists(path: Path) -> bool:
@@ -267,6 +269,13 @@ def resolve_settings(
         profiles_path(env),
         default_state_dir(env),
         selection.entry is not None,
+        config.forge_explicit
+        if config is not None
+        else (
+            bool(selection.entry and selection.entry.forge)
+            if profile.storage == "agent-memory"
+            else selection.name != "default"
+        ),
     )
 
 
@@ -281,5 +290,3 @@ def guard_command(settings: RepoSettings, command: str, subcommand: str) -> None
         or (command == "migrate" and subcommand in {"preview", "apply"})
     ):
         raise UnsupportedError(f"지원하지 않음: Linear 프로젝트에서는 'ledger {name}'을 아직 지원하지 않습니다")
-    if command in {"init", "hub"} and settings.forge == "gitlab":
-        raise UnsupportedError(f"지원하지 않음: GitLab 저장소에서는 'ledger {name}'을 아직 지원하지 않습니다")

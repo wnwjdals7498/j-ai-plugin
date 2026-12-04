@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import io
 import socket
+import urllib.error
+from email.message import Message
+from unittest.mock import patch
 import unittest
 
 from ledger.adapters import IssueInfo, PullInfo, RepoInfo, RunInfo, parse_run_path, to_utc_iso
@@ -177,6 +181,26 @@ class GiteaClientTest(unittest.TestCase):
             self.client.whoami()
         self.assertEqual(self.sleeps, [1.0, 2.0, 4.0])
 
+    def test_retry_after_wait_and_notification(self) -> None:
+        for header, expected in (("7", 7.0), ("120", 65.0)):
+            with self.subTest(header=header):
+                sleeps: list[float] = []
+                notices: list[str] = []
+                client = GiteaClient(
+                    GiteaSettings(self.server.base_url, TEST_TOKEN), sleep=sleeps.append, notify=notices.append
+                )
+                headers = Message()
+                headers["Retry-After"] = header
+                error = urllib.error.HTTPError("", 429, "", headers, io.BytesIO())
+                original = client._opener.open
+                with patch.object(
+                    client._opener, "open", side_effect=[error, original(self.server.base_url + "/api/v1/user")]
+                ):
+                    self.assertEqual(client.whoami(), "tester")
+                self.assertEqual(client.calls, 2)
+                self.assertEqual(sleeps, [expected])
+                self.assertEqual(notices, [f"Gitea 호출 한도에 걸려 {int(expected)}초 기다립니다"])
+
     def test_rate_limit_retries_three_times(self) -> None:
         self.server.status_queue = [429] * 4
         with self.assertRaisesRegex(GiteaUnavailable, "HTTP 429"):
@@ -209,6 +233,13 @@ class GiteaClientTest(unittest.TestCase):
         with self.assertRaises(GiteaError) as ctx:
             client.whoami()
         self.assertNotIn(TEST_TOKEN, str(ctx.exception))
+
+    def test_invalid_port_retries_as_connection_failure(self) -> None:
+        client = GiteaClient(GiteaSettings(base_url="http://127.0.0.1:abc", token=TEST_TOKEN), sleep=self.sleeps.append)
+        with self.assertRaises(GiteaUnavailable):
+            client.whoami()
+        self.assertEqual(client.calls, 4)
+        self.assertEqual(self.sleeps, [1.0, 2.0, 4.0])
 
     def test_errors_never_contain_token(self) -> None:
         with socket.socket() as sock:

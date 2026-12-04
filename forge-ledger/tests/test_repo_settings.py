@@ -8,14 +8,28 @@ from ledger.settings import guard_command, resolve_settings
 
 
 class RepoSettingsTests(unittest.TestCase):
+    def test_forge_explicit_tracks_config_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(root / "absent.yml")}
+            self.assertFalse(resolve_settings(root, env).forge_explicit)
+            config = root / ".ledger" / "ledger.yml"
+            config.parent.mkdir()
+            config.write_text("method_version: 1\nplane:\n  workspace: ws\n", encoding="utf-8")
+            self.assertFalse(resolve_settings(root, env).forge_explicit)
+            config.write_text("method_version: 1\nforge: gitea\nplane:\n  workspace: ws\n", encoding="utf-8")
+            self.assertTrue(resolve_settings(root, env).forge_explicit)
+
     def test_hub_guard_checks_future_connections_only_for_hub(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings = resolve_settings(Path(tmp), {"HOME": tmp})
-            gitlab = replace(settings, forge="gitlab")
+            gitlab = replace(settings, forge="gitlab", forge_conn=replace(settings.forge_conn, kind="gitlab"))
             guard_command(gitlab, "decide", "")
-            with self.assertRaisesRegex(UnsupportedError, "GitLab.*ledger hub sync"):
-                guard_command(gitlab, "hub", "sync")
+            guard_command(gitlab, "hub", "sync")
+            guard_command(gitlab, "init", "")
             linear = replace(gitlab, tracker="linear")
+            with self.assertRaisesRegex(UnsupportedError, "Linear.*ledger init"):
+                guard_command(linear, "init", "")
             with self.assertRaisesRegex(UnsupportedError, "Linear.*ledger hub sync"):
                 guard_command(linear, "hub", "sync")
 
@@ -106,17 +120,22 @@ repos:
                 encoding="utf-8",
             )
             memory = resolve_settings(memory_repo, env)
+            self.assertTrue(memory.forge_explicit)
             self.assertEqual(tuple(p.key for p in memory.projects), ("APP",))
             self.assertEqual(memory.search_line, "find memory")
             rule_only = resolve_settings(rules_repo, env)
+            self.assertFalse(rule_only.forge_explicit)
             self.assertFalse(rule_only.has_repo_entry)
             self.assertEqual(rule_only.projects, ())
             future = resolve_settings(future_repo, env)
             self.assertEqual((future.tracker, future.forge), ("linear", "gitlab"))
             self.assertEqual((future.storage, future.worklog), ("agent-memory", "off"))
             file_settings = resolve_settings(file_repo, env)
+            self.assertFalse(file_settings.forge_explicit)
             self.assertEqual((file_settings.tracker_conn.workspace, file_settings.hub_workspace), ("profile", "ledger"))
             self.assertIsNone(file_settings.search_line)
+            (file_repo / ".ledger" / "ledger.yml").unlink()
+            self.assertTrue(resolve_settings(file_repo, env).forge_explicit)
             manual = resolve_settings(manual_repo, env)
             self.assertEqual((manual.hub_workspace, manual.search_line), ("standard", "find manual"))
 

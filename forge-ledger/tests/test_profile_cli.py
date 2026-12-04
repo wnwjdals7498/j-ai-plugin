@@ -1,4 +1,5 @@
 import io
+import os
 import secrets
 import subprocess
 import tempfile
@@ -12,10 +13,113 @@ from unittest.mock import patch
 from ledger import cli, flows
 from ledger.errors import UnavailableError
 from ledger.plane_documents import PlaneDocuments
-from tests.fakes import FakePlane
+from tests.fakes import FakePlane, FakePlaneServer
 
 
 class ProfileCliTests(unittest.TestCase):
+    def test_init_forge_writes_only_one_extra_line(self):
+        from ledger.config import load_settings_config_text
+        from tests.gitlab_fake import FakeGitLab
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gitlab = FakeGitLab()
+            self.addCleanup(gitlab.close)
+            outputs = []
+            for kind in ("gitea", "gitlab"):
+                repo = root / kind / "sample"
+                repo.mkdir(parents=True)
+                plane = FakePlane()
+                docs = PlaneDocuments(plane, cli._TEMPLATES_DIR)
+                writes = []
+                copy_templates = flows._copy_ledger_templates
+                ensure_history = flows.RepoLedgerStore.ensure_history
+                save_config = flows.save_config
+
+                def record_write(name, function):
+                    def run(*args, **kwargs):
+                        writes.append(name)
+                        return function(*args, **kwargs)
+
+                    return run
+
+                env = {
+                    "HOME": tmp,
+                    "FORGE_LEDGER_PROFILES_FILE": str(root / "absent"),
+                    "FORGE_LEDGER_PLANE_WORKSPACE": "sample",
+                    "FORGE_LEDGER_GITLAB_URL": gitlab.base_url,
+                }
+                out, err = io.StringIO(), io.StringIO()
+                args = ["init", "--repo", str(repo)] + (["--forge", "gitlab"] if kind == "gitlab" else [])
+                with (
+                    patch("ledger.cli.make_tracker", return_value=SimpleNamespace(documents=docs)),
+                    patch.object(flows, "_copy_ledger_templates", record_write("templates", copy_templates)),
+                    patch.object(flows.RepoLedgerStore, "ensure_history", record_write("history", ensure_history)),
+                    patch.object(flows, "save_config", record_write("config", save_config)),
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    rc = cli.main(args, env)
+                self.assertEqual(rc, 0, err.getvalue())
+                data = (repo / ".ledger/ledger.yml").read_bytes()
+                self.assertEqual(flows.Repo.at(repo).require_config().forge, kind)
+                self.assertEqual(load_settings_config_text(data.decode()).forge, kind)
+                outputs.append((data, plane.calls, writes))
+            (gitea_yml, original_plane_request_shapes, original_writes), (gitlab_yml, plane_request_shapes, writes) = (
+                outputs
+            )
+            gitlab_requests = gitlab.paths
+            self.assertEqual(gitlab_yml.splitlines(True).count(b"forge: gitlab\n"), 1)
+            self.assertEqual(gitlab_yml.replace(b"forge: gitlab\n", b""), gitea_yml)
+            self.assertEqual((gitlab_requests, plane_request_shapes), ([], original_plane_request_shapes))
+            self.assertEqual(writes, original_writes)
+
+    def test_relative_home_fails_in_two_workdirs(self):
+        with tempfile.TemporaryDirectory() as tmp, FakePlaneServer() as fake:
+            root = Path(tmp)
+            profile = root / "profiles.yml"
+            profile.write_text(
+                "profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n"
+                "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+                'rules:\n  - path: "~/repo"\n    profile: sample\n',
+                encoding="utf-8",
+            )
+            dirs = [root / "one", root / "two"]
+            for directory in dirs:
+                directory.mkdir()
+            sample_value = secrets.token_hex(16)
+            env = {
+                "HOME": "relative",
+                "FORGE_LEDGER_STATE_DIR": str(root / "state"),
+                "FORGE_LEDGER_PLANE_URL": fake.base_url,
+                "FORGE_LEDGER_PLANE_WORKSPACE": "sample",
+                "FORGE_LEDGER_PLANE_TOKEN": sample_value,
+            }
+
+            def snapshot():
+                return sorted(
+                    (str(p.relative_to(root)), p.read_bytes() if p.is_file() else None) for p in root.rglob("*")
+                )
+
+            previous = Path.cwd()
+            try:
+                for explicit in (False, True):
+                    test_env = dict(env)
+                    if explicit:
+                        test_env["FORGE_LEDGER_PROFILES_FILE"] = str(profile)
+                    for directory in dirs:
+                        os.chdir(directory)
+                        for args in (["profile", "show"], ["log", "add", "작업"]):
+                            with self.subTest(explicit=explicit, directory=directory.name, args=args):
+                                before = snapshot()
+                                fake.requests.clear()
+                                out, err = io.StringIO(), io.StringIO()
+                                with redirect_stdout(out), redirect_stderr(err):
+                                    rc = cli.main(args, test_env)
+                                self.assertEqual((rc, fake.requests, snapshot()), (1, [], before))
+            finally:
+                os.chdir(previous)
+
     def test_memory_fact_add_does_not_contact_tracker(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -527,13 +631,51 @@ class RecordRoutingTests(unittest.TestCase):
                     self.assertEqual(rc, 0, err.getvalue())
         self.assertIn("forge: gitlab", config.read_text())
 
-    def test_gitlab_file_init_stops_before_project_creation(self):
+    def test_named_gitlab_file_init_creates_project(self):
+        self.memory_profile(entry=False)
+        self.profile.write_text(self.profile.read_text().replace("storage: agent-memory", "storage: repo-ledger"))
+        rc, out, err, factory = self.run_cli(["init"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("초기화 완료", out)
+        self.assertEqual(flows.Repo.at(self.repo).require_config().forge, "gitlab")
+        self.assertTrue(self.plane.calls)
+        factory.assert_called_once()
+
+    def test_named_init_forge_conflict_has_no_side_effects(self):
         self.memory_profile(entry=False)
         self.profile.write_text(self.profile.read_text().replace("storage: agent-memory", "storage: repo-ledger"))
         before = self.snapshot()
+        rc, out, _, factory = self.run_cli(["init", "--forge", "gitea"])
+        self.assertEqual((rc, out, self.snapshot(), self.plane.calls), (1, "", before, []))
+        factory.assert_not_called()
+
+    def test_named_init_tracker_conflict_has_no_side_effects(self):
+        self.memory_profile(entry=False)
+        self.profile.write_text(self.profile.read_text().replace("storage: agent-memory", "storage: repo-ledger"))
+        config = self.repo / ".ledger" / "ledger.yml"
+        config.parent.mkdir()
+        config.write_text(
+            "method_version: 1\ntracker: linear\nforge: gitlab\nlinear:\n"
+            "  workspace: sample\n  team: APP\n  projects:\n    - key: id\n      title: App\n"
+        )
+        before = self.snapshot()
+        rc, out, _, factory = self.run_cli(["init"])
+        self.assertEqual((rc, out, self.snapshot(), self.plane.calls), (1, "", before, []))
+        factory.assert_not_called()
+
+    def test_init_existing_config_and_invalid_forge_do_not_write(self):
+        self.file_config()
+        before = self.snapshot()
+        for args in (["init", "--forge", "gitlab"], ["init", "--forge", "unknown"]):
+            with self.subTest(args=args):
+                rc, out, _, _ = self.run_cli(args)
+                self.assertEqual((rc, out, self.snapshot(), self.plane.calls), (1, "", before, []))
+
+    def test_memory_init_guides_without_side_effects(self):
+        before = self.snapshot()
         rc, out, err, factory = self.run_cli(["init"])
-        self.assertEqual(rc, 5, err)
-        self.assertEqual((out, self.snapshot(), self.plane.calls), ("", before, []))
+        self.assertEqual((rc, out, self.snapshot(), self.plane.calls), (1, "", before, []))
+        self.assertIn("repos 항목을 직접 작성", err)
         factory.assert_not_called()
 
     def test_unknown_file_kinds_precede_auth_and_writes(self):

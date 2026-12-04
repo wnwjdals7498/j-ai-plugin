@@ -210,6 +210,8 @@ def init_repo(
     workspace: str,
     templates: Path,
     today: date,
+    *,
+    forge: str = "gitea",
 ) -> LedgerConfig:
     """Plane 유지보수 프로젝트를 먼저 만든 뒤 로컬 .ledger/ 뼈대와 설정을 쓴다."""
     _ = today
@@ -237,6 +239,7 @@ def init_repo(
 
         cfg = LedgerConfig(
             method_version=METHOD_VERSION,
+            forge=forge,
             workspace=workspace,
             projects=[PlaneProject(key=key, title=title, default=True)],
         )

@@ -15,10 +15,14 @@ from typing import Any, Callable, Mapping, Optional, TextIO
 from ledger.dashboard import DashboardApp, serve
 from ledger.flows import git_toplevel
 from ledger.errors import ServiceError, UnsupportedError, redact_connection_error
-from ledger.factory import connection_env, make_forge, make_pm
+from ledger.factory import connection_env, forge_credentials, make_forge, make_pm
+from ledger.gitlab import InvalidGitLabUrl
 from ledger.hubstore import HubStore, load_registry, save_registry
 from ledger.hubsync import (
     RepoResolveError,
+    MissingForgeUrl,
+    missing_forge_url,
+    invalid_gitlab_url,
     MissingRepoEntryError,
     SyncOutcome,
     json_logger,
@@ -30,9 +34,8 @@ from ledger.hubsync import (
     register_repo,
     registration_ref,
     guard_repo_roles,
-    repo_ref,
+    hub_repo_ref,
     hub_settings,
-    _git_remote_url,
     sync_lock,
     sync_paths,
 )
@@ -90,8 +93,7 @@ def _sync(
     def adapters_for(settings: RepoSettings) -> Any:
         forge_env = connection_env(settings.forge_conn, env)
         tracker_env = connection_env(settings.tracker_conn, env)
-        forge_url = forge_env.get("FORGE_LEDGER_GITEA_URL", "").strip()
-        forge_token = forge_env.get("FORGE_LEDGER_GITEA_TOKEN", "").strip()
+        forge_url, forge_token = forge_credentials(settings.forge, forge_env)
         pm_url = tracker_env.get("FORGE_LEDGER_PLANE_URL", "").strip()
         pm_token = tracker_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip()
         workspace = settings.hub_workspace
@@ -100,7 +102,7 @@ def _sync(
         forge_key = (settings.forge, forge_url, "", bucket_name(forge_url, forge_token))
         pm_key = (settings.tracker, pm_url, workspace, bucket_name(pm_url, pm_token))
         if forge_key not in cache:
-            cache[forge_key] = make_forge("gitea" if settings.profile == "default" else settings, env)
+            cache[forge_key] = make_forge(settings.forge if settings.profile == "default" else settings, env)
         if pm_key not in cache:
             cache[pm_key] = make_pm("plane" if settings.profile == "default" else settings, env, workspace)
         return (*cache[forge_key], *cache[pm_key])
@@ -136,6 +138,7 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
     load_profiles(env)
     target = _register_target(args.repo)
     ref = None
+    missing_outcome = None
     if target is not None:
         try:
             settings = hub_settings(target, env)
@@ -144,7 +147,20 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
                 raise
         else:
             try:
-                ref = repo_ref(settings, _git_remote_url(target))
+                ref = hub_repo_ref(settings, env=env)
+            except InvalidGitLabUrl:
+                if args.repo:
+                    raise
+                missing_outcome = invalid_gitlab_url(str(target), now, json_logger(err))
+            except MissingForgeUrl:
+                outcome = missing_forge_url(str(target), settings, now, json_logger(err))
+                missing_outcome = outcome
+                if args.repo:
+                    say(_outcome_line(outcome))
+                    return 0
+            except UnsupportedError:
+                if args.repo:
+                    raise
             except RepoResolveError:
                 if args.repo or settings.profile == "default":
                     raise
@@ -158,8 +174,19 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
         if target is not None and ref is not None:
             try:
                 ref = registration_ref(store, ref, env, settings=settings, registry=registry)
-                guard_repo_roles(ref)
+                guard_repo_roles(ref, settings)
                 register_repo(store, ref, env, settings=settings)
+            except InvalidGitLabUrl:
+                if args.repo:
+                    raise
+                missing_outcome = invalid_gitlab_url(str(target), now, json_logger(err))
+                ref = None
+            except MissingForgeUrl:
+                missing_outcome = missing_forge_url(str(target), settings, now, json_logger(err))
+                if args.repo:
+                    say(_outcome_line(missing_outcome))
+                    return 0
+                ref = None
             except RepoResolveError:
                 if args.repo:
                     raise
@@ -170,10 +197,13 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
         outcomes = []
         if target is not None and ref is None:
             paths = [path for path in paths if path != str(target)]
-            outcomes.append(path_failure(str(target), now, json_logger(err)))
+            outcomes.append(missing_outcome or path_failure(str(target), now, json_logger(err)))
         outcomes.extend(_sync(store, paths, env, now, err, explicit=bool(args.repo)))
     say("\n".join(map(_outcome_line, outcomes)) if outcomes else render_text({"repos": []}))
-    return 2 if any(outcome.result == "failed" for outcome in outcomes) else 0
+    failed = [outcome for outcome in outcomes if outcome.result == "failed"]
+    if any(outcome.error_kind != "config" for outcome in failed):
+        return 2
+    return 1 if failed else 0
 
 
 def _run_status(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: TextIO) -> None:

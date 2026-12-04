@@ -35,17 +35,21 @@ hub: dev-hub
 
 
 class ConfigTest(unittest.TestCase):
-    def test_tracker_and_forge_defaults_are_not_rendered(self) -> None:
+    def test_config_rewrite_preserves_explicit_forge(self) -> None:
         base = "method_version: 1\nplane:\n  workspace: forge\n"
         cfg = load_config_text(base + "tracker: plane\nforge: gitea\n")
         self.assertEqual((cfg.tracker, cfg.forge), ("plane", "gitea"))
-        self.assertEqual(render_config(cfg), render_config(load_config_text(base)))
+        ordinary = render_config(LedgerConfig(method_version=1, workspace="forge", projects=[]))
+        self.assertNotIn("forge:", ordinary)
+        self.assertEqual(render_config(load_config_text(base)), ordinary)
+        self.assertEqual(render_config(cfg), ordinary.replace("plane:\n", "forge: gitea\nplane:\n"))
+        self.assertTrue(load_config_text(render_config(cfg)).forge_explicit)
 
     def test_unsupported_and_unknown_values(self) -> None:
         base = "method_version: 1\nplane:\n  workspace: forge\n"
+        self.assertEqual(load_config_text(base + "forge: gitlab\n").forge, "gitlab")
         for line, message in (
             ("tracker: linear", "아직 지원하지 않음: tracker: linear"),
-            ("forge: gitlab", "아직 지원하지 않음: forge: gitlab"),
             ("tracker: jira", "알 수 없는 값: tracker: jira"),
             ("forge: 3", "expected string for forge"),
             ("tracker: 3", "expected string for tracker"),

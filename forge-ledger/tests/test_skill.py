@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from ledger.secrets import find_secrets
+from ledger import cli
 from ledger.profiles import load_profiles
+from ledger.secrets import find_secrets
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugins" / "forge-ledger"
@@ -15,6 +18,41 @@ COMMANDS = PLUGIN / "commands"
 
 
 class SkillTest(unittest.TestCase):
+    def test_gitlab_guide_profile_is_loadable(self) -> None:
+        guide = (PLUGIN / "docs/gitlab.md").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "sample-repo"
+            repo.mkdir()
+            path = root / "profiles.yml"
+            path.write_text(guide.split("```yaml\n", 1)[1].split("```", 1)[0], encoding="utf-8")
+            env = {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(path)}
+            p = load_profiles(env).profiles["sample-gitlab"]
+            self.assertEqual((p.storage, p.tracker_conn.kind, p.forge_conn.kind), ("repo-ledger", "plane", "gitlab"))
+            self.assertEqual(p.forge_conn.token_env, "SAMPLE_GITLAB_READ")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = cli.main(["profile", "show", "--repo", str(repo)], env)
+            self.assertEqual((rc, err.getvalue()), (0, ""))
+            for line in (
+                "프로필: sample-gitlab (규칙)",
+                "저장 방식: repo-ledger",
+                "추적 도구: plane",
+                "저장소 도구: gitlab",
+            ):
+                self.assertIn(line, out.getvalue().splitlines())
+        self.assertIn("read_api", guide)
+        self.assertIn("ledger sync", guide)
+        for needle in ("모든 컴퓨터", "상대 HOME", "hub.sqlite3", "여러 그룹"):
+            self.assertIn(needle, guide)
+        for needle in ("failed (error)", "sync --repo <실패한 경로>", "hub-worklog.json", "XDG_STATE_HOME"):
+            self.assertIn(needle, guide)
+
+    def test_shared_hub_recovery_stops_all_writers_before_backup(self) -> None:
+        recovery = (PLUGIN / "docs/gitlab.md").read_text().split("## 저장소 충돌과 허브 복구")[1]
+        for phrase in ("같은 상태 폴더를 쓰는 모든 등록 저장소", "자동·수동 대조", "진행 중인 대조가 모두 끝난 뒤"):
+            self.assertIn(phrase, recovery.split("같은 백업 위치")[0])
+
     def test_skills_guard_storage_and_decide_accepts_memory(self) -> None:
         plan_skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         migrate_skill = (PLUGIN / "skills/ledger-migrate/SKILL.md").read_text(encoding="utf-8")
@@ -55,7 +93,7 @@ class SkillTest(unittest.TestCase):
         plugin_version = json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text())["version"]
         marketplace = json.loads((ROOT.parent / ".claude-plugin/marketplace.json").read_text())
         marketplace_plugin_version = next(p["version"] for p in marketplace["plugins"] if p["name"] == "forge-ledger")
-        self.assertEqual(plugin_version, "0.2.0")
+        self.assertEqual(plugin_version, "0.3.0")
         self.assertEqual(marketplace_plugin_version, plugin_version)
         guide = (PLUGIN / "docs/profiles.md").read_text(encoding="utf-8")
         self.assertIn("ledger profile show", guide)

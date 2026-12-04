@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any, Mapping
 from unittest.mock import patch
@@ -113,6 +113,32 @@ class HubCliTest(unittest.TestCase):
                 self.assertIn("docs/profiles.md", err)
         self.assertEqual((self.gitea.requests, self.plane.requests), ([], []))
 
+    def test_rule_only_unsupported_profiles_exit_five(self) -> None:
+        repo = self._git_repo("rule-future", "https://forge.invalid/group/repo.git")
+        profile = self._profiles([], rule=repo)
+        original = profile.read_text(encoding="utf-8").replace("    profile: memory", "    profile: future")
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        for forge in ("gitlab", "gitea"):
+            profile.write_text(original.replace("      kind: gitlab", f"      kind: {forge}"), encoding="utf-8")
+            rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+            self.assertEqual(rc, 5, err)
+            self.assertIn("Linear", err)
+
+    def test_registered_clone_with_unsupported_tracker_does_not_block_sync(self) -> None:
+        clone = self._git_repo("other-clone", "git@host:o/n.git")
+        self._write_ledger(clone)
+        for repo in (self.repo, clone):
+            rc, _, err = self._cli("sync", "--repo", str(repo))
+            self.assertEqual(rc, 0, err)
+        (clone / ".ledger" / "ledger.yml").write_text(
+            "method_version: 1\ntracker: linear\nlinear:\n  workspace: ws\n  team: APP\n"
+            "  projects:\n    - key: id\n      title: App\n",
+            encoding="utf-8",
+        )
+        rc, out, err = self._cli("sync", "--repo", str(self.repo))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("o/n gitea: ok", out)
+
     def test_mixed_registered_profiles_continue_after_future(self) -> None:
         from ledger.hubsync import sync_repo
 
@@ -205,8 +231,8 @@ class HubCliTest(unittest.TestCase):
             f"repos:\n  - path: {self.repo}\n    profile: file\n",
         )
         profile.write_text(text, encoding="utf-8")
-        file_ref = repo_ref(resolve_settings(self.repo, env, exact_root=True), "git@host:o/n.git")
-        manual_ref = repo_ref(resolve_settings(manual, env, exact_root=True), "git@host:o/manual.git")
+        file_ref = repo_ref(resolve_settings(self.repo, env, exact_root=True), "git@host:o/n.git", env=env)
+        manual_ref = repo_ref(resolve_settings(manual, env, exact_root=True), "git@host:o/manual.git", env=env)
         self.assertEqual((file_ref.tracker_workspace, manual_ref.tracker_workspace), ("forge", "standard"))
         for repo in (self.repo, manual):
             rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
@@ -312,6 +338,165 @@ repos:
         self.assertEqual(code, 0)
         data = json.loads(out)
         return {repo["repo"]: repo for repo in data["repos"]}
+
+    def test_gitea_registration_ignores_broken_nested_ssh_repo(self) -> None:
+        from ledger.hubstore import save_registry
+
+        other = self._git_repo("broken", "ssh://forge.invalid/parent/o/r.git")
+        self._write_ledger(other)
+        (other / ".ledger" / "ledger.yml").write_text("plane: [broken")
+        save_registry(self.state_dir, [str(other)])
+        target = self._git_repo("target", "ssh://forge.invalid/o/r.git")
+        rc, out, err = self._cli("sync", "--repo", str(target))
+        self.assertEqual((rc, out), (0, "o/r gitea: ok\n"), err)
+        self.assertEqual(load_registry(self.state_dir), [str(other), str(target)])
+
+    def test_explicit_switch_ignores_distinct_nested_gitlab_repo(self) -> None:
+        from ledger.hubstore import HubStore, save_registry
+
+        for label, remote in (
+            ("scp", "forge.invalid:parent/o/r.git"),
+            ("http", "https://forge.invalid/install/parent/o/r.git"),
+        ):
+            with self.subTest(remote=remote):
+                state = self.tmp / ("state-" + label)
+                env = {
+                    **self.env,
+                    "FORGE_LEDGER_STATE_DIR": str(state),
+                    "FORGE_LEDGER_GITLAB_URL": "https://forge.invalid/install",
+                }
+                target = self._git_repo("target-" + label, "forge.invalid:o/r.git")
+                self.assertEqual(self._cli("sync", "--repo", str(target), env=env)[0], 0)
+                store = HubStore(state)
+                [previous] = store.repos()
+                other = self._git_repo("nested-" + label, remote)
+                gitlab = LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[])
+                for repo in (target, other):
+                    save_config(gitlab, repo / ".ledger" / "ledger.yml")
+                save_registry(state, [str(target), str(other)])
+                rc, out, err = self._cli("sync", "--repo", str(target), env=env)
+                self.assertEqual((rc, out), (0, "o/r gitlab: skipped (no_token)\n"), err)
+                [current] = store.repos()
+                self.assertEqual((current.id, current.forge), (previous.id, "gitlab"))
+
+    def test_invalid_gitlab_url_fails_only_affected_sync_path(self) -> None:
+        from ledger.hubstore import save_registry
+
+        bad = self._git_repo("bad-url", "https://forge.invalid/lab/group/repo.git")
+        save_config(
+            LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[]), bad / ".ledger" / "ledger.yml"
+        )
+        save_registry(self.state_dir, [str(bad), str(self.repo)])
+        env = {
+            **self.env,
+            "HOME": str(self.tmp),
+            "FORGE_LEDGER_GITLAB_URL": "private-marker",
+            "FORGE_LEDGER_GITLAB_TOKEN": secrets.token_hex(),
+        }
+        rc, out, err = self._cli("sync", "--repo", str(bad), env=env)
+        with self.subTest(explicit=True):
+            self.assertEqual((rc, out, err), (1, "", "설정 오류: FORGE_LEDGER_GITLAB_URL\n"))
+        profile = self.tmp / "profiles.yml"
+        profile.write_text(
+            "profiles:\n  named:\n    storage: repo-ledger\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitlab\n"
+            "      url: private-marker\n      token_env: SAMPLE_READ\n"
+            f"rules:\n  - path: {bad}\n    profile: named\n"
+        )
+        env.update({"FORGE_LEDGER_PROFILES_FILE": str(profile), "SAMPLE_READ": secrets.token_hex()})
+        del env["FORGE_LEDGER_GITLAB_URL"]
+        for cwd in (self.tmp, bad):
+            with self.subTest(cwd=cwd.name):
+                rc, out, err = self._cli("sync", env=env, cwd=cwd)
+                self.assertEqual(rc, 1)
+                self.assertIn(f"{bad} gitlab: failed (config)", out)
+                self.assertIn("o/n gitea: ok", out)
+                self.assertNotIn("private-marker", out + err)
+
+    def test_full_sync_source_failure_outranks_config_error(self) -> None:
+        from ledger.hubstore import save_registry
+
+        bad = self._git_repo("bad-url-mixed", "https://forge.invalid/lab/group/repo.git")
+        save_config(
+            LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[]), bad / ".ledger" / "ledger.yml"
+        )
+        save_registry(self.state_dir, [str(bad), str(self.repo)])
+        env = {
+            **self.env,
+            "HOME": str(self.tmp),
+            "FORGE_LEDGER_GITLAB_URL": "private-marker",
+            "FORGE_LEDGER_GITLAB_TOKEN": secrets.token_hex(),
+        }
+        self.gitea.status_queue = [401] * 4
+        rc, out, err = self._cli("sync", env=env)
+        self.assertEqual(rc, 2, err)
+        self.assertIn(f"{bad} gitlab: failed (config)", out)
+        self.assertIn("o/n gitea: failed (auth)", out)
+        self.assertNotIn("private-marker", out + err)
+
+    def test_missing_gitlab_url_skips_before_registration(self) -> None:
+        from ledger.hubstore import HubStore, save_registry
+
+        repo = self._git_repo("gitlab-missing", "https://forge.invalid/lab/Group/Repo.git")
+        config = LedgerConfig(
+            method_version=1, workspace="ws", forge="gitlab", projects=[PlaneProject("APP", "Project", True)]
+        )
+        save_config(config, repo / ".ledger" / "ledger.yml")
+        env = {**self.env, "HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+        for registered in (False, True):
+            if registered:
+                store = HubStore(self.state_dir)
+                store.upsert_repo("Group", "Repo", str(repo), "ws", forge="gitlab")
+                save_registry(self.state_dir, [str(repo)])
+            before = load_registry(self.state_dir)
+            with patch("ledger.hubcli.make_forge") as forge, patch("ledger.hubcli.make_pm") as pm:
+                rc, out, err = self._cli("sync", "--repo", str(repo), env=env)
+            self.assertEqual(rc, 0)
+            self.assertIn("gitlab: skipped (no_token)", out)
+            event = json.loads(err)
+            self.assertEqual(
+                (event["source"], event["result"], event["correlation_id"], event["api_calls"]),
+                ("gitlab", "skipped", "", 0),
+            )
+            self.assertEqual(load_registry(self.state_dir), before)
+            forge.assert_not_called()
+            pm.assert_not_called()
+
+    def test_linear_gitlab_https_without_url_is_unsupported(self) -> None:
+        repo = self._git_repo("linear-http", "https://forge.invalid/group/repo.git")
+        profile = self._profiles([(repo, "future")])
+        env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+        self.assertEqual(rc, 5, err)
+        self.assertIn("Linear", err)
+        subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True, capture_output=True)
+        rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+        self.assertEqual(rc, 5, err)
+
+    def test_missing_gitlab_url_does_not_stop_other_registered_repos(self) -> None:
+        from ledger.hubstore import HubStore, save_registry
+
+        bad = self._git_repo("missing-cwd", "https://forge.invalid/lab/group/repo.git")
+        save_config(
+            LedgerConfig(
+                method_version=1, workspace="ws", forge="gitlab", projects=[PlaneProject("APP", "Project", True)]
+            ),
+            bad / ".ledger" / "ledger.yml",
+        )
+        env = {**self.env, "HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo), env=env)[0], 0)
+        store = HubStore(self.state_dir)
+        store.upsert_repo("group", "repo", str(bad), "ws", forge="gitlab")
+        save_registry(self.state_dir, [str(bad), str(self.repo)])
+        self.gitea.requests.clear()
+        rc, out, err = self._cli("sync", env=env, cwd=bad)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"{bad} gitlab: skipped (no_token)", out)
+        self.assertIn("o/n gitea: ok", out)
+        self.assertTrue(self.gitea.requests)
+        self.assertEqual(load_registry(self.state_dir), [str(bad), str(self.repo)])
+        events = [json.loads(line) for line in err.splitlines()]
+        self.assertEqual(sum(event["source"] == "gitlab" for event in events), 1)
 
     def test_status_empty_message(self) -> None:
         code, out, err = self._cli("status")
@@ -507,6 +692,453 @@ repos:
                     "sync", "--repo", str(repo), env={**env, "FORGE_LEDGER_PROFILES_FILE": str(path)}
                 )
                 self.assertEqual((rc, err.strip()), (1, "지원하지 않는 저장소 역할"))
+
+    def test_restored_forge_must_match_settings(self) -> None:
+        from ledger.hubstore import HubStore, save_registry
+
+        repo = self._git_repo("stored-forge", "git@host:o/stored-forge.git")
+        store = HubStore(self.state_dir)
+        store.upsert_repo("o", "stored-forge", str(repo), "", forge="gitlab", tracker="plane")
+        save_registry(self.state_dir, [str(repo)])
+        before_rows, before_registry = store.repos(), load_registry(self.state_dir)
+        env = {**self.env, "HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "absent.yml")}
+        with patch("ledger.hubcli.make_forge") as forge, patch("ledger.hubcli.make_pm") as pm:
+            mismatch_rc, _, mismatch_err = self._cli("sync", "--repo", str(repo), env=env)
+        adapters_created = forge.mock_calls + pm.mock_calls
+        self.assertEqual((mismatch_rc, mismatch_err.strip()), (1, "지원하지 않는 저장소 역할"))
+        self.assertEqual(
+            (store.repos(), load_registry(self.state_dir), adapters_created), (before_rows, before_registry, [])
+        )
+        store.upsert_repo("o", "n", str(self.repo), "forge")
+        save_registry(self.state_dir, [str(repo), str(self.repo)])
+        rc, out, _ = self._cli("sync", env=env)
+        self.assertEqual(rc, 2)
+        self.assertIn(f"{repo} -: failed", out)
+        self.assertIn("o/n gitea: ok", out)
+        self.assertEqual(store.find_repo_by_path(str(repo)), before_rows[0])
+        self.assertEqual(load_registry(self.state_dir), [str(repo), str(self.repo)])
+
+    def test_default_gitlab_sync_round_trip(self) -> None:
+        from tests.gitlab_fake import FakeGitLab
+
+        fake = FakeGitLab()
+        self.addCleanup(fake.close)
+        repo = self._git_repo("gitlab", "git@host:o/n.git")
+        save_config(
+            LedgerConfig(
+                method_version=1, workspace="forge", forge="gitlab", projects=[PlaneProject("HUB", "허브", True)]
+            ),
+            repo / ".ledger" / "ledger.yml",
+        )
+        base = "/api/v4/projects/o%2Fn"
+        fake.respond(base, 200, {"path_with_namespace": "o/n", "default_branch": "main", "web_url": ""})
+        for suffix in (
+            "issues?state=opened&scope=all&page=1&per_page=50",
+            "merge_requests?state=opened&scope=all&page=1&per_page=50",
+            "pipelines?order_by=id&sort=desc&page=1&per_page=50",
+        ):
+            fake.respond(base + "/" + suffix, 200, [])
+        env = {
+            **self.env,
+            "HOME": str(self.tmp),
+            "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "absent.yml"),
+            "FORGE_LEDGER_GITLAB_URL": fake.base_url,
+            "FORGE_LEDGER_GITLAB_TOKEN": fake.token,
+        }
+        rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+        self.assertEqual(rc, 0, err)
+        row = self._status()["o/n"]
+        self.assertEqual((rc, row["sources"]["gitlab"]["state"], row["sources"]["plane"]["state"]), (0, "ok", "ok"))
+        self.assertEqual((fake.auth_matches, fake.user_requests, self.gitea.requests), (True, 0, []))
+
+    def test_named_gitlab_sync_isolates_credentials(self) -> None:
+        from ledger.hubstore import HubStore, save_registry
+        from tests.gitlab_fake import FakeGitLab
+
+        for shared in (False, True):
+            with self.subTest(shared=shared):
+                first, other, decoy = FakeGitLab(), FakeGitLab(), FakeGitLab()
+                for server in (first, other, decoy):
+                    self.addCleanup(server.close)
+                second = first if shared else other
+                repos = [self._git_repo(f"isolation-{shared}-{i}", f"git@host:group/repo{i}.git") for i in range(3)]
+                projects = [f"group/repo{i}" for i in range(3)]
+                tokens = [secrets.token_hex() for _ in repos]
+                first.expected_tokens[projects[0]] = tokens[0]
+                second.expected_tokens[projects[1]] = tokens[1]
+                profile = self.tmp / f"isolation-{shared}.yml"
+                text = "profiles:\n"
+                for index, server in enumerate((first, second, decoy)):
+                    text += (
+                        f"  p{index}:\n    storage: repo-ledger\n    worklog: off\n"
+                        f"    tracker:\n      kind: plane\n    forge:\n      kind: gitlab\n"
+                        f"      url: {server.base_url}\n      token_env: TOKEN_{index}\n"
+                    )
+                text += "rules:\n"
+                for index, repo in enumerate(repos):
+                    save_config(
+                        LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[]),
+                        repo / ".ledger" / "ledger.yml",
+                    )
+                    text += f"  - path: {repo}\n    profile: p{index}\n"
+                profile.write_text(text, encoding="utf-8")
+                for index, server in enumerate((first, second)):
+                    base = f"/api/v4/projects/group%2Frepo{index}"
+                    stamp = "2026-01-02T03:04:05Z"
+                    server.respond(base, 200, {"path_with_namespace": projects[index], "default_branch": f"b{index}"})
+                    server.respond(
+                        base + "/issues?state=opened&scope=all&page=1&per_page=50",
+                        200,
+                        [{"iid": index + 1, "title": f"issue{index}", "created_at": stamp}],
+                    )
+                    server.respond(
+                        base + "/merge_requests?state=opened&scope=all&page=1&per_page=50",
+                        200,
+                        [{"iid": index + 1, "title": f"pull{index}", "created_at": stamp}],
+                    )
+                    server.respond(
+                        base + "/pipelines?order_by=id&sort=desc&page=1&per_page=50",
+                        200,
+                        [
+                            {
+                                "id": index + 1,
+                                "status": "success",
+                                "source": "web",
+                                "sha": "abc",
+                                "ref": "refs/merge-requests/1/head",
+                                "created_at": stamp,
+                            }
+                        ],
+                    )
+                state_dir = self.tmp / f"state-{shared}"
+                save_registry(state_dir, [str(repo) for repo in repos])
+                env = {
+                    **self.env,
+                    "HOME": str(self.tmp),
+                    "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                    "FORGE_LEDGER_STATE_DIR": str(state_dir),
+                    "TOKEN_0": tokens[0],
+                    "TOKEN_1": tokens[1],
+                    "FORGE_LEDGER_GITLAB_URL": decoy.base_url,
+                    "FORGE_LEDGER_GITLAB_TOKEN": decoy.token,
+                }
+                rc, out, err = self._cli("sync", env=env)
+                self.assertGreater(second.accepted_by_project.get(projects[1], 0), 0)
+                self.assertEqual(rc, 0, err)
+                self.assertIn("group/repo2 gitlab: skipped (no_token)", out)
+                self.assertEqual((first.foreign_requests, second.foreign_requests, decoy.paths), (0, 0, []))
+                self.assertGreater(
+                    min(first.accepted_by_project[projects[0]], second.accepted_by_project[projects[1]]), 0
+                )
+                store = HubStore(state_dir)
+                registered = {row.name: row for row in store.repos()}
+                for index in range(2):
+                    row = registered[f"repo{index}"]
+                    for kind, key, field, value in (
+                        ("repo", projects[index], "default_branch", f"b{index}"),
+                        ("issue", str(index + 1), "title", f"issue{index}"),
+                        ("pull", str(index + 1), "title", f"pull{index}"),
+                        ("ci_run", str(index + 1), "run_id", index + 1),
+                    ):
+                        [entity] = store.entities(row.id, kind)
+                        self.assertEqual((entity.ext_key, entity.attrs[field]), (key, value))
+
+    def test_gitlab_partial_preserves_failed_kind(self) -> None:
+        from ledger.hubstore import HubStore
+        from ledger.hubsync import sync_repo
+        from tests.gitlab_fake import FakeGitLab
+
+        kinds = ("repo", "issue", "pull", "ci_run")
+        for failure in (*kinds, "all", "auxiliary", "empty_project"):
+            with self.subTest(failure=failure):
+                fake = FakeGitLab()
+                self.addCleanup(fake.close)
+                repo = self._git_repo("partial-" + failure, "git@host:group/repo.git")
+                save_config(
+                    LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[]),
+                    repo / ".ledger" / "ledger.yml",
+                )
+                state = self.tmp / ("partial-state-" + failure)
+                env = {
+                    **self.env,
+                    "HOME": str(self.tmp),
+                    "FORGE_LEDGER_STATE_DIR": str(state),
+                    "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "absent.yml"),
+                    "FORGE_LEDGER_GITLAB_URL": fake.base_url,
+                    "FORGE_LEDGER_GITLAB_TOKEN": fake.token,
+                }
+                base = "/api/v4/projects/group%2Frepo"
+                paths = {
+                    "repo": base,
+                    "issue": base + "/issues?state=opened&scope=all&page=1&per_page=50",
+                    "pull": base + "/merge_requests?state=opened&scope=all&page=1&per_page=50",
+                    "ci_run": base + "/pipelines?order_by=id&sort=desc&page=1&per_page=50",
+                }
+                stamp = "2026-01-02T03:04:05Z"
+
+                def queue(version: int, failed: str) -> None:
+                    branch = failed == "auxiliary" and version == 2
+                    data = {
+                        "repo": {
+                            "path_with_namespace": "group/repo",
+                            "default_branch": f"branch-{version}",
+                            "web_url": fake.base_url,
+                        },
+                        "issue": [{"iid": version, "title": f"issue-{version}", "created_at": stamp}],
+                        "pull": [{"iid": version, "title": f"pull-{version}", "created_at": stamp}],
+                        "ci_run": [
+                            {
+                                "id": version,
+                                "status": "success",
+                                "source": "web",
+                                "sha": "abc",
+                                "ref": "topic" if branch else "refs/merge-requests/1/head",
+                                "created_at": stamp,
+                            }
+                        ],
+                    }
+                    if failed == "empty_project":
+                        data["repo"] = {}
+                    for kind in kinds:
+                        bad = failed in (kind, "all") or (failed == "auxiliary" and kind == "pull")
+                        fake.respond(paths[kind], 403 if bad else 200, {} if bad else data[kind])
+                    if branch:
+                        fake.respond(base + "/pipelines?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [])
+                        fake.respond(paths["pull"], 403, {})
+
+                def rows() -> dict[str, dict[str, object]]:
+                    store = HubStore(state)
+                    [registered] = store.repos()
+                    return {
+                        kind: {row.ext_key: row.attrs for row in store.entities(registered.id, kind)} for kind in kinds
+                    }
+
+                queue(1, "")
+                rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+                self.assertEqual(rc, 0, err)
+                before = rows()
+                queue(2, failure)
+                before_calls = len(fake.paths)
+                outcomes = []
+
+                def capture(*args, **kwargs):
+                    result = sync_repo(*args, **kwargs)
+                    outcomes.extend(result)
+                    return result
+
+                with patch("ledger.hubsync.sync_repo", side_effect=capture):
+                    partial_rc, _, err = self._cli("sync", "--repo", str(repo), env=env)
+                [event] = [json.loads(line) for line in err.splitlines()]
+                self.assertEqual((event["result"], partial_rc), ("failed", 2) if failure == "all" else ("partial", 0))
+                error_kind = "error" if failure == "empty_project" else "auth"
+                [outcome] = outcomes
+                self.assertEqual(
+                    (outcome.result, outcome.error_kind, outcome.api_calls),
+                    (event["result"], error_kind, event["api_calls"]),
+                )
+                self.assertEqual(
+                    (outcome.api_calls, len(fake.paths) - before_calls),
+                    (6, 6) if failure == "auxiliary" else (4, 4),
+                )
+                [registered] = HubStore(state).repos()
+                if failure == "empty_project":
+                    self.assertEqual((registered.default_branch, registered.html_url), ("branch-1", fake.base_url))
+                run = HubStore(state).last_run(registered.id, "forge")
+                assert run is not None
+                self.assertEqual((run.error_kind, run.api_calls), (error_kind, event["api_calls"]))
+                after = rows()
+
+                def expected(version: int) -> dict[str, dict[str, object]]:
+                    return {
+                        "repo": {
+                            "group/repo": {
+                                "full_name": "group/repo",
+                                "default_branch": f"branch-{version}",
+                                "html_url": fake.base_url,
+                            }
+                        },
+                        "issue": {
+                            str(version): {
+                                "number": version,
+                                "title": f"issue-{version}",
+                                "labels": [],
+                                "created_at": stamp,
+                            }
+                        },
+                        "pull": {
+                            str(version): {
+                                "number": version,
+                                "title": f"pull-{version}",
+                                "draft": False,
+                                "created_at": stamp,
+                            }
+                        },
+                        "ci_run": {
+                            str(version): {
+                                "run_id": version,
+                                "run_number": version,
+                                "event": "web",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "workflow": "",
+                                "ref": "refs/merge-requests/1/head",
+                                "head_sha": "abc",
+                                "pull_numbers": [1],
+                                "started_at": stamp,
+                            }
+                        },
+                    }
+
+                old, new = expected(1), expected(2)
+                self.assertEqual(before, old)
+                preserved = (
+                    set(kinds) if failure == "all" else ({"pull", "ci_run"} if failure == "auxiliary" else {failure})
+                )
+                expected_rows_by_kind = {kind: old[kind] if kind in preserved else new[kind] for kind in kinds}
+                if failure == "empty_project":
+                    expected_rows_by_kind["repo"] = old["repo"]
+                self.assertEqual(after, expected_rows_by_kind)
+
+    def test_gitlab_memory_and_factory_errors(self) -> None:
+        from ledger.errors import ServiceError
+        from ledger.hubstore import HubStore, save_registry
+        from ledger.hubsync import sync_paths
+        from tests.gitlab_fake import FakeGitLab
+        from datetime import datetime, timezone
+
+        gitlab = FakeGitLab()
+        self.addCleanup(gitlab.close)
+        bad = self._git_repo("factory-bad", "git@host:o/bad.git")
+        good = self._git_repo("factory-good", "git@host:o/good.git")
+
+        def gitlab_profiles(entries, *, rule=None):
+            path = self._profiles(entries, rule=rule)
+            text = path.read_text(encoding="utf-8").replace("kind: gitea", "kind: gitlab")
+            path.write_text(text.replace("forge: gitea", "forge: gitlab"), encoding="utf-8")
+            return path
+
+        profile = gitlab_profiles([(bad, "memory"), (good, "memory")])
+        env = {
+            **self.env,
+            "HOME": str(self.tmp),
+            "FORGE_LEDGER_PROFILES_FILE": str(profile),
+            "FORGE_LEDGER_GITLAB_URL": gitlab.base_url,
+            "FORGE_LEDGER_GITLAB_TOKEN": gitlab.token,
+        }
+        base = "/api/v4/projects/o%2Fgood"
+        for _ in range(3):
+            stamp = "2026-01-02T03:04:05Z"
+            gitlab.respond(base, 200, {"path_with_namespace": "o/good", "default_branch": "policy-branch"})
+            gitlab.respond(
+                base + "/issues?state=opened&scope=all&page=1&per_page=50",
+                200,
+                [{"iid": 4, "title": "policy-issue", "created_at": stamp}],
+            )
+            gitlab.respond(
+                base + "/merge_requests?state=opened&scope=all&page=1&per_page=50",
+                200,
+                [{"iid": 5, "title": "policy-pull", "created_at": stamp}],
+            )
+            gitlab.respond(
+                base + "/pipelines?order_by=id&sort=desc&page=1&per_page=50",
+                200,
+                [
+                    {
+                        "id": 6,
+                        "status": "success",
+                        "source": "web",
+                        "sha": "abc",
+                        "ref": "refs/merge-requests/5/head",
+                        "created_at": stamp,
+                    }
+                ],
+            )
+        original = factory.make_forge
+
+        def select(settings, supplied):
+            if settings.repo.root == bad:
+                raise ServiceError("test error")
+            return original(settings, supplied)
+
+        save_registry(self.state_dir, [str(bad), str(good)])
+        with patch("ledger.hubcli.make_forge", side_effect=select):
+            explicit_rc, _, _ = self._cli("sync", "--repo", str(bad), env=env)
+            all_rc, out, _ = self._cli("sync", env=env)
+        self.assertEqual((explicit_rc, all_rc), (1, 2))
+        self.assertIn("o/good gitlab: ok", out)
+        self.assertIn(f"{bad} -: failed", out)
+        self.assertFalse((good / ".ledger").exists())
+        policy_store = HubStore(self.state_dir)
+        registered = {row.name: row for row in policy_store.repos()}
+        self.assertEqual(set(registered), {"bad", "good"})
+        for kind, key, field, value in (
+            ("repo", "o/good", "default_branch", "policy-branch"),
+            ("issue", "4", "title", "policy-issue"),
+            ("pull", "5", "title", "policy-pull"),
+            ("ci_run", "6", "run_id", 6),
+        ):
+            self.assertEqual(policy_store.entities(registered["bad"].id, kind), [])
+            [entity] = policy_store.entities(registered["good"].id, kind)
+            self.assertEqual((entity.ext_key, entity.attrs[field]), (key, value))
+
+        rule = self._git_repo("rule-only", "git@host:o/rule.git")
+        gitlab_profiles([], rule=rule)
+        before = self._snapshot((rule, self.state_dir))
+        self.gitea.requests.clear()
+        self.plane.requests.clear()
+        gitlab.paths.clear()
+        rule_rc, _, _ = self._cli("sync", "--repo", str(rule), env=env)
+        self.assertEqual(rule_rc, 1)
+        self.assertEqual(
+            (self._snapshot((rule, self.state_dir)), self.gitea.requests, self.plane.requests, gitlab.paths),
+            (before, [], [], []),
+        )
+        with patch("ledger.hubcli.make_forge", side_effect=ServiceError("test error")):
+            default_rc, _, _ = self._cli("sync", "--repo", str(self.repo), env=env)
+        self.assertEqual(default_rc, 1)
+
+        gitlab_profiles([(bad, "memory"), (good, "memory")])
+        store = HubStore(self.tmp / "injected-state")
+
+        def now():
+            return datetime.now(timezone.utc)
+
+        def adapters(settings):
+            if settings.repo.root == bad:
+                raise ServiceError("test error")
+            return original(settings, env)[0], gitlab.base_url, None, ""
+
+        outcomes = sync_paths(
+            store,
+            [str(bad), str(good)],
+            lambda: (None, ""),
+            lambda workspace: (None, ""),
+            now,
+            lambda event: None,
+            env=env,
+            adapters_for=adapters,
+        )
+        self.assertEqual((outcomes[0].result, outcomes[1].result), ("failed", "ok"))
+        self.assertEqual(outcomes[1].repo, "o/good")
+
+        def forge_settings(settings):
+            if settings.repo.root == bad:
+                raise ServiceError("test error")
+            return original(settings, env)
+
+        outcomes = sync_paths(
+            HubStore(self.tmp / "settings-factory-state"),
+            [str(bad), str(good)],
+            lambda: (None, ""),
+            lambda workspace: (None, ""),
+            now,
+            lambda event: None,
+            env=env,
+            make_forge_settings=forge_settings,
+            make_pm_settings=lambda settings: (None, ""),
+        )
+        self.assertEqual((outcomes[0].result, outcomes[1].result), ("failed", "ok"))
+        self.assertEqual(outcomes[1].repo, "o/good")
 
     def test_sync_cache_separates_credentials(self) -> None:
         from dataclasses import replace
@@ -706,7 +1338,7 @@ repos:
         missing = str(self.repo)
         [row] = store.repos()
         previous = [store.last_source_id(row.id, role) for role in ("forge", "tracker")]
-        with sqlite3.connect(store.path) as conn:
+        with closing(sqlite3.connect(store.path)) as conn:
             source_count = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
         shutil.rmtree(self.repo)
         save_registry(self.state_dir, [missing, str(good)])
@@ -732,7 +1364,7 @@ repos:
         self.assertEqual(rc, 0, err)
         self.assertIn("o/good gitea: ok", out)
         self.assertEqual([store.last_source_id(row.id, role) for role in ("forge", "tracker")], previous)
-        with sqlite3.connect(store.path) as conn:
+        with closing(sqlite3.connect(store.path)) as conn:
             after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
         self.assertEqual(after, source_count)
         self.assertTrue(self.gitea.requests)
