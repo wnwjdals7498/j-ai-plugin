@@ -1,9 +1,9 @@
 # Windows 네이티브 지원 설계 (방식 A)
 
 - 작성일: 2026-12-04
-- 상태: 초안(추천안 적용, 사용자 승인 전)
+- 상태: 초안(사용자 승인 전)
 - 앞선 설계: `2026-12-01-linear-gitlab-adapters-design.md`(D40~D83). 결정 번호를 D84부터 잇는다
-- 코드 기준: `feat/linear-gitlab-stage3` `8910890`(3단계 GitLab 읽기까지). 이 문서의 `파일:줄`은 모두 이 커밋이다. 구현자 점검으로 더한 곳(D96~D99, 6.10절)의 줄은 `c4d3ccd`에서 확인했다
+- 코드 기준: `feat/linear-gitlab-stage3` `8910890`(3단계 GitLab 읽기까지). 이 문서의 `파일:줄`은 모두 이 커밋이다. 구현자 점검으로 더한 곳(D96~D99, 6.10절)의 줄은 `c4d3ccd`, 6.8절의 줄은 `6653713`에서 확인했다
 
 표기
 
@@ -73,7 +73,7 @@
 
 | 방식 | 내용 | 장점 | 단점 |
 |---|---|---|---|
-| **A (채택, 이번 버전)** | Git for Windows를 전제로, 훅과 Bash 도구 명령은 Linux처럼 bash에서 돈다. Windows에서 막히는 곳(Python 실행, 잠금, 경로, 인코딩·줄바꿈, 프로세스 분리, 권한 안내)만 고친다 | 훅·명령 문자열과 `CLAUDE_ENV_FILE` 내보내기를 Linux와 함께 쓴다(F3·F8). Linux와 같은 코드 경로가 대부분이라 회귀 위험이 작다 | Git for Windows가 없으면 동작하지 않는다(F9). PowerShell 도구로 명령을 돌리면 실패할 수 있다 |
+| **A (채택, 이번 버전)** | Git for Windows를 전제로, 훅과 Bash 도구 명령은 Linux처럼 bash에서 돈다. Windows에서 막히는 곳(Python 실행, 잠금, 경로, 인코딩·줄바꿈, 프로세스 분리, 권한)만 고친다 | 훅·명령 문자열과 `CLAUDE_ENV_FILE` 내보내기를 Linux와 함께 쓴다(F3·F8). Linux와 같은 코드 경로가 대부분이라 회귀 위험이 작다 | Git for Windows가 없으면 동작하지 않는다(F9). PowerShell 도구로 명령을 돌리면 실패할 수 있다 |
 | B (다음 버전) | Git Bash 없이 PowerShell만으로도 동작 | 설치 전제가 가장 적다 | 훅 명령 하나가 sh와 PowerShell을 함께 만족해야 하고, `CLAUDE_ENV_FILE`을 못 쓰며 URL 값이 PowerShell 명령에 전달되지 않는다(F8). 연결 설정 전달 방식부터 다시 설계해야 한다 |
 | C | A를 먼저 하고, 필요해지면 B | A와 같다 | B를 할지 정하지 않은 채 남는다 |
 
@@ -85,18 +85,18 @@
 |---|---|---|
 | D84 | forge-ledger를 Windows 11 네이티브 Claude Code에서 지원한다. 범위는 훅 3개, `ledger.py` 전체 명령, 대시보드, 4단계 터미널 실행기·`auth linear login`의 바탕이다 | 사용자 결정 |
 | D85 | 방식 A(Git for Windows 전제)를 이번 버전에, 방식 B(PowerShell만)를 다음 버전에 한다. 이번 문서는 B를 설계하지 않는다 | 사용자 결정 |
-| D86 | Linux 동작 불변, 동결 파일 불변, Python 3.9~3.13, 표준 라이브러리만. Windows용 분기는 `os.name == "nt"`(또는 같은 뜻의 검사)일 때만 탄다. 플랫폼 차이를 없애는 변경(`os.O_BINARY`처럼 POSIX에서 0인 값, `newline="\n"`처럼 POSIX 기본과 같은 값)만 분기 없이 둔다. D96(추천안 적용, 사용자 확인 전)의 줄바꿈 규칙도 분기 없이 두며 LF 파일의 결과는 같다(변경 이유: 줄바꿈은 플랫폼이 아니라 파일의 상태를 따른다) | 사용자 결정 |
-| D87 | 버전: 0.3.0 = 3단계 GitLab 읽기, 0.4.0 = Windows A, 0.5.0 = 4단계 Linear, 0.6.0 = Windows B. `P/.claude-plugin/plugin.json`의 `version`과 `.claude-plugin/marketplace.json`의 forge-ledger 항목 `version`을 함께 올린다. 0.4.0 완료 조건에는 "GitHub Actions Windows 작업 통과"가 들어간다(D95에 따라 더함. D95는 사용자 확인 전) | 사용자 결정 |
+| D86 | Linux 동작 불변, 동결 파일 불변, Python 3.9~3.13, 표준 라이브러리만. Windows용 분기는 `os.name == "nt"`(또는 같은 뜻의 검사)일 때만 탄다. 플랫폼 차이를 없애는 변경(`os.O_BINARY`처럼 POSIX에서 0인 값, `newline="\n"`처럼 POSIX 기본과 같은 값)만 분기 없이 둔다. D96의 줄바꿈 규칙도 분기 없이 두며(분기 여부는 설계 판단, 12절) LF 파일의 결과는 같다(변경 이유: 줄바꿈은 플랫폼이 아니라 파일의 상태를 따른다) | 사용자 결정 |
+| D87 | 버전: 0.3.0 = 3단계 GitLab 읽기, 0.4.0 = Windows A, 0.5.0 = 4단계 Linear, 0.6.0 = Windows B. `P/.claude-plugin/plugin.json`의 `version`과 `.claude-plugin/marketplace.json`의 forge-ledger 항목 `version`을 함께 올린다. 0.4.0 완료 조건에는 "GitHub Actions Windows 작업 통과"가 들어간다(D95에 따라 더함) | 사용자 결정 |
 | D88 | Python은 POSIX `sh` 래퍼 하나로 실행한다(6.1절). Linux·macOS에서는 바로 `exec python3`, Windows(Git Bash)에서는 `FORGE_LEDGER_PYTHON` → `python3` → `py -3` → `python` 순으로 **실제로 3.9 이상이 도는 것**을 고른다. 훅 3개와 명령·스킬·안내 문서가 모두 이 래퍼를 거친다 | 설계 판단 |
 | D89 | 파일 잠금은 한 곳의 플랫폼 잠금으로 모은다. POSIX는 지금의 `fcntl.flock` 그대로, Windows는 `msvcrt.locking` 1바이트 잠금. 잠금을 잡지 못했을 때 잠금 없이 계속하는 경로를 Windows에 새로 만들지 않는다 | 설계 판단 |
-| D90 | Windows 기본 위치: 프로필 파일 `%APPDATA%\forge-ledger\profiles.yml`, 상태 폴더 `%LOCALAPPDATA%\forge-ledger\`(이전 매니페스트는 그 아래 `migrations\`). `FORGE_LEDGER_PROFILES_FILE`·`FORGE_LEDGER_STATE_DIR`·`XDG_CONFIG_HOME`·`XDG_STATE_HOME`이 있으면 지금 순서대로 우선한다. Windows에서 `HOME`은 위치 결정에 쓰지 않고, `~`는 `USERPROFILE`로 푼다 | 추천안 적용(사용자 확인 전) |
+| D90 | Windows 기본 위치: 프로필 파일 `%APPDATA%\forge-ledger\profiles.yml`, 상태 폴더 `%LOCALAPPDATA%\forge-ledger\`(이전 매니페스트는 그 아래 `migrations\`). `FORGE_LEDGER_PROFILES_FILE`·`FORGE_LEDGER_STATE_DIR`·`XDG_CONFIG_HOME`·`XDG_STATE_HOME`이 있으면 지금 순서대로 우선한다. Windows에서 `HOME`은 위치 결정에 쓰지 않고, `~`는 `USERPROFILE`로 푼다. 위치를 바꾸는 방법은 8절 안내에 예시와 함께 적는다(변경 이유: 사용자가 기본 위치 + 변경 가능을 골랐다) | 사용자 결정(C) |
 | D91 | Windows에서 표준 입출력은 UTF-8·LF로, `git` 출력은 UTF-8로 읽는다. 모든 파일 쓰기는 줄바꿈 번역 없이 LF로 쓰고, `os.open`에는 `os.O_BINARY`를 더한다. 결과: Windows에서 새로 쓴 파일 바이트가 Linux와 같다. 사용자 저장소의 기존 파일은 D96이 우선한다(변경 이유: CRLF 체크아웃을 LF로 바꾸지 않는다) | 설계 판단 |
 | D92 | 저장소 최상위 `.gitattributes`에 forge-ledger 폴더를 LF로 체크아웃하는 규칙을 더한다 | 설계 판단 |
-| D93 | Windows에서 0600·0700 모드는 효력이 없음을 받아들인다. ACL을 직접 바꾸지 않고, 기본 상태 폴더를 사용자 프로필 안(`%LOCALAPPDATA%`)에 두어 Windows 기본 ACL에 맡긴다. 상태 폴더가 사용자 프로필 밖이면 `profile show`가 경고하고 안내에 한계를 적는다 | 추천안 적용(사용자 확인 전) |
+| D93 | Windows에서는 0600·0700을 주는 파일·폴더에 `ctypes`(advapi32)로 상속을 끊은 DACL(현재 사용자 SID 한 항목, 전체 권한)을 적용하고 다시 읽어 확인한다. 적용·확인이 실패해도 쓰기는 막지 않고 경고한다(토큰 파일도 경고 후 저장). Linux 경로는 바뀌지 않는다(6.8절) (변경 이유: 사용자가 기본 ACL에 맡기는 안 대신 본인 전용 ACL 적용을 골랐다) | 사용자 결정(B) |
 | D94 | PreToolUse 훅에 `"onFailure": "continue"`를 명시한다. Linux에서 지금과 같은 뜻(실패하면 진행)이고, Git Bash가 없는 Windows에서 모든 쓰기·MCP 호출이 막히는 것(F9)을 피한다. 조용히 꺼지는 것은 D97의 점검으로 알린다(변경 이유: 고장 통과만으로는 검사가 빠진 것이 보이지 않는다) | 설계 판단 |
-| D95 | 검증은 공개 GitHub 저장소의 GitHub Actions `windows-latest`(Python 3.9~3.13, 단위 시험 전체 + Windows 전용 시험)와 사용자 PC 점검 목록으로 한다. 동결 시험 중 Windows에서 돌 수 없는 것은 CI 쪽 제외 목록에 이유와 함께 적고 파일은 고치지 않는다. Gitea CI(Linux docker)는 그대로다. 채택안으로 쓰며 Windows 작업 통과가 0.4.0 완료 조건이다 | 추천안 적용(사용자 확인 전) |
-| D96 | 작업 저장소의 줄바꿈: 비교할 때 CRLF/LF 차이를 무시하고, 쓸 때는 그 파일의 기존 줄바꿈을 따른다. 새 파일은 LF. 사용자 저장소에 `.gitattributes`를 만들지 않는다(6.4절) | 추천안 적용(사용자 확인 전) |
-| D97 | PreToolUse 훅이 고장 나면 통과한다(D94 유지). 대신 SessionStart 훅이 PreToolUse 검사 경로를 스스로 점검해 실패하면 세션 시작 요약에 경고 한 줄을 낸다(6.9절) | 추천안 적용(사용자 확인 전) |
+| D95 | 검증은 공개 GitHub 저장소의 GitHub Actions `windows-latest`(Python 3.9~3.13, 단위 시험 전체 + Windows 전용 시험)와 사용자 PC 점검 목록으로 한다. 동결 시험 중 Windows에서 돌 수 없는 것은 CI 쪽 제외 목록에 이유와 함께 적고 파일은 고치지 않는다. Gitea CI(Linux docker)는 그대로다. 채택안으로 쓰며 Windows 작업 통과가 0.4.0 완료 조건이다 | 사용자 결정(추천안 A) |
+| D96 | 작업 저장소의 줄바꿈: 비교할 때 CRLF/LF 차이를 무시하고, 쓸 때는 그 파일의 기존 줄바꿈을 따른다. 새 파일은 LF. 사용자 저장소에 `.gitattributes`를 만들지 않는다(6.4절) | 사용자 결정(추천안 A) |
+| D97 | PreToolUse 훅이 고장 나면 통과한다(D94 유지). 대신 SessionStart 훅이 PreToolUse 검사 경로를 스스로 점검해 실패하면 세션 시작 요약에 경고 한 줄을 낸다(6.9절) | 사용자 결정(추천안 A) |
 | D98 | Windows 래퍼는 Python을 부를 때 MSYS 인자 변환을 끄고, 파일·경로 인자만 Python의 경로 해석 한 곳에서 Windows 경로로 바꾼다(6.1·6.3절) | 설계 판단 |
 | D99 | 백그라운드 동기화의 요구는 "부모 세션이 끝나도 계속 돌고, 손자 `git` 실행을 포함해 콘솔 창이 뜨지 않는다"이다. 생성 플래그는 못박지 않는다(6.5절) | 설계 판단 |
 
@@ -212,11 +212,22 @@
 
 ### 6.8 권한 (D93)
 
-- **현재:** 상태 폴더 0700, 토큰·DB·일지·잠금 파일 0600(`L/hubstore.py:119,127,141,473`, `L/worklog.py:102,108,117,130,179`, `L/hubsync.py:804-805,842-844`, `L/ratelimit.py:86-87,116,127`). 시험이 모드를 단언한다(`T/test_hubstore.py:49,112-147`, `T/test_ratelimit.py:100-115`, `T/test_worklog.py:89-93` 등).
+- **현재:** 플러그인이 0700·0600을 주는 곳은 아래가 전부다. 시험이 모드를 단언한다(`T/test_hubstore.py:49,112-147`, `T/test_ratelimit.py:100-115`, `T/test_worklog.py:89-93` 등).
+  - 폴더(0700): 상태 폴더 `L/ratelimit.py:86`, `L/hubstore.py:119`, `L/hubsync.py:804,842`, 일지 폴더 `L/worklog.py:102`
+  - 파일(0600): 호출 한도 잠금 `L/ratelimit.py:87,127`, 임시·상태 파일 `:112,116`(`mkstemp`, `chmod`), 쓰기 확인용 임시 파일 `:93`(`mkstemp`, 바로 삭제)
+  - 파일(0600): 허브 잠금 `L/hubstore.py:127`, DB `:141`, 등록 목록 임시 파일 `:476`, 대조 잠금 `L/hubsync.py:805`, `hub-worklog.json` `:844`
+  - 파일(0600): 일지 잠금 `L/worklog.py:108,117`, 월별 `*.jsonl` `:130`, `sent.json` 임시 파일 `:179`
 - **Windows:** `chmod`는 읽기 전용 표시만 바꾸고 모드 인자는 대부분 무시된다. 파일 보호는 상위 폴더에서 물려받는 ACL이 정한다. `%LOCALAPPDATA%`는 기본으로 본인·SYSTEM·Administrators만 접근한다 [추론, W8]. Python 3.13(그리고 보안 수정이 들어간 3.12 일부)은 `mkdir(mode=0o700)`에 본인 전용 ACL을 붙인다 [추론, W8]. 버전에 따라 결과가 다르다.
-- **바꿀 동작:** 모드 인자는 그대로 두고(POSIX 동작 유지), Windows에서 ACL을 바꾸지 않는다(`icacls`나 `ctypes`는 복잡도와 실패 경로에 비해 이득이 적다고 판단). 대신 기본 상태 폴더를 `%LOCALAPPDATA%`에 두고(D90), `FORGE_LEDGER_STATE_DIR`이나 `XDG_STATE_HOME`이 `USERPROFILE` 밖을 가리키면 `profile show`·`auth linear status`가 "이 폴더는 Windows 사용자 권한으로 보호되지 않을 수 있음" 경고를 낸다. 안내(8절)에 한계를 적는다. 관리자 권한 사용자는 읽을 수 있다는 점도 적는다.
-- **Linux 불변:** POSIX 경로는 그대로다.
-- **시험:** 모드 단언 시험은 `os.name == "nt"`에서 건너뛴다(`skipIf`, 동결 아닌 파일만). Windows 전용: 기본 상태 폴더가 `LOCALAPPDATA` 아래인지, 프로필 밖 상태 폴더에서 경고 문구.
+- **바꿀 동작 (D93, `os.name == "nt"`일 때만):** 모드 인자는 그대로 두고, 위 지점의 폴더·파일에 보안 설명자를 더 적용한다. 4단계 Linear 토큰의 폴더·파일·임시 파일(앞선 설계 7절)도 같은 규칙이다.
+  - 방법: 표준 라이브러리 `ctypes`로 advapi32를 부른다. 상속을 끊은(protected) DACL에 현재 사용자 SID 하나만 전체 권한을 준다. SDDL 예: 폴더 `D:P(A;OICI;FA;;;<사용자 SID>)`(`OICI`로 새 파일·하위 폴더가 상속), 파일 `D:P(A;;FA;;;<사용자 SID>)`. SQLite가 만드는 `-wal`·`-shm`은 폴더에서 상속한다.
+  - SID는 현재 프로세스 토큰에서 얻는다. 사용자 이름 문자열로 찾지 않는다(지역화·도메인 이름 문제). 현재 사용자 SID가 빠진 DACL은 만들지 않으며, SID를 못 얻으면 DACL을 바꾸지 않고 적용 실패로 다룬다.
+  - `icacls` 하위 프로세스는 쓰지 않는다(사용자 이름·로캘 의존, 출력 해석, 창 생성).
+  - 적용 뒤 같은 경로의 DACL을 다시 읽어 "보호됨 + 현재 사용자 SID 한 항목"인지 확인한다.
+  - 적용·확인 실패(예: FAT32·네트워크 드라이브처럼 ACL이 없는 곳)는 쓰기를 막지 않는다. `profile show`(4단계는 `auth linear status`도)가 "이 폴더는 본인 전용으로 보호되지 않음" 경고를 낸다. **토큰 파일도 경고 후 저장한다.** 사용자는 안내를 보고 위치를 바꾼다(D90).
+  - 이미 있는 폴더·파일(넓은 ACL)도 다음 쓰기 때 같은 규칙으로 좁힌다.
+  - 한계: 관리자는 소유권을 가져가 읽을 수 있다(POSIX의 root와 같은 수준). SYSTEM·Administrators 항목이 없어 백업·백신 도구의 접근이 막힐 수 있다 [추론, W8].
+- **Linux 불변:** DACL 코드는 Windows 분기에서만 돈다. POSIX 경로는 그대로다(D86).
+- **시험:** 모드 단언 시험은 `os.name == "nt"`에서 건너뛴다(`skipIf`, 동결 아닌 파일만). Windows 전용 시험은 7.2절의 권한 항목이다. 적용 실패는 API 호출을 패치해 쓰기가 계속되고 경고가 나는지 본다.
 
 ### 6.9 훅 정의 (D94)와 PowerShell 도구
 
@@ -245,7 +256,7 @@
   2. `python ci/windows_tests.py`(이름은 구현자 몫): `unittest discover -s tests -t .`와 같은 시험을 모으되 아래 제외 목록의 모듈을 빼고 돌린다. 제외 목록은 모듈 이름과 이유를 함께 적고, 줄이 늘 때마다 이 문서나 후속 기록에 남긴다.
   3. `python ci/install_smoke.py --root plugins/forge-ledger --python python`(Windows에서 필요한 환경 변수 `SYSTEMROOT` 등을 넘기도록 고친 뒤).
 - 제외 목록 초안: `tests.test_baseline`. 이유: 동결 파일이 `time.tzset()`을 부르는데(`T/test_baseline.py:184,195`) Unix 전용이다. 하위 프로세스 환경을 `PATH`·`LANG`·`LC_*`로만 좁혀(`T/test_baseline.py:152`) Windows Python에 필요한 `SYSTEMROOT`가 없다 [추론]. 다른 동결 시험은 CI에서 돌려 보고 정한다(W12). 기준값 출력의 Linux 정합성은 Gitea CI가 계속 지킨다. Windows의 바이트 동일성은 6.4절의 별도 시험이 맡는다.
-- 넣지 않는 것: lint·mypy·shellcheck·actionlint, 동결 파일 검사, 노출 검사, gitleaks. 커밋 내용 검사라 플랫폼과 무관하므로 Linux 작업에 남긴다. 다만 Linux lint에 `mypy --platform win32`를 한 번 더 돌려 `msvcrt`·`creationflags` 분기의 타입을 확인하고, actionlint 대상에 `.github/workflows/`를 더한다(Linux CI의 검사 대상만 늘고 플러그인 동작은 그대로다).
+- 넣지 않는 것: lint·mypy·shellcheck·actionlint, 동결 파일 검사, 노출 검사, gitleaks. 커밋 내용 검사라 플랫폼과 무관하므로 Linux 작업에 남긴다. 다만 Linux lint에 `mypy --platform win32`를 한 번 더 돌려 `msvcrt`·`creationflags`·`ctypes` 분기의 타입을 확인하고, actionlint 대상에 `.github/workflows/`를 더한다(Linux CI의 검사 대상만 늘고 플러그인 동작은 그대로다).
 - 시험 코드의 POSIX 가정 정리(동결 아닌 파일만): 모드 단언 `skipIf(nt)`. `time.tzset`(`T/test_dashboard.py:236-246`)은 `skipIf(nt)`. `fcntl` 직접 사용은 6.2절대로 고친다. `sh -c`로 환경 파일을 읽는 시험(`T/test_hooks.py:770`)은 Windows CI에서 Git Bash `sh`로 돈다. 하위 프로세스 환경을 좁히는 시험은 Windows에서 `SYSTEMROOT`를 넘긴다. 인코딩이 빠진 시험 쪽 `open`·`read_text`·`subprocess` 57곳에 `encoding="utf-8"`을 준다.
 - 결과 확인 시점: GitHub push는 사용자가 요청할 때만 한다. 구현자는 이 VM(Linux)에서 Gitea CI까지 끝낸 뒤 사용자에게 GitHub push를 요청한다. Actions 결과는 push 뒤 확인하고, 실패하면 Linux에서 고쳐 다시 push를 요청한다. Windows 전용 시험은 이때 처음 돌므로 이 고치기를 계획에 한두 번 넣는다. 0.4.0 완료 조건은 "GitHub Actions Windows 작업 통과"다. 그 결과는 사용자가 GitHub push를 요청할 때만 확인할 수 있으므로, 그 전에는 0.4.0을 완료로 보고하지 않는다.
 
@@ -260,7 +271,7 @@
 | 프로세스 | 분리 실행한 프로세스가 손자 `git`을 실행해도 창 없이 끝나고 부모 종료 뒤에도 산다, `verify --run` 종료 코드, `sh` 없을 때 설정 오류 |
 | 파일 | 연 파일 위로 `os.replace` 재시도, 연 DB 재생성 오류 |
 | 대시보드 | `CTRL_BREAK_EVENT` 종료, 포트 재사용 꺼짐 |
-| 권한 | 기본 상태 폴더 위치, 프로필 밖 상태 폴더 경고 |
+| 권한 | 적용 뒤 같은 프로세스가 읽고 쓰기 가능, DACL이 보호됨 + 항목 1개 + 현재 사용자 SID, 하위 새 파일이 상속, 적용 실패 시 저장 + 경고 |
 
 ### 7.3 사용자 PC 점검 목록 (Windows 11, Claude Code 실제 세션)
 
@@ -275,7 +286,7 @@
 7. 세션 두 개를 동시에 열어 `sync`를 함께 실행 → 하나는 "진행 중" 안내, DB 손상 없음.
 8. 한 시간 넘게 지나 새 세션 → 백그라운드 대조가 끝나 `status`의 마지막 대조 시각이 바뀌고, 창이 깜빡이지 않는다(W4).
 9. `/forge-ledger:dashboard` → 주소 클릭으로 브라우저가 열리고, Ctrl+C로 끝난다(W9).
-10. `profile show` → 프로필 파일·상태 폴더 위치가 7절 표와 같다. 다른 사용자 계정으로 상태 폴더를 열 수 없다(`icacls`로 확인, W8).
+10. `profile show` → 프로필 파일·상태 폴더 위치가 8절 위치 표와 같다. 상태 폴더가 상속 꺼짐 + 본인 항목 하나이고(수동으로 `icacls` 확인) 다른 일반 사용자 계정으로 열 수 없다. 보호 경고가 없다(W8).
 11. 훅 지연: 래퍼를 거친 PreToolUse 한 번의 시간(`claude --debug`의 훅 시간)을 적는다(W2).
 
 ## 8. 사용자 안내 변경
@@ -295,7 +306,10 @@
 | 바꾸는 변수 | `FORGE_LEDGER_PROFILES_FILE`, `FORGE_LEDGER_STATE_DIR`, `XDG_*` | 같음(절대 경로 `C:/…`로) |
 
 - 프로필 `path:`는 `C:/work/repo` 형식(슬래시)으로 쓴다.
-- 권한 한계: Windows에서는 파일 모드(0600)가 효력이 없다. 상태 폴더는 사용자 프로필 안이라 다른 일반 사용자는 읽지 못하지만, 같은 PC의 관리자는 읽을 수 있다. 상태 폴더를 사용자 프로필 밖으로 옮기지 않는다.
+- 위치 바꾸기: Windows 사용자 환경 변수로 지정하고 새 세션을 연다(Claude 세션과 일반 터미널이 같은 값을 보게). `FORGE_LEDGER_PROFILES_FILE`은 파일 경로, `FORGE_LEDGER_STATE_DIR`은 폴더 경로다. 기존 파일은 자동으로 옮겨지지 않는다. 이전 매니페스트는 `FORGE_LEDGER_STATE_DIR`을 따르지 않고 `XDG_STATE_HOME`을 따른다.
+  - 예: `FORGE_LEDGER_PROFILES_FILE` = `C:/Users/<사용자>/forge-ledger-config/profiles.yml`
+  - 예: `FORGE_LEDGER_STATE_DIR` = `C:/Users/<사용자>/forge-ledger-state`
+- 권한: 플러그인은 상태 폴더와 그 안의 파일을 본인 계정만 접근하도록 좁힌다. 그러므로 상태 폴더는 **forge-ledger 전용 폴더**로 지정한다(다른 파일이나 다른 사용자와 함께 쓰는 폴더를 지정하면 그 접근도 막힐 수 있다). "본인 전용으로 보호되지 않음" 경고가 나오면 NTFS 로컬 드라이브의 폴더로 옮긴다. 같은 PC의 관리자는 소유권을 가져가 읽을 수 있다.
 - 명령은 Bash 도구로 실행된다. PowerShell 도구로 돌리면 실패할 수 있다.
 
 ## 9. 방식 B를 위한 메모 (다음 버전)
@@ -320,7 +334,7 @@
 | W5 | 마켓플레이스 설치본(Claude Code가 받는 git 체크아웃)에 `.gitattributes`가 적용되어 LF인가 | PC | 래퍼·문서가 CRLF면 래퍼를 줄바꿈에 강하게 쓰고 안내에 `core.autocrlf` 설정을 적는다 |
 | W6 | `msvcrt` 1바이트 잠금의 프로세스 간 배타성(파일 끝 너머 영역 포함) | CI | 잠금 파일에 1바이트를 써 두고 잠근다 |
 | W7 | `O_BINARY` 없이 연 fd 위의 이진 쓰기가 CRLF로 바뀌는가(추론 확인) | CI | 바뀌지 않아도 `O_BINARY`를 두는 것은 무해하다 |
-| W8 | `%LOCALAPPDATA%` 기본 ACL, Python 버전별 `mkdir(0o700)` 결과, 백신이 `os.replace`를 방해하는가 | PC | ACL이 넓으면 D93을 다시 정한다(사용자 결정) |
+| W8 | 본인 전용 DACL의 적용·확인 결과(Python 버전별 `mkdir(0o700)` 뒤 포함), 백신·백업이 좁힌 폴더나 `os.replace`에서 막히는가 | PC·CI | 기본 위치에서 적용·확인이 실패하면 적용 코드를 고친다. ACL이 없는 곳은 경고만 남긴다. 백신·백업이 막히면 D93의 항목 구성을 다시 정한다(사용자 결정) |
 | W9 | 대시보드 Ctrl+C 종료, `SO_REUSEADDR` 끈 뒤 재시작 시 포트 충돌 | PC·CI | 대기 방식·소켓 옵션을 바꾼다 |
 | W10 | AI가 명령 문서의 실행 줄을 PowerShell 도구가 아니라 Bash 도구로 돌리는가 | PC | 문서 문구를 강하게 하거나 사용자 설정에서 PowerShell 도구를 끄라고 안내 |
 | W11 | `CLAUDE_CODE_GIT_BASH_PATH`를 준 경우 훅과 `verify --run`의 `sh` 탐색 | PC | `sh` 탐색 순서를 고친다 |
@@ -338,10 +352,4 @@
 
 ## 12. 사용자 확인이 필요한 것
 
-아래 다섯 가지는 추천안으로 물었으나 답 없이 진행 지시를 받아 **추천안을 적용한 상태**다. 확인 전까지 바뀔 수 있다.
-
-1. 작업 저장소의 CRLF: 비교는 무시, 쓰기는 기존 줄바꿈, 새 파일 LF (D96)
-2. PreToolUse 고장: 통과 + 세션 시작 경고 (D97, D94)
-3. 권한 한계: ACL을 바꾸지 않고 프로필 밖이면 경고 (D93)
-4. 기본 위치: `%APPDATA%`·`%LOCALAPPDATA%` (D90)
-5. Windows 자동 검사: GitHub Actions, 통과가 0.4.0 완료 조건 (D95)
+- (메인이 정한 것) D96 줄바꿈 규칙을 플랫폼 분기 없이 둔다. Linux에서도 CRLF 파일은 동작이 달라진다(LF 파일·기준값 시험은 같음). 대안: Windows에서만 적용.
