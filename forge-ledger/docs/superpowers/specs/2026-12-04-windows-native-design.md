@@ -1,9 +1,9 @@
 # Windows 네이티브 지원 설계 (방식 A)
 
 - 작성일: 2026-12-04
-- 상태: 초안(사용자 검토 전). 버전 계획과 검증 방식은 **제안**이다
+- 상태: 초안(추천안 적용, 사용자 승인 전)
 - 앞선 설계: `2026-12-01-linear-gitlab-adapters-design.md`(D40~D83). 결정 번호를 D84부터 잇는다
-- 코드 기준: `feat/linear-gitlab-stage3` `8910890`(3단계 GitLab 읽기까지). 이 문서의 `파일:줄`은 모두 이 커밋이다
+- 코드 기준: `feat/linear-gitlab-stage3` `8910890`(3단계 GitLab 읽기까지). 이 문서의 `파일:줄`은 모두 이 커밋이다. 구현자 점검으로 더한 곳(D96~D99, 6.10절)의 줄은 `c4d3ccd`에서 확인했다
 
 표기
 
@@ -25,7 +25,7 @@
 
 - Windows 11 + Git for Windows + Python 3.9 이상에서 플러그인 전체가 Linux와 같은 결과를 낸다: 훅 3개(SessionStart 요약·자동 대조, PreToolUse 비밀값 검사, Stop 작업 일지), `scripts/ledger.py`의 모든 명령(`work`·`next`·`decide`·`log`·`fact`·`sync`·`status`·`dashboard`·`profile`·`init`·`plan`·`migrate`), 대시보드.
 - 4단계(Linear)의 일반 터미널 실행기와 `auth linear login`이 Windows에서도 돌 수 있는 바탕: Python 실행 방식, 상태 폴더 위치, 잠금, 원자적 저장(임시 파일에 쓰고 바꿔치기)이 Windows에서 동작한다.
-- Windows에서 만든 저장소 파일(`.ledger/` 아래)과 상태 파일의 **바이트가 Linux와 같다**.
+- Windows에서 새로 만든 저장소 파일(`.ledger/` 아래)과 상태 파일의 **바이트가 Linux와 같다**. 이미 CRLF인 저장소 파일은 CRLF를 유지한다(D96).
 
 비목표
 
@@ -39,7 +39,7 @@
 - Linux의 명령 출력, 종료 코드, 저장 파일, 기존 시험 1,112개와 기준값 시험의 결과가 바뀐다.
 - Windows에서 잠금이 없거나 흉내만 내어 허브 DB, 작업 일지(`worklog/*.jsonl`, `sent.json`), 호출 한도 상태가 동시 실행으로 깨진다. 잠금 실패를 "잠금 없이 계속"으로 넘긴다.
 - 토큰·상태 파일이 같은 PC의 다른 일반 사용자에게 읽힌다. 또는 보호가 안 되는데 된다고 안내한다.
-- `.ledger/` 파일이나 세션 환경 파일(`CLAUDE_ENV_FILE`)에 CRLF가 섞여 git 변경이 생기거나 bash가 값 끝에 `\r`을 붙인다.
+- `.ledger/` 파일이나 세션 환경 파일(`CLAUDE_ENV_FILE`)에 줄바꿈이 섞이거나 바뀌어 git 변경이 생기거나 bash가 값 끝에 `\r`을 붙인다.
 - 한국어가 든 도구 입력에서 PreToolUse가 디코딩 오류로 fail open되어 비밀값 검사가 빠진다.
 - 동결 파일(`T/test_baseline.py`, `T/baseline_clock.py`, `T/baseline/`, `T/fixtures/plane_real/`, `T/test_unmatched_baseline.py`)을 고친다.
 
@@ -85,20 +85,24 @@
 |---|---|---|
 | D84 | forge-ledger를 Windows 11 네이티브 Claude Code에서 지원한다. 범위는 훅 3개, `ledger.py` 전체 명령, 대시보드, 4단계 터미널 실행기·`auth linear login`의 바탕이다 | 사용자 결정 |
 | D85 | 방식 A(Git for Windows 전제)를 이번 버전에, 방식 B(PowerShell만)를 다음 버전에 한다. 이번 문서는 B를 설계하지 않는다 | 사용자 결정 |
-| D86 | Linux 동작 불변, 동결 파일 불변, Python 3.9~3.13, 표준 라이브러리만. Windows용 분기는 `os.name == "nt"`(또는 같은 뜻의 검사)일 때만 탄다. 플랫폼 차이를 없애는 변경(`os.O_BINARY`처럼 POSIX에서 0인 값, `newline="\n"`처럼 POSIX 기본과 같은 값)만 분기 없이 둔다 | 사용자 결정 |
-| D87 | 버전: 0.3.0 = 3단계 GitLab 읽기, 0.4.0 = Windows A, 0.5.0 = 4단계 Linear, 0.6.0 = Windows B. `P/.claude-plugin/plugin.json`의 `version`과 `.claude-plugin/marketplace.json`의 forge-ledger 항목 `version`을 함께 올린다 | **제안**(사용자 확인 전) |
+| D86 | Linux 동작 불변, 동결 파일 불변, Python 3.9~3.13, 표준 라이브러리만. Windows용 분기는 `os.name == "nt"`(또는 같은 뜻의 검사)일 때만 탄다. 플랫폼 차이를 없애는 변경(`os.O_BINARY`처럼 POSIX에서 0인 값, `newline="\n"`처럼 POSIX 기본과 같은 값)만 분기 없이 둔다. D96(추천안 적용, 사용자 확인 전)의 줄바꿈 규칙도 분기 없이 두며 LF 파일의 결과는 같다(변경 이유: 줄바꿈은 플랫폼이 아니라 파일의 상태를 따른다) | 사용자 결정 |
+| D87 | 버전: 0.3.0 = 3단계 GitLab 읽기, 0.4.0 = Windows A, 0.5.0 = 4단계 Linear, 0.6.0 = Windows B. `P/.claude-plugin/plugin.json`의 `version`과 `.claude-plugin/marketplace.json`의 forge-ledger 항목 `version`을 함께 올린다. 0.4.0 완료 조건에는 "GitHub Actions Windows 작업 통과"가 들어간다(D95에 따라 더함. D95는 사용자 확인 전) | 사용자 결정 |
 | D88 | Python은 POSIX `sh` 래퍼 하나로 실행한다(6.1절). Linux·macOS에서는 바로 `exec python3`, Windows(Git Bash)에서는 `FORGE_LEDGER_PYTHON` → `python3` → `py -3` → `python` 순으로 **실제로 3.9 이상이 도는 것**을 고른다. 훅 3개와 명령·스킬·안내 문서가 모두 이 래퍼를 거친다 | 설계 판단 |
 | D89 | 파일 잠금은 한 곳의 플랫폼 잠금으로 모은다. POSIX는 지금의 `fcntl.flock` 그대로, Windows는 `msvcrt.locking` 1바이트 잠금. 잠금을 잡지 못했을 때 잠금 없이 계속하는 경로를 Windows에 새로 만들지 않는다 | 설계 판단 |
-| D90 | Windows 기본 위치: 프로필 파일 `%APPDATA%\forge-ledger\profiles.yml`, 상태 폴더 `%LOCALAPPDATA%\forge-ledger\`(이전 매니페스트는 그 아래 `migrations\`). `FORGE_LEDGER_PROFILES_FILE`·`FORGE_LEDGER_STATE_DIR`·`XDG_CONFIG_HOME`·`XDG_STATE_HOME`이 있으면 지금 순서대로 우선한다. Windows에서 `HOME`은 위치 결정에 쓰지 않고, `~`는 `USERPROFILE`로 푼다 | 설계 판단 |
-| D91 | Windows에서 표준 입출력은 UTF-8·LF로, `git` 출력은 UTF-8로 읽는다. 모든 파일 쓰기는 줄바꿈 번역 없이 LF로 쓰고, `os.open`에는 `os.O_BINARY`를 더한다. 결과: Windows에서 쓴 파일 바이트가 Linux와 같다 | 설계 판단 |
+| D90 | Windows 기본 위치: 프로필 파일 `%APPDATA%\forge-ledger\profiles.yml`, 상태 폴더 `%LOCALAPPDATA%\forge-ledger\`(이전 매니페스트는 그 아래 `migrations\`). `FORGE_LEDGER_PROFILES_FILE`·`FORGE_LEDGER_STATE_DIR`·`XDG_CONFIG_HOME`·`XDG_STATE_HOME`이 있으면 지금 순서대로 우선한다. Windows에서 `HOME`은 위치 결정에 쓰지 않고, `~`는 `USERPROFILE`로 푼다 | 추천안 적용(사용자 확인 전) |
+| D91 | Windows에서 표준 입출력은 UTF-8·LF로, `git` 출력은 UTF-8로 읽는다. 모든 파일 쓰기는 줄바꿈 번역 없이 LF로 쓰고, `os.open`에는 `os.O_BINARY`를 더한다. 결과: Windows에서 새로 쓴 파일 바이트가 Linux와 같다. 사용자 저장소의 기존 파일은 D96이 우선한다(변경 이유: CRLF 체크아웃을 LF로 바꾸지 않는다) | 설계 판단 |
 | D92 | 저장소 최상위 `.gitattributes`에 forge-ledger 폴더를 LF로 체크아웃하는 규칙을 더한다 | 설계 판단 |
-| D93 | Windows에서 0600·0700 모드는 효력이 없음을 받아들인다. ACL을 직접 바꾸지 않고, 기본 상태 폴더를 사용자 프로필 안(`%LOCALAPPDATA%`)에 두어 Windows 기본 ACL에 맡긴다. 상태 폴더가 사용자 프로필 밖이면 `profile show`가 경고하고 안내에 한계를 적는다 | 설계 판단 |
-| D94 | PreToolUse 훅에 `"onFailure": "continue"`를 명시한다. Linux에서 지금과 같은 뜻(실패하면 진행)이고, Git Bash가 없는 Windows에서 모든 쓰기·MCP 호출이 막히는 것(F9)을 피한다 | 설계 판단 |
-| D95 | 검증은 공개 GitHub 저장소의 GitHub Actions `windows-latest`(Python 3.9~3.13, 단위 시험 전체 + Windows 전용 시험)와 사용자 PC 점검 목록으로 한다. 동결 시험 중 Windows에서 돌 수 없는 것은 CI 쪽 제외 목록에 이유와 함께 적고 파일은 고치지 않는다. Gitea CI(Linux docker)는 그대로다 | **제안**(사용자 확인 전) |
+| D93 | Windows에서 0600·0700 모드는 효력이 없음을 받아들인다. ACL을 직접 바꾸지 않고, 기본 상태 폴더를 사용자 프로필 안(`%LOCALAPPDATA%`)에 두어 Windows 기본 ACL에 맡긴다. 상태 폴더가 사용자 프로필 밖이면 `profile show`가 경고하고 안내에 한계를 적는다 | 추천안 적용(사용자 확인 전) |
+| D94 | PreToolUse 훅에 `"onFailure": "continue"`를 명시한다. Linux에서 지금과 같은 뜻(실패하면 진행)이고, Git Bash가 없는 Windows에서 모든 쓰기·MCP 호출이 막히는 것(F9)을 피한다. 조용히 꺼지는 것은 D97의 점검으로 알린다(변경 이유: 고장 통과만으로는 검사가 빠진 것이 보이지 않는다) | 설계 판단 |
+| D95 | 검증은 공개 GitHub 저장소의 GitHub Actions `windows-latest`(Python 3.9~3.13, 단위 시험 전체 + Windows 전용 시험)와 사용자 PC 점검 목록으로 한다. 동결 시험 중 Windows에서 돌 수 없는 것은 CI 쪽 제외 목록에 이유와 함께 적고 파일은 고치지 않는다. Gitea CI(Linux docker)는 그대로다. 채택안으로 쓰며 Windows 작업 통과가 0.4.0 완료 조건이다 | 추천안 적용(사용자 확인 전) |
+| D96 | 작업 저장소의 줄바꿈: 비교할 때 CRLF/LF 차이를 무시하고, 쓸 때는 그 파일의 기존 줄바꿈을 따른다. 새 파일은 LF. 사용자 저장소에 `.gitattributes`를 만들지 않는다(6.4절) | 추천안 적용(사용자 확인 전) |
+| D97 | PreToolUse 훅이 고장 나면 통과한다(D94 유지). 대신 SessionStart 훅이 PreToolUse 검사 경로를 스스로 점검해 실패하면 세션 시작 요약에 경고 한 줄을 낸다(6.9절) | 추천안 적용(사용자 확인 전) |
+| D98 | Windows 래퍼는 Python을 부를 때 MSYS 인자 변환을 끄고, 파일·경로 인자만 Python의 경로 해석 한 곳에서 Windows 경로로 바꾼다(6.1·6.3절) | 설계 판단 |
+| D99 | 백그라운드 동기화의 요구는 "부모 세션이 끝나도 계속 돌고, 손자 `git` 실행을 포함해 콘솔 창이 뜨지 않는다"이다. 생성 플래그는 못박지 않는다(6.5절) | 설계 판단 |
 
 ## 6. 장애물별 설계
 
-각 항목: 현재 동작 → Windows에서 일어나는 일 → 바꿀 동작 → Linux 불변 근거 → 시험. 공통 모듈을 둘지, 이름을 무엇으로 할지는 구현자가 정한다. 여기서는 규칙만 정한다.
+각 항목: 현재 동작 → Windows에서 일어나는 일 → 바꿀 동작 → Linux 불변 근거 → 시험. 공통 모듈을 둘지, 이름을 무엇으로 할지는 구현자가 정한다. 여기서는 규칙만 정한다. **이 절의 장애물 목록은 전수 조사가 아니다.** 계획의 첫 작업에서 전수 점검한다(11절).
 
 ### 6.1 Python 실행 (D88)
 
@@ -107,6 +111,9 @@
 - **바꿀 동작:** `P/scripts/` 아래에 POSIX `sh` 래퍼 하나(이름 예: `py.sh`)를 두고 `sh "<래퍼>" "<파이썬 파일>" [인자…]`로 부른다. 실행 비트에 기대지 않으려고 `sh`로 직접 부르고, `.sh` 확장자라 기존 `.gitattributes`의 `*.sh text eol=lf`와 lint의 `shellcheck`(`F/ci/run-checks.sh:57`) 대상이 된다. 최상위 `bin/`은 쓰지 않는다(F11).
   - `uname -s`가 `MINGW*`·`MSYS*`·`CYGWIN*`가 아니면 `exec python3 "$@"` 한 줄로 끝난다.
   - Windows면 후보를 `FORGE_LEDGER_PYTHON`(설정되어 있을 때만) → `python3` → `py -3` → `python` 순서로, `<후보> -c "import sys; sys.exit(sys.version_info < (3, 9))"`가 0으로 끝나는 첫 후보를 `exec`한다. 없으면 stderr에 "Python 3.9 이상을 찾지 못함. Python을 설치하거나 FORGE_LEDGER_PYTHON에 python.exe 경로를 지정" 한 줄을 쓰고 종료 1(훅에서는 진행, D94).
+  - Windows 분기는 `exec` 전에 `MSYS2_ARG_CONV_EXCL='*'`와 `MSYS_NO_PATHCONV=1`을 내보내 MSYS 인자 변환을 끈다(D98). 켜 두면 `work note --did`, `--cmd`, `decide` 제목 같은 자유 문장이 경로로 바뀌어 Plane에 기록될 수 있다 [추론, W3].
+    - 첫 인자인 Python 파일 경로는 Python이 뜨기 전에 필요하므로, `/…` 형식이면 래퍼가 `cygpath -w`로 바꾼다.
+    - 래퍼가 켠 두 변수는 `verify --run`의 `sh` 같은 자식 프로세스에 물려주지 않는다.
   - 훅 3개, 명령·스킬·안내 문서 24줄을 모두 바꾼다. `T/test_layout.py`의 기대 문자열과 `install_smoke.py`의 파일 찾기도 새 형식에 맞춘다(둘 다 동결 아님).
 - **비교한 대안:**
 
@@ -148,7 +155,8 @@
 | `~` | `USERPROFILE`. 없거나 상대 경로면 지금 `HOME`과 같은 종류의 설정 오류 |
 
   - 토큰이 들 상태 폴더는 로밍(도메인 PC에서 다른 PC로 복사)되지 않는 `LOCALAPPDATA`, 프로필 파일은 `APPDATA`에 둔다. 두 변수는 Git Bash·PowerShell·cmd에서 같은 값이라 실행기와 세션이 같은 곳을 본다.
-  - 절대 경로 판정: 드라이브와 루트가 있는 `C:\…`·`C:/…`, UNC `\\서버\공유\…`·`//서버/공유/…`만 절대 경로다(`PureWindowsPath.is_absolute()`와 같다). `C:foo`, `\foo`, `/c/Users/…`는 지금 규칙대로 "절대 경로여야 함" 오류이고, 문구에 `C:/Users/<사용자>/…` 형식 예를 붙인다.
+  - 절대 경로 판정: 드라이브와 루트가 있는 `C:\…`·`C:/…`, UNC `\\서버\공유\…`·`//서버/공유/…`만 절대 경로다(`PureWindowsPath.is_absolute()`와 같다). `C:foo`, `\foo`, 설정 파일에 적힌 `/c/Users/…`는 지금 규칙대로 "절대 경로여야 함" 오류이고, 문구에 `C:/Users/<사용자>/…` 형식 예를 붙인다.
+  - MSYS 형식 인자(D98): 파일·경로를 받는 인자(`--repo` `L/cli.py:53,56`·`L/logcli.py:91`, `--from` `L/cli.py:84`, `--body-file` `:89`, `migrate`의 `file` `:94-98` 등)와 `CLAUDE_PROJECT_DIR`은 경로 해석 한 곳에서 `/c/…`·`/tmp/…`를 Windows 경로로 바꾼 뒤 위 판정을 한다. `cygpath -w`를 쓰고, 없으면 `/c/…`만 규칙으로 바꾸며 `/tmp/…` 같은 마운트 경로는 오류다. 자유 문장 인자와 날짜 `log show --from`은 바꾸지 않는다. (변경 이유: 래퍼가 자동 변환을 끄므로 `/c/…`를 일괄 오류로 두면 Bash 도구의 정상 경로가 막힌다.)
   - 경로 비교: 프로필 `path:` 대응(`L/settings.py:115-118`)은 `Path` 비교라 Windows에서 대소문자·구분자를 무시한다. 허브 등록 목록과 DB의 저장소 경로(`P/hooks/session_start.py:124,179`, `L/hubstore.py:455-480`)는 `str(resolve())` 문자열이라 Windows에서는 `os.path.normcase`로 비교한다. 저장 형식은 그대로다.
   - 원격 주소: `C:/repos/x.git`, `C:\repos\x`처럼 드라이브 문자로 시작하는 원격은 로컬 경로다. 지금은 scp 형식(`호스트:경로`)으로 읽힌다(`L/settings.py:91-93`, `L/hubsync.py:43`). 이 형식은 Windows에서 "원격 아님"으로 처리한다(git도 같은 규칙이다).
   - 4단계 실행기 규칙(앞선 설계 7.7절 "같은 프로필 파일과 상태 폴더")은 이 표로 지킨다. `profile show`와 `auth linear status`가 실제 위치를 보여 준다.
@@ -167,21 +175,25 @@
 - **바꿀 동작:**
   - Windows에서 진입점(훅 3개, `P/scripts/ledger.py`)이 시작할 때 stdin·stdout·stderr를 `reconfigure(encoding="utf-8", newline="\n")`(stdin은 `newline` 없이)로 바꾼다. 오류 처리는 stdout·stderr `"replace"`, stdin `"strict"`로 둔다. 디코딩 실패는 지금처럼 fail open이되 PreToolUse는 stderr에 "입력을 UTF-8로 읽지 못해 검사하지 못함" 한 줄을 남긴다.
   - Windows에서 `git` 등 문자 모드 `subprocess`에 `encoding="utf-8"`을 준다(POSIX는 지금처럼 로캘).
-  - 모든 문자 모드 쓰기에 `newline="\n"`(또는 `""`)을 주고, 모든 `os.open`에 `getattr(os, "O_BINARY", 0)`을 더한다. 둘 다 POSIX 결과가 같아 분기하지 않는다(D86).
+  - 모든 문자 모드 쓰기에 `newline="\n"`(또는 `""`)을 주고(저장소의 기존 파일은 아래 D96을 따른다), 모든 `os.open`에 `getattr(os, "O_BINARY", 0)`을 더한다. 둘 다 POSIX 결과가 같아 분기하지 않는다(D86).
   - 저장소 최상위 `.gitattributes`에 `forge-ledger/** text=auto eol=lf`를 더한다. 지금 색인에 있는 forge-ledger 파일은 모두 LF이거나 이진이라(`git ls-files --eol` 결과 `i/lf` 242개, `i/none` 7개) 색인과 Linux 체크아웃은 바뀌지 않는다. 동결 파일의 내용도 그대로다.
-  - 읽기는 손대지 않는다. 문자 모드 읽기는 CRLF도 LF로 읽는다.
+  - 문자 모드 읽기는 손대지 않는다. CRLF도 LF로 읽는다. 바이트로 읽어 비교·해시하는 곳과 기존 파일을 다시 쓰는 곳은 D96을 따른다.
+  - **작업 저장소의 CRLF (D96):** 사용자 PC가 `core.autocrlf=true`면 `.ledger/`와 `docs` 파일이 CRLF일 수 있다 [추론]. D92의 `.gitattributes`는 이 플러그인 저장소만 다룬다.
+    - 비교와 기록 sha는 줄바꿈 차이를 무시한다(대상 예: `L/migrate_apply.py:186-195`의 바이트 비교·sha).
+    - 기존 파일에 쓸 때는 그 파일의 줄바꿈을 따른다(대상 예: `L/facts.py:114-141`, `L/history.py:63`의 덧붙이기, `L/config.py:247-250`의 `save_config`). 새 파일은 LF다. 상태 파일과 세션 환경 파일은 항상 LF다.
+    - 플랫폼 분기를 두지 않는다. LF 파일이면 Linux 결과가 지금과 같아야 한다(D86). 사용자 저장소에 `.gitattributes`를 만들지 않는다.
 - **Linux 불변:** reconfigure와 `subprocess` 인코딩은 Windows 분기, `newline="\n"`과 `O_BINARY`(=0)는 POSIX 결과가 같다. `.gitattributes`는 LF 저장소의 Linux 체크아웃을 바꾸지 않는다.
-- **시험:** Windows 전용: 한국어·이모지가 든 PreToolUse 입력을 UTF-8 바이트로 넣어 비밀값이 막히는지, SessionStart가 쓴 환경 파일을 `bash`로 `source`한 값에 `\r`이 없는지, `history.md`·`ledger.yml`·`*.jsonl`·`sent.json`의 바이트에 `\r`이 없는지, 한글 폴더 안 저장소의 `git` 루트 판정. 공통: 이 파일들의 바이트를 Linux 기준값과 비교하는 시험(기존 기준값 시험과 별도 파일).
+- **시험:** Windows 전용: 한국어·이모지가 든 PreToolUse 입력을 UTF-8 바이트로 넣어 비밀값이 막히는지, SessionStart가 쓴 환경 파일을 `bash`로 `source`한 값에 `\r`이 없는지, 새로 만든 `history.md`·`ledger.yml`과 `*.jsonl`·`sent.json`의 바이트에 `\r`이 없는지, CRLF 저장소 파일이 `migrate apply`에서 같다고 판정되고 덧붙인 뒤에도 줄바꿈이 섞이지 않는지(공통), 한글 폴더 안 저장소의 `git` 루트 판정. 공통: 이 파일들의 바이트를 Linux 기준값과 비교하는 시험(기존 기준값 시험과 별도 파일).
 
 ### 6.5 백그라운드 프로세스와 셸 명령
 
 - **현재:** SessionStart가 대조와 일지 동기화를 `subprocess.Popen(…, start_new_session=True, stdin/stdout/stderr=DEVNULL)`로 띄운다(`P/hooks/session_start.py:191-199`, 부르는 곳 `:187,247`). `work verify --run`은 `["sh", "-c", 명령]`을 돌리고 음수 종료 코드를 `128+신호`로 바꾼다(`L/cli.py:160-163`).
 - **Windows:** `start_new_session`은 POSIX 전용이라 무시된다. 자식이 훅의 콘솔·작업 개체(job object, 프로세스 묶음)에 묶여 훅이 끝날 때 함께 끝나거나 콘솔 창이 잠깐 뜰 수 있다 [추론, W4]. `sh`는 Git의 `usr\bin`이 PATH에 있을 때만 찾는다. Git Bash에서 띄운 Python은 대개 찾지만 4단계 터미널 실행기에서는 못 찾을 수 있다.
 - **바꿀 동작:**
-  - Windows 분리 실행: `creationflags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`. 작업 개체가 이탈을 허용하지 않아 `OSError`가 나면 `CREATE_BREAKAWAY_FROM_JOB`만 빼고 한 번 더 띄운다. 표준 입출력은 지금처럼 `DEVNULL`.
+  - Windows 분리 실행의 요구(D99): 세션(부모)이 끝나도 계속 돌고, 콘솔 창이 뜨지 않는다(자식이 부르는 손자 `git` 포함, `L/settings.py:48`, `L/flows.py:79`). 생성 플래그 선택은 구현자 몫이다. 콘솔이 아예 없는 자식은 손자가 새 콘솔 창을 띄울 수 있다 [추론, W4]. 작업 개체 이탈을 요청했다가 `OSError`가 나면 그 요청만 빼고 한 번 더 띄운다. 표준 입출력은 지금처럼 `DEVNULL`.
   - `work verify --run`: Windows에서 `shutil.which("sh")` → `CLAUDE_CODE_GIT_BASH_PATH`가 가리키는 파일 → 못 찾으면 "검증 명령을 실행할 sh가 없음(Git for Windows 필요)" 설정 오류(종료 1)를 내고 아무것도 기록하지 않는다. 음수 종료 코드 변환은 POSIX에서만 생기므로 그대로 둔다.
 - **Linux 불변:** POSIX 분기의 `Popen` 인자와 `sh -c`는 그대로다.
-- **시험:** Windows CI: 분리 실행한 자식이 부모 종료 뒤에도 끝까지 돌아 표식 파일을 남기는지, `verify --run "exit 3"`의 종료 코드 3. PC: 훅이 끝난 뒤 대조 완료와 창 깜빡임 없음(W4).
+- **시험:** Windows CI: 분리 실행한 프로세스가 손자 `git`을 실행해도 창 없이 끝나고, 부모 종료 뒤에도 살아 표식 파일을 남기는지, `verify --run "exit 3"`의 종료 코드 3. PC: 훅이 끝난 뒤 대조 완료와 창 깜빡임 없음(W4).
 
 ### 6.6 원자적 저장과 파일 삭제
 
@@ -209,10 +221,19 @@
 ### 6.9 훅 정의 (D94)와 PowerShell 도구
 
 - `hooks.json`의 PreToolUse에 `"onFailure": "continue"`를 둔다(F9). Linux에서는 지금도 훅 실패가 진행이라 뜻이 같다. Claude Code v2.1.295 미만에서 이 필드를 어떻게 다루는지는 문서에 없다. 구현 때 `claude plugin validate`(`F/ci/run-checks.sh:78`)가 통과하는지 확인하고, 실패하면 이 결정을 빼고 안내에 최소 버전을 적는다 [실서버 확인 필요: W13].
+- 고장 알림(D97): 고장 시 통과는 유지한다. SessionStart 훅이 PreToolUse와 같은 검사 경로(래퍼로 Python 실행 + 검사 모듈 import)를 점검하고, 실패하면 세션 시작 요약에 경고 한 줄을 낸다. 문구와 짧은 시간 한도는 구현자 몫이며, **Linux 정상 경로에서는 출력이 바뀌지 않아야 한다.**
+  - 한계: SessionStart도 같은 래퍼와 Python으로 돌므로, Python을 전혀 못 찾으면 이 경고도 나오지 않는다. 그때 래퍼의 stderr 문구가 사용자에게 보이는지는 PC 점검에서 확인한다 [추론, W2].
 - PreToolUse matcher는 `Write|Edit|MultiEdit|mcp__.*`다(`P/hooks/hooks.json:15`). PowerShell 도구(F2)로 `.ledger/`에 쓰면 검사하지 않는다. Linux의 Bash 도구 쓰기와 같은 기존 한계라 이번에 넓히지 않고 안내에 적는다.
 - 명령·스킬 문서의 실행 줄은 bash 문법이다. 문서에 "Bash 도구로 실행"을 적어 PowerShell 도구로 돌리지 않게 한다(W10).
 
-## 7. 검증 (D95, 제안)
+### 6.10 구현자 점검에서 더한 장애물
+
+- `os.O_NONBLOCK`(`L/profiles.py:61`, `L/settings.py:190`): Windows `os`에 없다(Unix 전용). 프로필·`ledger.yml`을 읽는 명령과 훅이 `AttributeError`로 실패한다. `getattr(os, "O_NONBLOCK", 0)`처럼 없으면 0으로 둔다.
+- Stop 훅 안내문의 `python3`(`P/hooks/stop.py:62`): 6.1절의 24줄에 없다. Windows에서만 래퍼 형식을 낸다(D86). 문자열을 단언하는 `T/test_stop_hook.py:65`와, 명령 문서를 단언하는 `T/test_skill.py:202,208`을 함께 고친다.
+- `os.mkfifo` 시험(`T/test_profiles.py:288`, `T/test_work.py:750`)과 장식자의 `os.geteuid()`(`T/test_work.py:690`, 모듈 import부터 실패): Windows에서 건너뛰게 한다.
+- 시험 격리: `HOME`만 바꾸는 시험은 D90 뒤 Windows에서 실제 사용자 폴더를 읽는다. `USERPROFILE`·`APPDATA`·`LOCALAPPDATA`도 지정한다.
+
+## 7. 검증 (D95)
 
 ### 7.1 GitHub Actions Windows 작업
 
@@ -226,7 +247,7 @@
 - 제외 목록 초안: `tests.test_baseline`. 이유: 동결 파일이 `time.tzset()`을 부르는데(`T/test_baseline.py:184,195`) Unix 전용이다. 하위 프로세스 환경을 `PATH`·`LANG`·`LC_*`로만 좁혀(`T/test_baseline.py:152`) Windows Python에 필요한 `SYSTEMROOT`가 없다 [추론]. 다른 동결 시험은 CI에서 돌려 보고 정한다(W12). 기준값 출력의 Linux 정합성은 Gitea CI가 계속 지킨다. Windows의 바이트 동일성은 6.4절의 별도 시험이 맡는다.
 - 넣지 않는 것: lint·mypy·shellcheck·actionlint, 동결 파일 검사, 노출 검사, gitleaks. 커밋 내용 검사라 플랫폼과 무관하므로 Linux 작업에 남긴다. 다만 Linux lint에 `mypy --platform win32`를 한 번 더 돌려 `msvcrt`·`creationflags` 분기의 타입을 확인하고, actionlint 대상에 `.github/workflows/`를 더한다(Linux CI의 검사 대상만 늘고 플러그인 동작은 그대로다).
 - 시험 코드의 POSIX 가정 정리(동결 아닌 파일만): 모드 단언 `skipIf(nt)`. `time.tzset`(`T/test_dashboard.py:236-246`)은 `skipIf(nt)`. `fcntl` 직접 사용은 6.2절대로 고친다. `sh -c`로 환경 파일을 읽는 시험(`T/test_hooks.py:770`)은 Windows CI에서 Git Bash `sh`로 돈다. 하위 프로세스 환경을 좁히는 시험은 Windows에서 `SYSTEMROOT`를 넘긴다. 인코딩이 빠진 시험 쪽 `open`·`read_text`·`subprocess` 57곳에 `encoding="utf-8"`을 준다.
-- 결과 확인 시점: GitHub push는 사용자가 요청할 때만 한다. 구현자는 이 VM(Linux)에서 Gitea CI까지 끝낸 뒤 사용자에게 GitHub push를 요청한다. Actions 결과는 push 뒤 확인하고, 실패하면 Linux에서 고쳐 다시 push를 요청한다. Windows 전용 시험은 이때 처음 돌므로 이 고치기를 계획에 한두 번 넣는다. Windows CI 통과가 0.4.0 완료 조건이다.
+- 결과 확인 시점: GitHub push는 사용자가 요청할 때만 한다. 구현자는 이 VM(Linux)에서 Gitea CI까지 끝낸 뒤 사용자에게 GitHub push를 요청한다. Actions 결과는 push 뒤 확인하고, 실패하면 Linux에서 고쳐 다시 push를 요청한다. Windows 전용 시험은 이때 처음 돌므로 이 고치기를 계획에 한두 번 넣는다. 0.4.0 완료 조건은 "GitHub Actions Windows 작업 통과"다. 그 결과는 사용자가 GitHub push를 요청할 때만 확인할 수 있으므로, 그 전에는 0.4.0을 완료로 보고하지 않는다.
 
 ### 7.2 Windows 전용 시험 목록
 
@@ -235,8 +256,8 @@
 | 실행 | 래퍼의 후보 순서·버전 거르기·`FORGE_LEDGER_PYTHON`, 훅 3개를 래퍼로 실행 |
 | 잠금 | `msvcrt` 잠금의 배타·비대기 바쁨·대기 후 진입, 동시 `log add` 두 프로세스에서 줄 손실 없음, 동시 `sync` 하나만 실행 |
 | 위치 | `APPDATA`·`LOCALAPPDATA` 기본값, 명시 변수 우선, `~`=`USERPROFILE`, 절대 경로 판정, 대소문자 다른 경로의 등록 재사용, 드라이브 문자 원격 |
-| 인코딩·줄바꿈 | UTF-8 훅 입력(한국어·이모지)의 비밀값 차단, 환경 파일 `\r` 없음, `.ledger/`·상태 파일 바이트 LF, 한글 경로 저장소 |
-| 프로세스 | 분리 실행 자식의 생존, `verify --run` 종료 코드, `sh` 없을 때 설정 오류 |
+| 인코딩·줄바꿈 | UTF-8 훅 입력(한국어·이모지)의 비밀값 차단, 환경 파일 `\r` 없음, 새 `.ledger/`·상태 파일 바이트 LF, CRLF 저장소 파일 유지, 한글 경로 저장소 |
+| 프로세스 | 분리 실행한 프로세스가 손자 `git`을 실행해도 창 없이 끝나고 부모 종료 뒤에도 산다, `verify --run` 종료 코드, `sh` 없을 때 설정 오류 |
 | 파일 | 연 파일 위로 `os.replace` 재시도, 연 DB 재생성 오류 |
 | 대시보드 | `CTRL_BREAK_EVENT` 종료, 포트 재사용 꺼짐 |
 | 권한 | 기본 상태 폴더 위치, 프로필 밖 상태 폴더 경고 |
@@ -249,7 +270,7 @@
 2. 새 세션 시작 → SessionStart 요약 한 줄이 한국어로 깨지지 않고 나온다. `%LOCALAPPDATA%\forge-ledger\`가 생긴다.
 3. 세션 안에서 Bash 도구로 `printf %s "$FORGE_LEDGER_PLANE_URL" | tail -c 2 | od -c`(주소 전체는 화면에 내지 않는다) → 값 끝에 `\r`이 없다.
 4. AI에게 `.ledger/` 아래 파일에 가짜 비밀값(예: 사설 IPv4 모양 값)과 한국어를 함께 쓰게 한다 → PreToolUse가 막고 이유가 한국어로 보인다.
-5. `/forge-ledger:work`로 `next`, `start`·`note`·`end` 한 바퀴 → Linux와 같은 출력. `git diff`에 CRLF 경고가 없다.
+5. `/forge-ledger:work`로 `next`, `start`·`note`·`end` 한 바퀴 → Linux와 같은 출력. `git ls-files --eol -c -o --exclude-standard`에 `w/mixed`가 없고, 기존 파일은 원래 줄바꿈, 새 파일은 LF다. `autocrlf=true`에서 새 LF 파일에 나오는 "LF will be replaced by CRLF" 경고는 실패가 아니다.
 6. `/forge-ledger:log add` 뒤 세션 종료 → Stop 훅이 일지를 요구·기록하고, `worklog\*.jsonl`에 `\r`이 없다.
 7. 세션 두 개를 동시에 열어 `sync`를 함께 실행 → 하나는 "진행 중" 안내, DB 손상 없음.
 8. 한 시간 넘게 지나 새 세션 → 백그라운드 대조가 끝나 `status`의 마지막 대조 시각이 바뀌고, 창이 깜빡이지 않는다(W4).
@@ -294,8 +315,8 @@
 |---|---|---|---|
 | W1 | Claude Code가 훅 stdin에 주고 stdout에서 기대하는 인코딩(UTF-8인가). 한국어 요약·차단 사유가 깨지지 않는가 | PC | 진입점 reconfigure의 인코딩을 맞춘다 |
 | W2 | `python3`가 Store 가짜 실행 파일일 때의 종료 코드·소요 시간, 래퍼가 고르는 후보, 훅당 추가 지연 | PC | 지연이 크면 고른 후보를 상태 폴더에 기억하는 방식을 검토 |
-| W3 | Git Bash가 네이티브 Python에 넘기는 `HOME`·`CLAUDE_PROJECT_DIR`·`--repo /c/…` 인자의 형태(MSYS 경로 변환) | PC·CI | 변환되지 않으면 `/c/…` 입력을 받아 바꾸는 규칙을 더한다 |
-| W4 | 분리 실행 플래그로 띄운 대조가 훅 종료 뒤에도 끝나는가, 창이 뜨지 않는가, Claude Code가 작업 개체 이탈을 허용하는가 | PC | 이탈 불가면 대체 실행으로만 돈다. 그래도 끊기면 대조를 훅 밖(다음 명령)으로 미룬다 |
+| W3 | Git Bash가 네이티브 Python에 넘기는 `HOME`·`CLAUDE_PROJECT_DIR`·`--repo /c/…` 인자의 형태(MSYS 경로 변환). 원치 않는 변환: `--did`·`--cmd`·제목의 `/…` 문장이 그대로인가 | PC·CI | `/c/…`가 남으면 D98의 경로 해석 대상에 더한다. 문장이 바뀌면 래퍼의 변환 끄기를 고친다 |
+| W4 | 분리 실행 플래그로 띄운 대조가 훅 종료 뒤에도 끝나는가, 창이 뜨지 않는가, Claude Code가 작업 개체 이탈을 허용하는가 | PC | 이탈 불가면 대체 실행으로만 돈다. 그래도 끊기면 대조를 훅 밖(다음 명령)으로 미룬다. 창이 뜨면 콘솔 없는 자식의 손자 `git`이 원인인지 보고, 보이지 않는 콘솔을 물려주는 플래그로 바꾼다 |
 | W5 | 마켓플레이스 설치본(Claude Code가 받는 git 체크아웃)에 `.gitattributes`가 적용되어 LF인가 | PC | 래퍼·문서가 CRLF면 래퍼를 줄바꿈에 강하게 쓰고 안내에 `core.autocrlf` 설정을 적는다 |
 | W6 | `msvcrt` 1바이트 잠금의 프로세스 간 배타성(파일 끝 너머 영역 포함) | CI | 잠금 파일에 1바이트를 써 두고 잠근다 |
 | W7 | `O_BINARY` 없이 연 fd 위의 이진 쓰기가 CRLF로 바뀌는가(추론 확인) | CI | 바뀌지 않아도 `O_BINARY`를 두는 것은 무해하다 |
@@ -308,8 +329,19 @@
 
 ## 11. 구현자에게 남기는 것
 
+- **계획의 첫 작업:** `P/`와 `T/`의 POSIX 전용 API(`fcntl`, `os.O_NONBLOCK`, `os.mkfifo`, `os.getuid`·`geteuid`, `signal.SIG*`, `start_new_session`, `/dev/` 경로 등)를 전수 점검해 목록으로 만든다. 심볼릭 링크 생성, 파이프에 대한 `select`처럼 Windows에서 제약이 있는 호출도 본다.
 - 공통 모듈(잠금, 위치, 프로세스 분리, 진입점 입출력 설정)을 하나로 둘지 여럿으로 둘지, 이름, 래퍼 이름. `fcntl`·`msvcrt`는 함수 안에서 가져와 다른 플랫폼에서 import 오류가 나지 않게 한다.
-- 계획 순서 제안: ① 잠금·`O_BINARY`·`newline`(Linux에서 이미 시험 가능) ② 위치·경로 ③ 래퍼와 문서 24줄·`hooks.json`·`test_layout`·`install_smoke` ④ 인코딩·프로세스·대시보드 ⑤ 시험 정리와 Windows 작업 ⑥ 안내·버전. 각 단계에서 Linux 전체 시험과 기준값 시험이 그대로 통과해야 한다.
+- 계획 순서 제안(위 전수 점검 뒤): ① 잠금·`O_BINARY`·`newline`(Linux에서 이미 시험 가능) ② 위치·경로 ③ 래퍼와 문서 24줄·`hooks.json`·`test_layout`·`install_smoke` ④ 인코딩·프로세스·대시보드 ⑤ 시험 정리와 Windows 작업 ⑥ 안내·버전. 각 단계에서 Linux 전체 시험과 기준값 시험이 그대로 통과해야 한다.
 - `os.replace` 재시도 횟수·간격, 잠금 대기 간격.
 - 4단계 실행기는 이 래퍼를 그대로 쓰거나 같은 후보 규칙을 따른다(별도 결정은 4단계 계획에서).
 - 3단계(0.3.0)가 병합된 뒤 시작한다. 그 사이 바뀐 `파일:줄`은 계획을 쓸 때 다시 확인한다.
+
+## 12. 사용자 확인이 필요한 것
+
+아래 다섯 가지는 추천안으로 물었으나 답 없이 진행 지시를 받아 **추천안을 적용한 상태**다. 확인 전까지 바뀔 수 있다.
+
+1. 작업 저장소의 CRLF: 비교는 무시, 쓰기는 기존 줄바꿈, 새 파일 LF (D96)
+2. PreToolUse 고장: 통과 + 세션 시작 경고 (D97, D94)
+3. 권한 한계: ACL을 바꾸지 않고 프로필 밖이면 경고 (D93)
+4. 기본 위치: `%APPDATA%`·`%LOCALAPPDATA%` (D90)
+5. Windows 자동 검사: GitHub Actions, 통과가 0.4.0 완료 조건 (D95)
