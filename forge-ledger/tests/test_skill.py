@@ -93,7 +93,7 @@ class SkillTest(unittest.TestCase):
         plugin_version = json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text())["version"]
         marketplace = json.loads((ROOT.parent / ".claude-plugin/marketplace.json").read_text())
         marketplace_plugin_version = next(p["version"] for p in marketplace["plugins"] if p["name"] == "forge-ledger")
-        self.assertEqual(plugin_version, "0.2.0")
+        self.assertEqual(plugin_version, "0.3.0")
         self.assertEqual(marketplace_plugin_version, plugin_version)
         guide = (PLUGIN / "docs/profiles.md").read_text(encoding="utf-8")
         self.assertIn("ledger profile show", guide)
