@@ -273,11 +273,14 @@ class HubStore:
             ).fetchone()
             if row is None or row["forge"] != old_forge or json.loads(row["local_paths"]) != [path] or occupied:
                 raise ValueError("저장소 등록 충돌")
-            for table in ("entity", "sync_run"):
-                conn.execute(
-                    f"DELETE FROM {table} WHERE repo_id = ? AND source_id IN (SELECT id FROM source WHERE kind = 'forge')",
-                    (repo_id,),
-                )
+            conn.execute(
+                "DELETE FROM entity WHERE repo_id = ? AND source_id IN (SELECT id FROM source WHERE kind = 'forge')",
+                (repo_id,),
+            )
+            conn.execute(
+                "DELETE FROM sync_run WHERE repo_id = ? AND source_id IN (SELECT id FROM source WHERE kind = 'forge')",
+                (repo_id,),
+            )
             conn.execute(
                 "UPDATE repo SET forge = ?, owner = ?, name = ?, default_branch = '', html_url = '' WHERE id = ?",
                 (new_forge, ref_owner, ref_name, repo_id),
