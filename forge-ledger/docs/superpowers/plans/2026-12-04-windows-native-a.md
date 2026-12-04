@@ -17,6 +17,7 @@
 - `msvcrt`·`ctypes.windll` 코드는 `if sys.platform == "win32":` 블록 안에 두고, POSIX 전용 `fcntl` 코드는 같은 검사의 `else:` 쪽에 둔다. mypy는 `os.name` 검사로는 타입을 좁히지 못한다. Linux mypy와 `mypy --platform win32`가 둘 다 통과해야 한다. Windows 블록에는 `# pragma: no cover - Windows 전용(GitHub Actions)`을 붙여 Linux 커버리지 하한을 지킨다.
 - `creationflags` 값은 `sys.platform` 블록에 넣지 않고 모듈 상수로 둔다(`_CREATE_NEW_PROCESS_GROUP = 0x00000200`, `_CREATE_BREAKAWAY_FROM_JOB = 0x01000000`, `_CREATE_NO_WINDOW = 0x08000000` 등). typeshed의 `Popen`은 모든 플랫폼에 `creationflags: int`가 있어 두 mypy가 통과하고, 플래그 선택과 재시도 규칙을 Linux에서 시험할 수 있다. 규칙 함수(경로·줄바꿈·후보 순서·플래그 선택)에는 `pragma`를 붙이지 않는다.
 - 주입 인자의 기본값은 `None`이고, 호출 시점에 모듈 속성(`subprocess.Popen`, `shutil.which`, `time.sleep`, `oscompat.IS_NT`, `privacy._windacl`, `locations.run_cygpath` 등)을 찾는다. 함수에 `nt` 인자를 두지 않는다. 다른 모듈은 `from ledger import oscompat` 뒤 `oscompat.IS_NT`로 읽는다(`from ledger.oscompat import IS_NT`는 금지, 작업 1의 `P10`). 시험은 `patch("ledger.oscompat.IS_NT", True)` 한 가지 방식이다. `tests/platform_support.nt_rules()`가 이 패치를 돌려주며, 이 계획의 시험 코드에서 `with nt_rules():`가 그것이다. 이유: 정의할 때 묶이는 기본값은 동결 기준값 시험의 `patch("subprocess.Popen")`(`tests/test_baseline.py:212-219`)을 비켜 간다.
+- `nt_rules()` 안에서 프로세스를 띄우는 시험은 반드시 가짜 `popen`을 주입한다(또는 `subprocess.Popen`을 패치한다). Linux에서 Windows `creationflags`로 진짜 프로세스를 띄우면 `ValueError`가 나거나 의도하지 않은 프로세스가 남는다.
 - 플랫폼 모듈은 `L/oscompat.py`, `L/newlines.py`, `L/filelock.py`, `L/locations.py`, `L/stdio.py`, `L/proc.py`, `L/privacy.py`, `L/_windacl.py` 여덟 개다. 작업 1의 점검 시험이 이 밖의 금지 API를 막는다.
 - 래퍼 실행 형식: 훅은 `sh "${CLAUDE_PLUGIN_ROOT}"/scripts/py.sh "${CLAUDE_PLUGIN_ROOT}"/hooks/<이름>.py`, 문서는 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" <명령>`. 후보 순서 `FORGE_LEDGER_PYTHON` → `python3` → `py -3` → `python`, 최소 3.9(D88).
 - Windows 기본 위치: 프로필 `%APPDATA%\forge-ledger\profiles.yml`, 상태 `%LOCALAPPDATA%\forge-ledger\`, 매니페스트 그 아래 `migrations\`. `FORGE_LEDGER_PROFILES_FILE`·`FORGE_LEDGER_STATE_DIR`·`XDG_CONFIG_HOME`·`XDG_STATE_HOME`이 우선. Windows에서 `HOME`은 쓰지 않고 `~`는 `USERPROFILE`(D90).
@@ -136,7 +137,7 @@ Linux에서 Windows 실 API 시험은 `skipped`로 보인다. 각 보고에 커�
 | `P7` | 같음 | 값이 384·448인 정수 상수(`0o600`·`0o700`, `ast`는 표기를 구분하지 않으므로 값으로 비교), `tempfile.mkstemp`, `os.chmod` |
 | `P8` | 같음 | `os.replace` |
 | `P9` | `P/**/*.py`(주석 제외), `P/**/*.md`, `P/hooks/hooks.json` | 문자열 `python3 ` 또는 `python3 "`. Linux용 안내문 문자열은 작업 7에서 `oscompat.ledger_command`(플랫폼 모듈)로 옮긴다 |
-| `P10` | `P/**/*.py`, `ci/*.py`(플랫폼 모듈 포함) | `from ledger.oscompat import IS_NT`(호출 시점 해석 규칙, Global Constraints) |
+| `P10` | `P/**/*.py`, `ci/*.py`(플랫폼 모듈 포함) | `ImportFrom`의 모듈이 `ledger.oscompat`이거나 상대 가져오기 `.oscompat`(`level=1`)이고 이름에 `IS_NT`가 있음(`from ledger.oscompat import IS_NT`, `from .oscompat import IS_NT`. 호출 시점 해석 규칙, Global Constraints) |
 | `T1` | `tests/**/*.py`(이 파일 제외) | `fcntl`, `os.mkfifo`, `os.geteuid`, `time.tzset`, `select.select`, `os.chmod`/`.chmod(`, `stat.S_IMODE`, `st_mode & 0o777` 가 `posix_only`·`windows_only`·`skipIf(os.name == "nt"…)` 장식자가 붙은 함수·클래스 밖에 있음. 모듈 수준 도우미(예: `tests/test_hubstore.py:49-50`의 `_mode()`)는 도우미 자체에 `posix_only`를 붙인다(부르면 `SkipTest`) |
 
 ```python
@@ -150,6 +151,7 @@ def test_scanner_detects_each_rule(self) -> None:
     self.assertEqual(scan_source("open(p, 'a', encoding='utf-8')\n", "P"), {"P5": 1})
     self.assertEqual(scan_source("open(p, 'ab')\n", "P"), {})
     self.assertEqual(scan_source("@posix_only\ndef test_x():\n    os.mkfifo(p)\n", "T"), {})
+    self.assertEqual(scan_source("from .oscompat import IS_NT\n", "P"), {"P10": 1})
 ```
 
 - [ ] **Step 2: `ut tests.test_platform_guard`로 실패를 확인한다.** `KNOWN`이 비어 있어 `test_no_new_platform_assumptions`가 실제 위반 dict와 다르다고 실패한다.
@@ -482,8 +484,10 @@ def test_posix_spawn_kwargs_unchanged(self):
                                   stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)
 def test_nt_spawn_retries_without_breakaway(self):   # nt_rules(): 첫 popen이 OSError → 두 번째 creationflags에 이탈 비트 없음
 def test_find_sh_nt_order(self): ...                 # nt_rules(): which 실패 → CLAUDE_CODE_GIT_BASH_PATH, 둘 다 없음 → ShellNotFound
-def test_verify_without_sh_records_nothing(self): ...   # nt_rules() + patch("shutil.which", return_value=None): cli 종료 1, 검증 기록 0건
-                                                     # (--repo 없이 저장소를 현재 폴더로: nt 규칙에서 /tmp 경로는 cygpath 없이는 오류)
+def test_verify_without_sh_records_nothing(self):    # nt_rules() 없이 cli 경로만 본다
+    with patch("ledger.proc.find_sh", side_effect=ShellNotFound("검증 명령을 실행할 sh가 없음(Git for Windows 필요)")):
+        rc, out, err = run_cli(["work", "verify", "FL-1", "--run", "exit 0"])
+    self.assertEqual(rc, 1); self.assertIn("검증 명령을 실행할 sh가 없음", err); self.assertEqual(recorded_verifications, [])
 def test_baseline_popen_patch_reaches_spawn(self):   # patch("subprocess.Popen") 안에서 spawn_detached → 패치가 start_new_session=True로 한 번 호출됨
 def test_serve_stops_when_event_set(self): ...       # 대기 반복이 stop 뒤 1.5초 안에 끝남
 ```
@@ -494,7 +498,7 @@ def test_serve_stops_when_event_set(self): ...       # 대기 반복이 stop 뒤
 
 - [ ] **Step 2: `ut tests.test_proc`로 실패를 확인한다.**
 
-- [ ] **Step 3: 구현한다.** `session_start._spawn_detached`는 `proc.spawn_detached`를 부른다. `cli._run_shell`은 `[find_sh(os.environ), "-c", command]`. `KNOWN`에서 `P3`을 뺀다.
+- [ ] **Step 3: 구현한다.** `session_start._spawn_detached`는 `proc.spawn_detached`를 부른다. `cli._run_shell`은 `[proc.find_sh(os.environ), "-c", command]`이고 `from ledger import proc`로 가져온다(`patch("ledger.proc.find_sh")`가 걸리게). `KNOWN`에서 `P3`을 뺀다.
 
 - [ ] **Step 4: Files의 Test 목록을 `ut`로 돌려 `OK`.** 특히 G의 전체 시험에서 `tests.test_baseline`의 `test_session_start`가 통과해야 한다.
 
@@ -638,6 +642,8 @@ def test_excluded_modules_have_reasons(self):
     self.assertTrue(all(reason.strip() for reason in EXCLUDED.values()))
 def test_windows_tests_main_skips_excluded(self):   # 가짜 loader: 모은 모듈 이름 목록에서 EXCLUDED가 빠지고 결과가 종료 코드로
     self.assertEqual(main([], loader=fake_loader), 0); self.assertNotIn("tests.test_baseline", fake_loader.loaded)
+def test_windows_workflow_crlf_check_passes_when_clean(self):
+    self.assertIn("! git ls-files --eol . | grep -q 'w/crlf'", block); self.assertNotIn("grep -c", block)
 def test_gitattributes_forces_lf_for_forge_ledger(self):
     self.assertIn("forge-ledger/** text=auto eol=lf", attributes)
 ```
@@ -647,11 +653,11 @@ def test_gitattributes_forces_lf_for_forge_ledger(self):
 - [ ] **Step 2: `ut tests.test_ci_workflow`로 실패를 확인한다.**
 
 - [ ] **Step 3: 워크플로·제외 목록·`.gitattributes`를 만든다.**
-  - 워크플로 단계: ① `actions/checkout`(`../.gitea/workflows/pr-check.yml`과 같은 SHA `3d3c42e5aac5ba805825da76410c181273ba90b1`) ② `actions/setup-python`(태그의 커밋 SHA로 고정. `git ls-remote https://github.com/actions/setup-python 'refs/tags/v5*'`로 찾고 주석에 태그를 적는다) ③ `git ls-files --eol . | grep -c 'w/crlf'`가 0 ④ `python ci/windows_tests.py` ⑤ `python ci/install_smoke.py --root plugins/forge-ledger --python python`. 작업 수준 `defaults.run`에 `shell: bash`와 `working-directory: forge-ledger`를 둬 ③~⑤가 모두 `forge-ledger/`에서 돈다(단계마다 셸이 새로 뜬다). `permissions: contents: read`.
+  - 워크플로 단계: ① `actions/checkout`(`../.gitea/workflows/pr-check.yml`과 같은 SHA `3d3c42e5aac5ba805825da76410c181273ba90b1`) ② `actions/setup-python`(태그의 커밋 SHA로 고정. `git ls-remote https://github.com/actions/setup-python 'refs/tags/v5*'`로 찾고 주석에 태그를 적는다) ③ `! git ls-files --eol . | grep -q 'w/crlf'`(`shell: bash`는 `-eo pipefail`이라 `grep -c`는 0건일 때 종료 1로 단계가 실패한다) ④ `python ci/windows_tests.py` ⑤ `python ci/install_smoke.py --root plugins/forge-ledger --python python`. 작업 수준 `defaults.run`에 `shell: bash`와 `working-directory: forge-ledger`를 둬 ③~⑤가 모두 `forge-ledger/`에서 돈다(단계마다 셸이 새로 뜬다). `permissions: contents: read`.
   - `EXCLUDED` 초안: `tests.test_baseline`(동결: `time.tzset` Unix 전용, 하위 프로세스 환경에 `SYSTEMROOT` 없음). 다른 동결 시험은 작업 15에서 실패하면 이유와 함께 더한다(W12).
   - `../.gitattributes`에 `forge-ledger/** text=auto eol=lf`. 확인: `git ls-files --eol forge-ledger | grep -v 'i/lf\|i/none'`가 빈 출력, `git add --renormalize forge-ledger && git status --short`에 변화 없음.
   - `ci/run-checks.sh` lint: `"$CI_VENV_DIR/py39/bin/mypy" --platform win32` 한 줄 추가, actionlint 대상에 `"$toplevel/.github/workflows/"*.yml`을 더한다. 이 파일은 이미지 입력(`ci/inputs_hash.py:15-25`: `ci/Dockerfile`·`ci/image/`)이 아니라 이미지 재빌드가 필요 없다.
-- [ ] **Step 4: 시험의 POSIX 가정을 정리한다(부록 A의 T행).** `posix_only`: `time.tzset`(`tests/test_dashboard.py:236-252`, `tests/test_migrate_apply_plane.py:1013-1020`), `os.mkfifo`(`tests/test_profiles.py:288`, `tests/test_work.py:750`), `os.geteuid` 장식자(`tests/test_work.py:690` → `posix_only`와 `hasattr` 검사로; 모듈 import 실패 해소), `chmod` 권한 거부 시험(`tests/test_work.py:699`, `tests/test_ratelimit.py:153-165`), `select` 파이프(`tests/test_dashboard.py:460` → 한 줄 읽기를 스레드+시간 제한으로 바꿔 공통으로 둔다), `tests/test_ci_scripts.py`의 shebang 가짜 실행 파일 클래스. 하위 프로세스 환경을 `PATH`만으로 좁히는 곳(`tests/test_hooks.py:48`, `tests/test_dashboard.py:454`)은 `child_env`로. `HOME`만 바꾸는 시험 15개 파일은 `platform_support.home_env(tmp)`로 `USERPROFILE`·`APPDATA`·`LOCALAPPDATA`도 같은 임시 폴더 아래로 지정한다(6.10). `HOME/.config/forge-ledger/profiles.yml`에 프로필을 두고 기본 위치로 찾게 하는 시험은 `FORGE_LEDGER_PROFILES_FILE`로 같은 경로를 명시한다(Linux 결과는 같다). 인코딩 없는 시험의 `read_text`·`write_text`·`subprocess(text=True)`에 `encoding="utf-8"`을 준다(`fe8b26c` 기준 약 100곳, `P5`·`P6`과 같은 점검을 `tests/`에 한 번 돌려 0이 되게). 심볼릭 링크 시험은 그대로 둔다(작업 15에서 실패하면 `posix_only`). `KNOWN`에서 남은 `T1`을 뺀다.
+- [ ] **Step 4: 시험의 POSIX 가정을 정리한다(부록 A의 T행).** `posix_only`: `time.tzset`(`tests/test_dashboard.py:236-252`, `tests/test_migrate_apply_plane.py:1013-1020`), `os.mkfifo`(`tests/test_profiles.py:288`, `tests/test_work.py:750`), `os.geteuid` 장식자(`tests/test_work.py:690` → `posix_only`와 `hasattr` 검사로; 모듈 import 실패 해소), `chmod` 권한 거부 시험(`tests/test_work.py:699`, `tests/test_ratelimit.py:153-165`), `select` 파이프(`tests/test_dashboard.py:460` → 한 줄 읽기를 스레드+시간 제한으로 바꿔 공통으로 둔다), `tests/test_ci_scripts.py`의 shebang 가짜 실행 파일 클래스. 하위 프로세스 환경을 `PATH`만으로 좁히는 곳(`tests/test_hooks.py:48`, `tests/test_dashboard.py:454`)은 `child_env`로. `HOME`만 바꾸는 시험 15개 파일은 `platform_support.home_env(tmp)`로 `USERPROFILE`·`APPDATA`·`LOCALAPPDATA`도 같은 임시 폴더 아래로 지정한다(6.10). `HOME/.config/forge-ledger/profiles.yml`에 프로필을 두고 기본 위치로 찾게 하는 시험은 `FORGE_LEDGER_PROFILES_FILE`로 같은 경로를 명시한다(Linux 결과는 같다). 다만 CLI 수준에서 POSIX 기본 위치(`HOME/.config/forge-ledger/profiles.yml`)를 끝에서 끝까지 찾는 시험 하나(`tests/test_profile_cli.py`의 `test_profile_show_finds_default_posix_location`, 없으면 새로 만든다)는 변수 없이 두고 `posix_only`를 붙인다. 인코딩 없는 시험의 `read_text`·`write_text`·`subprocess(text=True)`에 `encoding="utf-8"`을 준다(`fe8b26c` 기준 약 100곳, `P5`·`P6`과 같은 점검을 `tests/`에 한 번 돌려 0이 되게). 심볼릭 링크 시험은 그대로 둔다(작업 15에서 실패하면 `posix_only`). `KNOWN`에서 남은 `T1`을 뺀다.
 
 - [ ] **Step 5: 전체 시험·`ut tests.test_ci_workflow`·G를 돌리고 커밋한다.** `bash scripts/ci-local.sh lint`에서 `mypy --platform win32`와 actionlint가 통과해야 한다. 이때부터 G의 `mypy_win32`는 lint가 대신한다. 메시지 `ci(windows): GitHub Actions Windows 작업과 시험 정리`.
 
