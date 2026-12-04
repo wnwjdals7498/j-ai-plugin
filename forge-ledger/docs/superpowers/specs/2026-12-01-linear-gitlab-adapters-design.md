@@ -147,12 +147,13 @@ D25는 "골격은 Plane과 Gitea만 구현하고, 다른 서비스는 연결 규
 | D74 | 프로필별 훅 정책: SessionStart 요약 켬·끔, 자동 동기화 켬·끔, Stop 일지 요구 `on`\|`off`. PreToolUse 비밀값 검사는 항상 켜며 끄는 설정을 두지 않는다 | 설계 판단 |
 | D75 | Linear 작업 일지 어댑터는 이번 범위에서 뺀다. 개인 일지는 Plane, 회사 일지는 사내 메모리라 쓸 곳이 없다. 나중에 필요하면 같은 규격으로 더한다 | 설계 판단 |
 | D76 | Linear `next`의 진행 중 칸은 저장소의 Linear Project 안에서 **내가 작성했거나 나에게 배정된** 이슈를 보여 준다. 점유 판정은 지금처럼 담당자로 한다 | 설계 판단 |
-| D77 | 일반 터미널용 `ledger` 실행기를 제공한다. `client_id`와 리디렉션 주소는 프로필 또는 명령 인자에서 읽는다. 둘 다 비밀값이 아니다 | 설계 판단 |
+| D77 | 일반 터미널용 `ledger` 실행기를 제공한다. `client_id`와 리디렉션 주소는 프로필 또는 명령 인자에서 읽는다. 둘 다 비밀값이 아니다(설정 출처 부분은 D83이 대체한다. 실행기 제공은 유지한다) | 설계 판단 |
 | D78 | 조건부 갱신을 검사하는 도구의 `work start`는 방금 쓴 내 착수 댓글을 **빼고** 점유를 다시 판정한다. 거부나 충돌이면 `[착수 취소]`를 남긴다 | 설계 판단 |
 | D79 | 프로필 판정은 안전한 쪽으로 실패한다. 설정 파일이 깨졌거나 대응 규칙이 서로 다른 프로필을 가리키면 기본 프로필로 돌아가지 않고 오류다. 토큰 값은 프로필 파일에 두지 않으며, 연결 주소를 지정하면 토큰 환경 변수 이름도 지정해야 한다. 판정 결과를 보는 `ledger profile show`를 둔다 | 설계 판단 |
 | D80 | 작업 일지 대상 `plane`은 프로필의 추적 도구 연결과 무관하게 표준 `FORGE_LEDGER_PLANE_*` 연결 하나를 뜻한다. 로컬 대기 기록에 목적지 필드를 더할 수 없기 때문이다(3.1절). `agent-memory`와 `off`는 로컬에도 기록하지 않는다. `linear` 값은 자리만 두고 설정 오류("아직 지원하지 않음")로 낸다 | 설계 판단 |
 | D81 | Linear `next`의 착수 가능 칸은 저장소의 Linear Project 안 전부를 보여 준다(작성자·담당자로 거르지 않는다). Plane에서 프로젝트 전체를 보여 주는 것과 같고, 아직 배정되지 않은 일이 숨지 않게 하기 위해서다 | 설계 판단 |
 | D82 | 프로필 파일에서 **추가로 비밀값 검사할 MCP 서버 이름 패턴** 목록을 받는다. PreToolUse 비밀값 검사는 기본 대상(`.ledger/` 쓰기, 이름이 맞는 MCP)에 이 목록의 MCP 도구 입력을 더한다. 회사 프로필은 사내 메모리 플러그인의 서버 이름을 여기에 적는다(값은 사용자 컴퓨터에만 있다). 구현은 2단계(프로필)다 | 설계 판단 |
+| D83 | Linear 연결 설정은 기본 프로필이면 환경 변수 `FORGE_LEDGER_LINEAR_WORKSPACE`·`FORGE_LEDGER_LINEAR_CLIENT_ID`·`FORGE_LEDGER_LINEAR_REDIRECT_URI`(userConfig `linear_workspace`·`linear_client_id`·`linear_redirect_uri`)에서, 이름 있는 프로필이면 그 프로필의 `tracker` 설정에서 읽는다. 두 출처를 섞지 않는다(D57과 같은 규칙). 세 값은 비밀값이 아니며 userConfig는 `sensitive`도 `required`도 아니고, SessionStart가 다른 값처럼 세션 환경 파일로 내보낸다. `ledger auth linear login`의 `--client-id`·`--redirect-uri`는 이 출처보다 우선한다. 값이 없으면 쓰는 시점에 `설정 없음: <환경 변수>`와 설정 오류(종료 1)를 낸다. `client_id`·`redirect_uri`는 로그인에만, `workspace`는 Linear를 쓰는 모든 명령에 필요하다. 토큰은 OAuth 로그인으로만 받아 상태 폴더에 저장하며 토큰용 환경 변수·userConfig는 두지 않는다(D55 유지. 접근 토큰은 24시간이고 갱신마다 새 쌍이라 고정 값으로 둘 수 없다). Linear API 주소를 바꾸는 설정도 계속 두지 않는다. D77의 설정 출처 부분을 대체하며, 일반 터미널 실행기 제공은 유지한다(2026-12-04) | 사용자 결정 |
 
 앞선 결정과의 관계: D36(동시 착수는 최선 보장), D37·D38(작업 일지의 목적과 기록 경로. 자동 경로는 프로필의 훅 정책을 따른다)은 그대로다. 저장 방식이 `agent-memory`인 프로필에는 D24의 "결정·사실은 git `.ledger/`", D30의 "명령이 git에 직접 쓴다", D39의 "일지의 원천은 Plane"을 적용하지 않는다. 그 프로필에서는 AI가 사내 메모리에 쓴다.
 
@@ -461,7 +462,7 @@ class RecordStore(Protocol):
 |---|---|
 | 저장 방식 | `repo-ledger` |
 | 추적 도구·저장소 서비스 | `ledger.yml`의 `tracker`·`forge`. 없으면 plane·gitea |
-| 연결 | 표준 환경 변수(7.3절). Linear 연결은 없다. Linear를 쓰려면 이름 있는 프로필이 필요하다 |
+| 연결 | 표준 환경 변수(7.3절). Linear는 `FORGE_LEDGER_LINEAR_*`(D83)와 `ledger auth linear login`으로 저장한 토큰이다 |
 | 작업 일지 | `plane` |
 | 훅 | 지금 동작 전부 켬(Stop은 지금의 `worklog_auto` 설정을 따른다) |
 
@@ -511,7 +512,7 @@ repos:
 | `profiles.<이름>` | `default`라는 이름은 쓸 수 없다. `storage`, `worklog`, `tracker`, `forge`는 필수 |
 | `storage` | `repo-ledger` \| `agent-memory` |
 | `worklog` | `plane` \| `agent-memory` \| `off`. `linear`는 "아직 지원하지 않음" 설정 오류(D80) |
-| `tracker` | `kind: plane`이면 `url`·`workspace`·`token_env`가 모두 선택(없으면 표준 환경 변수). `kind: linear`면 `workspace` 필수, `client_id`·`redirect_uri`는 로그인에 필요(명령 인자로 줄 수도 있다) |
+| `tracker` | `kind: plane`이면 `url`·`workspace`·`token_env`가 모두 선택(없으면 표준 환경 변수). `kind: linear`면 `workspace` 필수, `client_id`·`redirect_uri`는 로그인에 필요(명령 인자로 줄 수도 있다). 이 Linear 규칙은 이름 있는 프로필의 것이다. 기본 프로필은 D83의 환경 변수를 쓰며 두 출처를 섞지 않는다 |
 | `forge` | `kind: gitea\|gitlab`, `url`·`token_env` 선택(없으면 표준 환경 변수) |
 | 토큰 | **파일에 토큰 값을 두지 않는다.** `token` 키는 오류다. `url`을 적으면 `token_env`도 적어야 한다. 표준 변수의 토큰이 다른 서버로 가지 않게 하기 위해서다(D79) |
 | `hooks` | `session_summary`·`auto_sync`·`stop_worklog`: `on` \| `off`. 생략하면 앞의 둘은 `on`, `stop_worklog`는 일지 대상이 `plane`일 때만 `on`. 대상이 `plane`이 아닌데 `stop_worklog: on`이면 오류다. Stop 훅은 로컬 기록이 생겼는지로 판단하므로(`P/hooks/stop.py:38-41`) 요구를 채울 방법이 없다 |
@@ -617,11 +618,12 @@ hub: ""
 | `FORGE_LEDGER_PLANE_URL`, `_WORKSPACE`, `_TOKEN` | `plane_url`, `plane_workspace`, `plane_api_key` | 그대로. 작업 일지 대상 `plane`의 연결 |
 | `FORGE_LEDGER_GITEA_URL`, `_TOKEN` | `gitea_url`, `gitea_token` | 그대로 |
 | `FORGE_LEDGER_GITLAB_URL`, `_TOKEN` (새) | `gitlab_url`, `gitlab_token`(sensitive) | 기본 프로필의 GitLab. 이름 있는 프로필의 `token_env`로도 쓸 수 있다 |
+| `FORGE_LEDGER_LINEAR_WORKSPACE`, `_CLIENT_ID`, `_REDIRECT_URI` (새) | `linear_workspace`, `linear_client_id`, `linear_redirect_uri`(셋 다 `sensitive` 아님, 필수 아님) | 기본 프로필의 Linear(D83). 토큰용 변수는 없다 |
 | `FORGE_LEDGER_WORKLOG_PROJECT` | `worklog_project_key` | 그대로(Plane 일지 프로젝트 키, 기본 `WLOG`) |
 | 프로필 파일 경로 지정(새, 이름은 구현자) | 없음 | 시험과 특별한 배치용 |
 
-- Linear에는 환경 변수와 userConfig를 두지 않는다. 작업 공간·`client_id`·리디렉션 주소는 프로필이나 명령 인자에서 읽는다(D77). client secret 설정은 없다.
-- SessionStart의 대응 표(`P/hooks/session_start.py:34-44`)와 토큰 목록(`:32`)에 새 값을 더한다. 자동 동기화의 "토큰이 있는가" 판단(`:125`)은 프로필의 연결 기준으로 바꾼다.
+- Linear의 작업 공간·`client_id`·리디렉션 주소는 기본 프로필이면 위 환경 변수에서, 이름 있는 프로필이면 그 프로필의 `tracker` 설정에서 읽고 두 출처를 섞지 않는다(D83). `ledger auth linear login`의 `--client-id`·`--redirect-uri`가 있으면 그 값이 우선이다. 세 값은 비밀값이 아니다. 값이 없으면 쓰는 시점에 `설정 없음: <환경 변수>`와 설정 오류(종료 1)를 낸다. `client_id`·리디렉션 주소는 로그인에만, 작업 공간은 Linear를 쓰는 모든 명령에 필요하다. 토큰용 환경 변수·userConfig는 두지 않는다. 토큰은 OAuth 로그인으로만 받아 상태 폴더에 저장한다(D55). client secret 설정은 없다.
+- SessionStart의 대응 표(`P/hooks/session_start.py:34-44`)와 토큰 목록(`:32`)에 새 값을 더한다(Linear 세 값은 토큰이 아니므로 대응 표에만 더한다). 자동 동기화의 "토큰이 있는가" 판단(`:125`)은 프로필의 연결 기준으로 바꾼다.
 - 이 값들은 SessionStart가 Claude 세션의 환경 파일에만 내보낸다(`P/hooks/session_start.py:168-169`). 일반 터미널에는 없다(7.7절).
 - `plane_url`, `plane_api_key`, `plane_mcp_url`, `gitea_url`, `gitea_token`은 지금 `required: true`다(`P/.claude-plugin/plugin.json`). 필수를 푼다. 값이 없으면 쓰는 시점에 `설정 없음: <환경 변수>`를 낸다(`L/plane.py:68-77`, `L/gitea.py:50-59`와 같은 방식). `T/test_layout.py`는 userConfig 키 목록 전체와 필수 여부를 검사하므로(`:35-36` 등) 키를 바꾸는 단계에서 함께 고친다.
 - `P/.mcp.json`은 Plane MCP 서버를 `plane_mcp_url`로 선언한다. 값이 비었을 때 Claude Code가 플러그인을 어떻게 다루는지는 확인하지 않았다 **[실서버 확인 필요: C1]**.
@@ -647,7 +649,7 @@ hub: ""
 
 동작
 
-1. 프로필을 정한다: `--profile`, 없으면 현재 저장소의 프로필(추적 도구가 Linear일 때), 그것도 없으면 Linear 프로필이 하나뿐일 때 그것. 정하지 못하면 오류. `client_id`와 `redirect_uri`는 프로필에서 읽고 `--client-id`, `--redirect-uri`가 있으면 그 값이 우선이다. 작업 공간은 프로필에서 읽는다.
+1. 프로필을 정한다: `--profile`, 없으면 현재 저장소의 프로필(추적 도구가 Linear일 때), 그것도 없으면 Linear 프로필이 하나뿐일 때 그것. 정하지 못하면 오류. `client_id`, `redirect_uri`, 작업 공간은 기본 프로필이면 `FORGE_LEDGER_LINEAR_*` 환경 변수에서, 이름 있는 프로필이면 그 프로필의 `tracker`에서 읽는다(D83). `--client-id`, `--redirect-uri`가 있으면 그 값이 우선이다.
 2. 인증 주소를 출력한다: `actor=user`, scope `read,issues:create,comments:create`, 무작위 `state`, PKCE `code_challenge`(S256), 등록한 값과 글자까지 같은 `redirect_uri`. 요청·교환·갱신에 client secret을 보내지 않는다.
 3. 사용자는 아무 컴퓨터의 브라우저에서 열어 승인한다. 브라우저는 `<redirect_uri>?code=…&state=…`로 이동한다. 그 화면이 열리지 않아도 된다. 필요한 것은 **주소창의 주소**다.
 4. 그 주소 전체를 터미널에 붙여 넣는다. 명령 인자가 아니라 표준 입력으로 받고(셸 기록에 남지 않게) 입력을 화면에 되비추지 않는다. 검사: 방식·호스트·포트·경로가 `redirect_uri`와 같고, `state`가 같고, `error` 값이 없고, `code`가 있다. 하나라도 어긋나면 교환하지 않는다.
@@ -955,7 +957,7 @@ GitLab 열에서 **[G1]~[G3]** 표시는 응답 필드·값·헤더를 공식 �
 
 ### 4단계: Linear OAuth + 허브 읽기 + `work`·`next`
 
-만드는 것: `auth linear` 명령(붙여 넣기)과 토큰 저장, `ledger` 실행기, Linear GraphQL 클라이언트와 `WorkTracker`·`PmAdapter`, `init --profile`, 미지원 오류, `work start`의 재판정과 취소(6.4절), SessionStart 분기, Linear 노출 패턴(R11이 확인되면), 사용자 안내(11.2, 11.4, 11.5절).
+만드는 것: `auth linear` 명령(붙여 넣기)과 토큰 저장, `ledger` 실행기, Linear GraphQL 클라이언트와 `WorkTracker`·`PmAdapter`, `init --profile`, 미지원 오류, `work start`의 재판정과 취소(6.4절), SessionStart 분기, Linear 환경 변수·userConfig(D83, 필수 아님·`sensitive` 아님)와 `T/test_layout.py`의 userConfig 키 목록 갱신, Linear 노출 패턴(R11이 확인되면), 사용자 안내(11.2, 11.4, 11.5절).
 
 **선행 시험**(구현을 크게 진행하기 전에, 작은 시험 코드로)
 
@@ -1054,7 +1056,8 @@ GitLab 열에서 **[G1]~[G3]** 표시는 응답 필드·값·헤더를 공식 �
 
 ### 11.4 Linear 로그인
 
-1. 프로필에 `tracker`의 `workspace`, `client_id`, `redirect_uri`를 적는다(인자로도 줄 수 있다).
+1. 프로필에 `tracker`의 `workspace`, `client_id`, `redirect_uri`를 적는다(`client_id`, `redirect_uri`는 인자로도 줄 수 있다).
+   기본 프로필이면 프로필 파일 대신 환경 변수 `FORGE_LEDGER_LINEAR_*`나 플러그인 설정 `linear_workspace`·`linear_client_id`·`linear_redirect_uri`로 준다. 플러그인 설정 값은 Claude 세션에만 전달되므로 터미널 로그인에는 환경 변수를 직접 준다.
 2. **터미널에서 직접** `ledger auth linear login --profile <이름>`을 실행하고 출력한 주소를 브라우저로 연다. 승인 화면의 작업 공간이 맞는지 확인한다.
 3. 승인하면 브라우저가 리디렉션 주소로 이동한다. 화면이 열리지 않아도 된다. **주소창의 주소 전체를 복사해 터미널에 붙여 넣는다.** 이 주소에는 일회용 인증 코드가 있으니 다른 곳에 붙이지 않는다.
 4. `ledger auth linear status`로 확인한다. 30일 동안 한 번도 갱신되지 않으면(그동안 forge-ledger를 쓰지 않으면) 다시 로그인한다. 그만 쓸 때는 `ledger auth linear logout`.
