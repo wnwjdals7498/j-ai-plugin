@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -903,7 +903,7 @@ class SyncPathsTest(_SyncCase):
         save_registry(self.state_dir, [str(old)])
         before_runs = self._run_count()
         before = load_registry(self.state_dir)
-        with sqlite3.connect(self.store.path) as conn:
+        with closing(sqlite3.connect(self.store.path)) as conn:
             before_database = list(conn.iterdump())
         env = {
             "HOME": str(self.tmp),
@@ -917,7 +917,7 @@ class SyncPathsTest(_SyncCase):
         self.assertEqual([(e["source"], e["result"], e["api_calls"]) for e in events], [("gitlab", "skipped", 0)])
         self.assertEqual((self._run_count(), load_registry(self.state_dir)), (before_runs, before))
         self.assertEqual(fake.paths, [])
-        with sqlite3.connect(self.store.path) as conn:
+        with closing(sqlite3.connect(self.store.path)) as conn:
             self.assertEqual(list(conn.iterdump()), before_database)
 
         previous = Path.cwd()
@@ -941,7 +941,7 @@ class SyncPathsTest(_SyncCase):
         self.assertEqual((self._run_count(), load_registry(self.state_dir)), (before_runs, before))
         self.assertEqual(fake.paths, [])
 
-        with sqlite3.connect(self.store.path) as conn:
+        with closing(sqlite3.connect(self.store.path)) as conn:
             self.assertEqual(list(conn.iterdump()), before_database)
 
     def test_full_sync_skips_unrelated_https_path_without_url_and_syncs_ssh_repo(self) -> None:
@@ -1251,7 +1251,7 @@ class SyncPathsTest(_SyncCase):
                     env=env,
                 )
                 repo_id = self._ids()[mode]
-                with sqlite3.connect(self.store.path) as conn:
+                with closing(sqlite3.connect(self.store.path)) as conn:
                     rows = conn.execute(
                         "SELECT s.kind, s.base_url_digest FROM sync_run r JOIN source s ON s.id = r.source_id "
                         "WHERE r.repo_id = ? AND r.result = 'skipped' ORDER BY r.id",
@@ -1291,7 +1291,7 @@ class SyncPathsTest(_SyncCase):
             "FORGE_LEDGER_GITEA_URL": "http://new-forge.invalid",
             "FORGE_LEDGER_PLANE_URL": "http://new-pm.invalid",
         }
-        with sqlite3.connect(self.store.path) as conn:
+        with closing(sqlite3.connect(self.store.path)) as conn:
             before = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
         requests: list[str] = []
         sync_paths(
@@ -1303,7 +1303,7 @@ class SyncPathsTest(_SyncCase):
             self.events.append,
             env=env,
         )
-        with sqlite3.connect(self.store.path) as conn:
+        with closing(sqlite3.connect(self.store.path)) as conn:
             ids = [
                 r[0]
                 for r in conn.execute(
@@ -1317,7 +1317,7 @@ class SyncPathsTest(_SyncCase):
         gone = self._synced_then_removed("unreadable", ("HUB",))
         repo_id = self._ids()["unreadable"]
         previous = [self.store.last_source_id(repo_id, role) for role in ("forge", "tracker")]
-        with sqlite3.connect(self.store.path) as conn:
+        with closing(sqlite3.connect(self.store.path)) as conn:
             before = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
         requests: list[str] = []
         with patch("ledger.hubsync.load_profiles", side_effect=OSError("unreadable")):
@@ -1330,7 +1330,7 @@ class SyncPathsTest(_SyncCase):
                 self.events.append,
                 env={"FORGE_LEDGER_GITEA_URL": "http://other.invalid"},
             )
-        with sqlite3.connect(self.store.path) as conn:
+        with closing(sqlite3.connect(self.store.path)) as conn:
             after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
         self.assertEqual([self.store.last_source_id(repo_id, role) for role in ("forge", "tracker")], previous)
         self.assertEqual((after, requests), (before, []))
@@ -1342,7 +1342,7 @@ class SyncPathsTest(_SyncCase):
         existing_ids = [self.store.last_source_id(repo_id, role) for role in ("forge", "tracker")]
         empty_id = self.store.upsert_repo("o", "empty", str(self.tmp / "empty"), "ws")
         self.assertIsNone(self.store.last_source_id(empty_id, "tracker"))
-        with sqlite3.connect(self.store.path) as conn:
+        with closing(sqlite3.connect(self.store.path)) as conn:
             source_count_before = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
         profile = self.tmp / "history-profile.yml"
         profile.write_text(
@@ -1362,7 +1362,7 @@ class SyncPathsTest(_SyncCase):
             env={"FORGE_LEDGER_PROFILES_FILE": str(profile)},
             adapters_for=lambda settings: (None, "", None, ""),
         )
-        with sqlite3.connect(self.store.path) as conn:
+        with closing(sqlite3.connect(self.store.path)) as conn:
             skipped_source_ids = [
                 row[0]
                 for row in conn.execute(

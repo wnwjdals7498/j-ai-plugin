@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any, Mapping
 from unittest.mock import patch
@@ -1338,7 +1338,7 @@ repos:
         missing = str(self.repo)
         [row] = store.repos()
         previous = [store.last_source_id(row.id, role) for role in ("forge", "tracker")]
-        with sqlite3.connect(store.path) as conn:
+        with closing(sqlite3.connect(store.path)) as conn:
             source_count = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
         shutil.rmtree(self.repo)
         save_registry(self.state_dir, [missing, str(good)])
@@ -1364,7 +1364,7 @@ repos:
         self.assertEqual(rc, 0, err)
         self.assertIn("o/good gitea: ok", out)
         self.assertEqual([store.last_source_id(row.id, role) for role in ("forge", "tracker")], previous)
-        with sqlite3.connect(store.path) as conn:
+        with closing(sqlite3.connect(store.path)) as conn:
             after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
         self.assertEqual(after, source_count)
         self.assertTrue(self.gitea.requests)
