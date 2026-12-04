@@ -4,7 +4,7 @@
 
 **Goal:** Windows 11 + Git for Windows + Python 3.9~3.13의 Windows용 Claude Code에서 훅 3개·`ledger.py` 전체 명령·대시보드가 Linux와 같은 결과를 내고, Linux 동작은 한 바이트도 바뀌지 않게 한다.
 
-**Architecture:** Python은 POSIX `sh` 래퍼 `P/scripts/py.sh` 하나로 실행한다. 플랫폼 차이는 `L/` 아래 작은 플랫폼 모듈 여덟 개(잠금·위치·입출력·줄바꿈·권한·프로세스)에 모으고, 나머지 코드는 이 모듈만 부른다. Windows 분기는 `os.name == "nt"`일 때만 타고, 규칙 함수는 `nt: bool` 인자를 받아 Linux에서도 Windows 규칙을 시험한다. 실제 Windows API 시험은 GitHub Actions `windows-latest`에서만 돈다.
+**Architecture:** Python은 POSIX `sh` 래퍼 `P/scripts/py.sh` 하나로 실행한다. 플랫폼 차이는 `L/` 아래 작은 플랫폼 모듈 여덟 개(잠금·위치·입출력·줄바꿈·권한·프로세스)에 모으고, 나머지 코드는 이 모듈만 부른다. Windows 분기는 `os.name == "nt"`(= `oscompat.IS_NT`)일 때만 탄다. 규칙 함수는 호출 시점에 `oscompat.IS_NT`를 읽으므로, 시험은 이 값을 패치해 Linux에서도 Windows 규칙을 시험한다. 실제 Windows API 시험은 GitHub Actions `windows-latest`에서만 돈다.
 
 **Tech Stack:** Python 3.9 표준 라이브러리(`msvcrt`, `ctypes` advapi32, `ntpath`, `subprocess`), POSIX `sh`, unittest, GitHub Actions(Windows), Gitea Actions(Linux docker, 그대로).
 
@@ -14,7 +14,9 @@
 
 - Python 3.9~3.13, 표준 라이브러리만(D86). `Path.write_text(newline=)`은 3.10부터라 쓰지 않는다. ruff 줄 길이 120, mypy strict, 커버리지 하한 81%(`pyproject.toml:16`).
 - Linux 동작 불변(D86): 명령 출력·종료 코드·저장 파일 바이트·기존 시험 결과가 같다. Windows 분기는 `os.name == "nt"`일 때만 탄다. 분기 없이 두는 것은 POSIX 결과가 같은 값(`getattr(os, "O_BINARY", 0)`, `getattr(os, "O_NONBLOCK", 0)`은 POSIX에서 원래 값, `newline="\n"`)과 D96 줄바꿈 규칙뿐이다.
-- `msvcrt`·`ctypes.windll`·`creationflags` 코드는 `if sys.platform == "win32":` 블록 안에 둔다(mypy가 `os.name`을 좁히지 못한다). 이 블록은 `# pragma: no cover - Windows 전용(GitHub Actions)`을 붙여 Linux 커버리지 하한을 지킨다. 규칙 함수(경로·줄바꿈·후보 순서)는 이 표시를 붙이지 않고 Linux에서 `nt=True`로 시험한다.
+- `msvcrt`·`ctypes.windll` 코드는 `if sys.platform == "win32":` 블록 안에 두고, POSIX 전용 `fcntl` 코드는 같은 검사의 `else:` 쪽에 둔다. mypy는 `os.name` 검사로는 타입을 좁히지 못한다. Linux mypy와 `mypy --platform win32`가 둘 다 통과해야 한다. Windows 블록에는 `# pragma: no cover - Windows 전용(GitHub Actions)`을 붙여 Linux 커버리지 하한을 지킨다.
+- `creationflags` 값은 `sys.platform` 블록에 넣지 않고 모듈 상수로 둔다(`_CREATE_NEW_PROCESS_GROUP = 0x00000200`, `_CREATE_BREAKAWAY_FROM_JOB = 0x01000000`, `_CREATE_NO_WINDOW = 0x08000000` 등). typeshed의 `Popen`은 모든 플랫폼에 `creationflags: int`가 있어 두 mypy가 통과하고, 플래그 선택과 재시도 규칙을 Linux에서 시험할 수 있다. 규칙 함수(경로·줄바꿈·후보 순서·플래그 선택)에는 `pragma`를 붙이지 않는다.
+- 주입 인자의 기본값은 `None`이고, 호출 시점에 모듈 속성(`subprocess.Popen`, `shutil.which`, `time.sleep`, `oscompat.IS_NT`, `privacy._windacl`, `locations.run_cygpath` 등)을 찾는다. 함수에 `nt` 인자를 두지 않는다. 다른 모듈은 `from ledger import oscompat` 뒤 `oscompat.IS_NT`로 읽는다(`from ledger.oscompat import IS_NT`는 금지, 작업 1의 `P10`). 시험은 `patch("ledger.oscompat.IS_NT", True)` 한 가지 방식이다. `tests/platform_support.nt_rules()`가 이 패치를 돌려주며, 이 계획의 시험 코드에서 `with nt_rules():`가 그것이다. 이유: 정의할 때 묶이는 기본값은 동결 기준값 시험의 `patch("subprocess.Popen")`(`tests/test_baseline.py:212-219`)을 비켜 간다.
 - 플랫폼 모듈은 `L/oscompat.py`, `L/newlines.py`, `L/filelock.py`, `L/locations.py`, `L/stdio.py`, `L/proc.py`, `L/privacy.py`, `L/_windacl.py` 여덟 개다. 작업 1의 점검 시험이 이 밖의 금지 API를 막는다.
 - 래퍼 실행 형식: 훅은 `sh "${CLAUDE_PLUGIN_ROOT}"/scripts/py.sh "${CLAUDE_PLUGIN_ROOT}"/hooks/<이름>.py`, 문서는 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" <명령>`. 후보 순서 `FORGE_LEDGER_PYTHON` → `python3` → `py -3` → `python`, 최소 3.9(D88).
 - Windows 기본 위치: 프로필 `%APPDATA%\forge-ledger\profiles.yml`, 상태 `%LOCALAPPDATA%\forge-ledger\`, 매니페스트 그 아래 `migrations\`. `FORGE_LEDGER_PROFILES_FILE`·`FORGE_LEDGER_STATE_DIR`·`XDG_CONFIG_HOME`·`XDG_STATE_HOME`이 우선. Windows에서 `HOME`은 쓰지 않고 `~`는 `USERPROFILE`(D90).
@@ -30,7 +32,7 @@
 2. Git Bash가 `HOME=/c/Users/<사용자>`를 넘기는 세션과 `HOME`이 없는 일반 터미널에서 같은 프로필 파일·상태 폴더를 본다. 작업 5(`test_nt_ignores_msys_home`).
 3. 잠금을 쥔 프로세스가 강제 종료되면 다음 프로세스가 끝없이 기다리지 않고 들어간다. 작업 2(`test_lock_released_when_holder_killed`, 공통).
 4. 끝 줄에 줄바꿈이 없거나 CRLF·LF가 섞인 저장소 파일에 덧붙여도 새 혼합이 생기지 않는다. 작업 4(`test_append_follows_first_newline_of_mixed_file`).
-5. 바꿔치기는 성공했는데 백신이 잡은 임시 파일 삭제가 `PermissionError`를 내는 경우, 저장이 실패로 보고되지 않는다. 작업 10(`test_temp_cleanup_error_after_replace_is_ignored`).
+5. Windows에서 재시도를 다 써서 바꿔치기가 실패하고 임시 파일 정리도 `PermissionError`를 내는 경우, 사용자가 받는 오류는 원래의 바꿔치기 실패이고 정리 오류에 가려지지 않는다. 작업 10(`test_cleanup_failure_does_not_mask_replace_error`). 0.3.0 이하에서 넓은 ACL로 만든 `hub.db`가 그대로 남지 않는 것은 작업 11(`test_existing_db_narrowed_on_open`)이 본다.
 
 ---
 
@@ -40,9 +42,9 @@
 
 | 파일 | 책임 | 작업 |
 |---|---|---|
-| `tests/test_platform_guard.py`, `tests/platform_support.py` | 금지 API 점검, `posix_only`·`windows_only` 장식자 | 1 생성 → 2~13 목록 축소 → 14 빈 목록 단언 |
-| `L/oscompat.py` | `IS_NT`, `BINARY_FLAG`, `NONBLOCK_FLAG`, `text_encoding()`, `write_text_lf()`, `replace_file()`, `discard_temp()` | 3 생성 → 10 수정 |
-| `L/filelock.py`, `tests/test_filelock.py` | 대기·비대기 잠금 | 2 생성 |
+| `tests/test_platform_guard.py`, `tests/platform_support.py` | 금지 API 점검, `posix_only`·`windows_only` 장식자, `nt_rules()`, `child_env()`, `home_env()` | 1 생성 → 2~13 목록 축소 → 14 빈 목록 단언 |
+| `L/oscompat.py` | `IS_NT`, `BINARY_FLAG`, `NONBLOCK_FLAG`, `text_encoding()`, `write_text_lf()`, `ledger_command()`, `replace_file()`, `discard_temp()` | 2 생성 → 3 → 7 → 10 수정 |
+| `L/filelock.py`, `tests/test_filelock.py` | 대기·비대기 잠금 | 2 생성 → 3 → 11 수정 |
 | `L/newlines.py`, `tests/test_newlines.py` | D96 줄바꿈 판정·정규화·덧붙이기 | 4 생성 |
 | `L/locations.py`, `tests/test_locations.py` | D90 위치표, 절대 경로, D98 경로 변환, 경로 비교 키 | 5 생성 → 6 수정 |
 | `L/stdio.py`, `tests/test_stdio.py` | 진입점 입출력 설정, 래퍼 환경 정리 | 8 생성 |
@@ -74,6 +76,10 @@ git diff --quiet e9eb72b -- tests/fixtures/plane_real/
 git diff --quiet 3ce6a3e -- tests/test_unmatched_baseline.py
 # 세 diff 모두 종료 0. 커밋 뒤:
 bash scripts/ci-local.sh lint                                              # 종료 0
+# 작업 2부터 13까지(작업 13에서 lint에 들어가기 전): Windows 기준 타입 검사. 작업 트리를 읽기 전용으로 붙인다
+mypy_win32() { docker run --rm -v "$PWD:/src:ro" -w /src -e MYPY_CACHE_DIR=/tmp/mc "forge-ledger-ci:$(cat ci/image/TAG)" \
+  bash -c 'uv venv -q /tmp/v --python 3.9 && uv pip install -q --python /tmp/v/bin/python --require-hashes -r ci/requirements-py39.txt && /tmp/v/bin/mypy --platform win32'; }
+mypy_win32                                                                 # Success: no issues found
 ```
 
 Linux에서 Windows 실 API 시험은 `skipped`로 보인다. 각 보고에 커밋 해시·명령·종료 코드·시험 수(실행/건너뜀)를 남긴다. 각 작업의 "(b) Windows 전용" 시험은 `@windows_only`(= `unittest.skipUnless(os.name == "nt", …)`)이고 **작업 15에서 GitHub Actions로만 확인된다.** 그 전까지 이 시험의 통과는 주장하지 않는다.
@@ -115,7 +121,7 @@ Linux에서 Windows 실 API 시험은 `skipped`로 보인다. 각 보고에 커�
 
 **Interfaces:**
 - Consumes: 없음
-- Produces: `tests/platform_support.py`의 `posix_only: Callable[[T], T]` = `unittest.skipIf(os.name == "nt", "POSIX 전용")`, `windows_only` = `unittest.skipUnless(os.name == "nt", "Windows 전용(GitHub Actions에서 확인)")`, `IS_NT: bool`, `child_env(extra: Mapping[str, str]) -> dict[str, str]`(`PATH`와, 있으면 `SYSTEMROOT`·`WINDIR`·`TEMP`·`TMP`·`PATHEXT`·`COMSPEC`를 옮긴다. Linux에서는 `PATH`만 남아 지금과 같다). `test_platform_guard.KNOWN: dict[tuple[str, str], int]`((상대 경로, 규칙 ID) → 개수). 뒤 작업은 고친 만큼 `KNOWN`에서 줄인다.
+- Produces: `tests/platform_support.py`의 `posix_only: Callable[[T], T]` = `unittest.skipIf(os.name == "nt", "POSIX 전용")`, `windows_only` = `unittest.skipUnless(os.name == "nt", "Windows 전용(GitHub Actions에서 확인)")`, `IS_NT: bool`, `nt_rules() -> ContextManager[Any]` = `patch("ledger.oscompat.IS_NT", True)`(작업 2에서 `oscompat`이 생긴 뒤부터 쓴다), `child_env(extra: Mapping[str, str]) -> dict[str, str]`(`PATH`와, 있으면 `SYSTEMROOT`·`WINDIR`·`TEMP`·`TMP`·`PATHEXT`·`COMSPEC`를 옮긴다. Linux에서는 `PATH`만 남아 지금과 같다), `home_env(tmp: Path) -> dict[str, str]`(`HOME`·`USERPROFILE` = `tmp`, `APPDATA` = `tmp/AppData/Roaming`, `LOCALAPPDATA` = `tmp/AppData/Local`; 작업 13이 쓴다). `test_platform_guard.KNOWN: dict[tuple[str, str], int]`((상대 경로, 규칙 ID) → 개수). 뒤 작업은 고친 만큼 `KNOWN`에서 줄인다.
 
 - [ ] **Step 1: 점검기와 시험을 쓴다.** `ast`로 아래 대상을 읽는다. 동결 파일(Global Constraints)과 `tests/baseline/`은 제외한다. 플랫폼 모듈 여덟 개(Global Constraints)는 `P1`~`P9`에서 제외한다.
 
@@ -127,10 +133,11 @@ Linux에서 Windows 실 API 시험은 `skipped`로 보인다. 각 보고에 커�
 | `P4` | 같음 | `os.open(...)` 호출의 플래그 식에 `BINARY_FLAG` 이름이 없음 |
 | `P5` | 같음 | `.write_text(` 호출, 쓰기 모드(`w`·`a`·`x`, `b` 없음) `open`/`.open`/`os.fdopen` 호출에 `newline=` 없음 |
 | `P6` | 같음 | `subprocess.run`/`Popen`의 `text=True`에 `encoding=` 없음 |
-| `P7` | 같음 | 정수 리터럴 `0o600`·`0o700`, `tempfile.mkstemp`, `os.chmod` |
+| `P7` | 같음 | 값이 384·448인 정수 상수(`0o600`·`0o700`, `ast`는 표기를 구분하지 않으므로 값으로 비교), `tempfile.mkstemp`, `os.chmod` |
 | `P8` | 같음 | `os.replace` |
-| `P9` | `P/**/*.py`(주석 제외), `P/**/*.md`, `P/hooks/hooks.json` | 문자열 `python3 ` 또는 `python3 "` |
-| `T1` | `tests/**/*.py`(이 파일 제외) | `fcntl`, `os.mkfifo`, `os.geteuid`, `time.tzset`, `select.select`, `os.chmod`/`.chmod(`, `stat.S_IMODE`, `st_mode & 0o777` 가 `posix_only`·`windows_only`·`skipIf(os.name == "nt"…)` 장식자가 붙은 함수·클래스 밖에 있음 |
+| `P9` | `P/**/*.py`(주석 제외), `P/**/*.md`, `P/hooks/hooks.json` | 문자열 `python3 ` 또는 `python3 "`. Linux용 안내문 문자열은 작업 7에서 `oscompat.ledger_command`(플랫폼 모듈)로 옮긴다 |
+| `P10` | `P/**/*.py`, `ci/*.py`(플랫폼 모듈 포함) | `from ledger.oscompat import IS_NT`(호출 시점 해석 규칙, Global Constraints) |
+| `T1` | `tests/**/*.py`(이 파일 제외) | `fcntl`, `os.mkfifo`, `os.geteuid`, `time.tzset`, `select.select`, `os.chmod`/`.chmod(`, `stat.S_IMODE`, `st_mode & 0o777` 가 `posix_only`·`windows_only`·`skipIf(os.name == "nt"…)` 장식자가 붙은 함수·클래스 밖에 있음. 모듈 수준 도우미(예: `tests/test_hubstore.py:49-50`의 `_mode()`)는 도우미 자체에 `posix_only`를 붙인다(부르면 `SkipTest`) |
 
 ```python
 def test_no_new_platform_assumptions(self) -> None:
@@ -147,6 +154,8 @@ def test_scanner_detects_each_rule(self) -> None:
 
 - [ ] **Step 2: `ut tests.test_platform_guard`로 실패를 확인한다.** `KNOWN`이 비어 있어 `test_no_new_platform_assumptions`가 실제 위반 dict와 다르다고 실패한다.
 
+- [ ] **Step 2a: 기존 코드에 `mypy --platform win32`를 한 번 돌려 오류 수를 기록한다.** G의 `mypy_win32`를 쓴다(이 VM에는 mypy가 없어 CI 이미지 안에서 돈다). 계획을 쓸 때 `fe8b26c`에서 돌린 결과(2026-12-04)는 Linux mypy `Success: no issues found in 46 source files`, win32는 `Found 12 errors in 4 files`이었다. 모두 `fcntl`의 `attr-defined` 오류다: `L/worklog.py:110`(2), `:120`(3), `L/ratelimit.py:77,78`, `L/hubstore.py:129`(2), `L/hubsync.py:808`(3). 작업 2가 전부 고친다(`fcntl` 코드를 `sys.platform` 검사의 `else:` 쪽으로 옮긴다). 같은 12개가 아니면 보고에 출력을 붙인다.
+
 - [ ] **Step 3: `KNOWN`을 채운다.** `scan(ROOT)` 결과를 부록 A와 대조한다. 부록 A에서 "가드" 열이 규칙 ID인 행의 (파일, 규칙) 개수와 정확히 같아야 한다. 다르면 부록에 없는 것이 새로 발견된 것이므로 부록 A에 행을 더해 보고하고 `KNOWN`에 넣는다(목록은 이 작업에서만 늘 수 있다). `KNOWN` 위에 "작업 N에서 줄인다" 주석을 규칙별로 단다.
 
 - [ ] **Step 4: `ut tests.test_platform_guard`를 다시 돌려 `OK`를 확인한다.** 이어 G.
@@ -162,13 +171,13 @@ bash scripts/ci-local.sh lint
 ### Task 2: 파일 잠금을 한 곳으로 모으고 Windows `msvcrt` 잠금을 더한다 (D89)
 
 **Files:**
-- Create: `L/filelock.py`, `tests/test_filelock.py`
+- Create: `L/oscompat.py`(`IS_NT`, `BINARY_FLAG`만), `L/filelock.py`, `tests/test_filelock.py`
 - Modify: `L/worklog.py:5,107-125`, `L/hubstore.py:122-131`, `L/hubsync.py:799-814`, `L/ratelimit.py:73-78,125-128,180-182`, `tests/test_logcli.py:3,109-127`, `tests/test_profile_cli.py:191,283,306,350,404`, `tests/test_platform_guard.py`(`KNOWN`)
 - Test: `tests/test_filelock.py`, `tests/test_worklog.py`, `tests/test_logcli.py`, `tests/test_hubstore.py`, `tests/test_hubsync.py`, `tests/test_ratelimit.py`, `tests/test_profile_cli.py`
 
 **Interfaces:**
-- Consumes: `oscompat.BINARY_FLAG`가 아직 없으므로 이 작업은 `getattr(os, "O_BINARY", 0)`를 `filelock` 안에 직접 쓴다(작업 3에서 `oscompat`로 바꾼다).
-- Produces: `filelock.locked(path: Path, *, blocking: bool) -> ContextManager[bool]` — 잠금 파일을 `O_CREAT|O_RDWR|O_BINARY`, 모드 `0o600`으로 연다. `blocking=True`면 들어갈 때까지 기다리고 항상 `True`, `False`면 이미 잠겨 있을 때 `False`를 낸다. 나갈 때 Windows는 `LK_UNLCK` 뒤 닫고 POSIX는 닫는다. 그 밖의 `OSError`는 그대로 올린다(잠금 없이 계속하지 않는다). `filelock.POLL_SECONDS = 0.05`(Windows 대기 반복 간격).
+- Consumes: 없음
+- Produces: `oscompat.IS_NT: bool`(= `os.name == "nt"`), `oscompat.BINARY_FLAG: int`(= `getattr(os, "O_BINARY", 0)`). `filelock.locked(path: Path, *, blocking: bool) -> ContextManager[bool]` — 잠금 파일을 `O_CREAT|O_RDWR|O_BINARY`, 모드 `0o600`으로 연다. `blocking=True`면 들어갈 때까지 기다리고 항상 `True`, `False`면 이미 잠겨 있을 때 `False`를 낸다. 나갈 때 Windows는 `LK_UNLCK` 뒤 닫고 POSIX는 닫는다. 그 밖의 `OSError`는 그대로 올린다(잠금 없이 계속하지 않는다). `filelock.POLL_SECONDS = 0.05`(Windows 대기 반복 간격). 부르는 쪽은 `from ledger import filelock` 뒤 `filelock.locked(...)`로 부른다(`from ledger.filelock import locked` 금지). 그래야 `patch("ledger.filelock.locked")`가 걸린다.
 
 - [ ] **Step 1: 공통 시험(a)을 쓴다.** 별도 프로세스는 `multiprocessing`(spawn 방식 명시)으로 띄운다.
 
@@ -182,8 +191,8 @@ def test_lock_released_when_holder_killed(self): ...   # Review Focus 3
     with locked(path, blocking=False) as ok: self.assertTrue(ok)
 def test_concurrent_appends_keep_every_line(self):    # 4프로세스 × 50회 LocalLog.append
     self.assertEqual(len(lines), 200)
-def test_concurrent_sync_only_one_runs(self):          # 두 프로세스가 hubsync.sync_lock 동시 진입
-    self.assertEqual(sorted(results), [False, True])
+def test_concurrent_sync_only_one_runs(self):          # 두 자식이 multiprocessing.Barrier로 맞춘 뒤 sync_lock 진입,
+    self.assertEqual(sorted(results), [False, True])    # 잡은 쪽은 잠금 안에서 0.5초 쥔다
 ```
 
 (b) Windows 전용: `test_msvcrt_lock_blocks_byte_zero_beyond_eof`(빈 잠금 파일에서 배타가 성립, W6), `test_windows_blocking_does_not_time_out_after_10s`(부모가 12초 쥐고 자식이 기다려 들어감). GitHub Actions에서만 확인된다.
@@ -191,19 +200,19 @@ def test_concurrent_sync_only_one_runs(self):          # 두 프로세스가 hub
 - [ ] **Step 2: `ut tests.test_filelock`로 실패(가져오기 실패)를 확인한다.**
 
 - [ ] **Step 3: `L/filelock.py`를 만들고 네 곳을 옮긴다.**
-  - POSIX 분기는 함수 안에서 `import fcntl`, `flock(fd, LOCK_EX[|LOCK_NB])`, `BlockingIOError`면 `False`. 호출 순서가 지금과 같다.
-  - Windows 분기(`sys.platform == "win32"`)는 `msvcrt.locking(fd, LK_NBLCK, 1)`을 `POLL_SECONDS`마다 되풀이한다(`LK_LOCK`은 쓰지 않는다). 비대기는 첫 실패(`OSError`, errno `EACCES`/`EDEADLK`)에서 `False`.
+  - 분기는 `if sys.platform == "win32": … else: …`다. POSIX는 `else:` 쪽에서 `import fcntl`, `flock(fd, LOCK_EX[|LOCK_NB])`, `BlockingIOError`면 `False`. 호출 순서가 지금과 같다.
+  - Windows는 `msvcrt.locking(fd, LK_NBLCK, 1)`을 `POLL_SECONDS`마다 되풀이한다(`LK_LOCK`은 쓰지 않는다). `msvcrt.locking`은 현재 파일 위치부터 잠그므로, 잠그기 전과 `LK_UNLCK` 전에 `os.lseek(fd, 0, os.SEEK_SET)`을 부른다. 비대기는 첫 실패(`OSError`, errno `EACCES`/`EDEADLK`)에서 `False`.
   - `worklog._lock` → `locked(..., blocking=True)`, `worklog.sync_lock` → `False`면 `SyncBusy`. `hubstore._exclusive_lock` → `blocking=True`. `hubsync.sync_lock` → `blocking=False`의 값을 그대로 `yield`. `ratelimit`은 생성자의 `import fcntl`을 빼고 `_try_take`에서 `locked(self._lock_path, blocking=True)`. `make_shared_limiter`의 `except (ImportError, OSError)`를 `except OSError`로 줄인다(Windows도 공유 제한기, 설계 6.2).
   - `worklog.py:5`의 맨 위 `import fcntl`을 지운다.
-  - 시험: `test_logcli.py`는 `fcntl` 직접 사용 대신 `with locked(lock_path, blocking=True):` 안에서 `add`·`sync`를 부른다. 모드 단언(123·127행)은 `posix_only` 하위 시험으로 나눈다. `test_profile_cli.py`의 `patch("fcntl.flock")` 다섯 곳은 `patch("ledger.filelock.locked")`로 바꾸고 `assert_not_called()`는 그대로.
+  - 시험: `test_logcli.py`는 `fcntl` 직접 사용 대신 `with locked(lock_path, blocking=True):` 안에서 `add`·`sync`를 부른다. 모드 단언(123·127행)은 `posix_only` 하위 시험으로 나눈다. `test_profile_cli.py`의 `patch("fcntl.flock")` 다섯 곳은 `patch("ledger.filelock.locked")`로 바꾸고 `assert_not_called()`는 그대로 둔다. 이 패치가 실제로 걸리는지 보는 양성 시험 `test_lock_patch_is_effective`(Linear가 아닌 정상 `log add`에서 같은 패치가 한 번 이상 호출됨)를 같은 파일에 더한다.
   - `KNOWN`에서 `P1`(fcntl 네 파일)과 `T1`(`test_logcli.py`의 fcntl)을 뺀다.
 
-- [ ] **Step 4: Step 1의 시험과 Files의 Test 목록을 `ut`로 돌려 `OK`를 확인한다.** 이어 G.
+- [ ] **Step 4: Step 1의 시험과 Files의 Test 목록을 `ut`로 돌려 `OK`를 확인한다.** 이어 G. `mypy_win32`가 `Success`(12 → 0)여야 한다.
 
 - [ ] **Step 5: 커밋한다.**
 
 ```bash
-git add -- plugins/forge-ledger/ledger/filelock.py plugins/forge-ledger/ledger/worklog.py \
+git add -- plugins/forge-ledger/ledger/oscompat.py plugins/forge-ledger/ledger/filelock.py plugins/forge-ledger/ledger/worklog.py \
     plugins/forge-ledger/ledger/hubstore.py plugins/forge-ledger/ledger/hubsync.py \
     plugins/forge-ledger/ledger/ratelimit.py tests/test_filelock.py tests/test_logcli.py \
     tests/test_profile_cli.py tests/test_platform_guard.py
@@ -214,13 +223,13 @@ bash scripts/ci-local.sh lint
 ### Task 3: 새로 쓰는 파일의 바이트를 플랫폼과 무관하게 만든다 (D91 쓰기, 6.10 `O_NONBLOCK`)
 
 **Files:**
-- Create: `L/oscompat.py`, `tests/test_platform_bytes.py`
-- Modify: `L/filelock.py`(`BINARY_FLAG` 사용), `L/worklog.py:108,117,130,179-181`, `L/hubstore.py:127,141,476-478`, `L/hubsync.py:805,844-845`, `L/ratelimit.py:87,114`, `L/profiles.py:61`, `L/settings.py:190`, `L/records.py:57`, `L/migrate_apply.py:115`, `P/hooks/session_start.py:202-211`, `tests/test_platform_guard.py`
+- Create: `tests/test_platform_bytes.py`
+- Modify: `L/oscompat.py`, `L/worklog.py:108,117,130,179-181`, `L/hubstore.py:127,141,476-478`, `L/hubsync.py:805,844-845`, `L/ratelimit.py:87,114`, `L/profiles.py:61`, `L/settings.py:190`, `L/records.py:57`, `L/migrate_apply.py:115`, `P/hooks/session_start.py:202-211`, `tests/test_platform_guard.py`
 - Test: `tests/test_platform_bytes.py`, `tests/test_hooks.py`, `tests/test_worklog.py`, `tests/test_hubstore.py`, `tests/test_profiles.py`, `tests/test_repo_settings.py`
 
 **Interfaces:**
-- Consumes: `filelock.locked`(작업 2)
-- Produces: `oscompat.IS_NT: bool`, `oscompat.BINARY_FLAG: int`(= `getattr(os, "O_BINARY", 0)`), `oscompat.NONBLOCK_FLAG: int`(= `getattr(os, "O_NONBLOCK", 0)`), `oscompat.write_text_lf(path: Path, text: str) -> None`(UTF-8 바이트로 그대로 쓴다), `oscompat.text_encoding() -> Optional[str]`(nt면 `"utf-8"`, 아니면 `None`; 작업 8이 쓴다).
+- Consumes: `filelock.locked`, `oscompat.IS_NT`, `oscompat.BINARY_FLAG`(작업 2)
+- Produces: `oscompat.NONBLOCK_FLAG: int`(= `getattr(os, "O_NONBLOCK", 0)`), `oscompat.write_text_lf(path: Path, text: str) -> None`(UTF-8 바이트로 그대로 쓴다), `oscompat.text_encoding() -> Optional[str]`(nt면 `"utf-8"`, 아니면 `None`; 작업 8이 쓴다).
 
 - [ ] **Step 1: 바이트 시험(a)을 쓴다.** 기대 바이트는 시험 안의 상수다(Linux에서 지금 코드가 쓰는 바이트를 먼저 확인해 넣는다). 기존 기준값 시험과 별도 파일이다.
 
@@ -291,30 +300,34 @@ def test_lf_files_unchanged(self): ...                         # LF 파일은 �
 
 **Interfaces:**
 - Consumes: `oscompat.IS_NT`
-- Produces (모든 함수는 키워드 `nt: bool = IS_NT`를 받고, `nt=True`면 `ntpath`로 만든 `str`을 돌려준다):
-  - `locations.is_absolute(value: str, *, nt) -> bool` — nt: `PureWindowsPath(value).is_absolute()`와 같음. POSIX: 지금 `Path(value).is_absolute()`.
-  - `locations.home(env: Mapping[str, str], *, nt) -> Optional[str]` — nt: `USERPROFILE`, 상대면 `ValueError("USERPROFILE must be absolute (예: C:/Users/<사용자>)")`. POSIX: 지금 `validated_home`과 같다.
-  - `locations.profiles_file(env, *, nt) -> Optional[str]`, `locations.state_dir(env, *, nt) -> str`, `locations.migrations_dir(env, *, nt) -> str` — 설계 6.3절 표의 순서. POSIX는 지금 순서를 이 함수로 옮긴 것이다.
+- Produces (모든 함수는 호출 시점의 `oscompat.IS_NT`로 규칙을 고른다. nt면 `ntpath`로 만든 `str`을 돌려준다):
+  - `locations.is_absolute(value: str) -> bool` — nt: `PureWindowsPath(value).is_absolute()`와 같음. POSIX: 지금 `Path(value).is_absolute()`.
+  - `locations.home(env: Mapping[str, str]) -> Optional[str]` — nt: `USERPROFILE`. 없으면 `None`이고, `~`가 필요한 곳에서 지금 `HOME 설정 없음`과 같은 자리에서 `ValueError("USERPROFILE 설정 없음")`을 낸다. 상대 경로면 `ValueError("USERPROFILE must be absolute (예: C:/Users/<사용자>)")`. POSIX: 지금 `validated_home`과 같다.
+  - `locations.profiles_file(env) -> Optional[str]`, `locations.state_dir(env) -> str`, `locations.migrations_dir(env) -> str` — 설계 6.3절 표의 순서. POSIX는 지금 순서를 이 함수로 옮긴 것이다. nt에서 `state_dir`·`migrations_dir`의 마지막 후보까지 없으면(`LOCALAPPDATA`와 `USERPROFILE`이 모두 없음) `ValueError("상태 폴더를 정할 수 없음: LOCALAPPDATA·USERPROFILE 없음")`(설정 오류 1).
+  - `locations.default_state_root(env) -> Optional[str]` — nt의 기본 상태 폴더(`%LOCALAPPDATA%\forge-ledger`, 없으면 `USERPROFILE\AppData\Local\forge-ledger`)를 변수 무시하고 돌려준다. POSIX는 `None`. 작업 11의 "기본 위치" 판정이 쓴다.
   - 상대 경로 오류 문구 끝에 ` (예: C:/Users/<사용자>/…)`를 nt에서만 붙인다.
 
-- [ ] **Step 1: 규칙 시험(a)을 쓴다.** Linux에서 `nt=True`로 돈다.
+- [ ] **Step 1: 규칙 시험(a)을 쓴다.** Linux에서 `nt_rules()` 안에서 돈다.
 
 ```python
 ABS = {r"C:\x": True, "C:/x": True, "C:x": False, "/c/x": False, r"\\s\h\x": True, "//s/h/x": True, r"\x": False}
 def test_nt_absolute_rules(self):
-    for value, expected in ABS.items(): self.assertIs(is_absolute(value, nt=True), expected, value)
+    with nt_rules():
+        for value, expected in ABS.items(): self.assertIs(is_absolute(value), expected, value)
 def test_nt_profiles_order(self):
-    self.assertEqual(profiles_file({"APPDATA": r"D:\Profiles\u\AppData\Roaming"}, nt=True),
-                     r"D:\Profiles\u\AppData\Roaming\forge-ledger\profiles.yml")
-    self.assertIsNone(profiles_file({}, nt=True))
-    self.assertEqual(profiles_file({"XDG_CONFIG_HOME": "C:/cfg", "APPDATA": "C:/a"}, nt=True), r"C:/cfg\forge-ledger\profiles.yml")
-def test_nt_state_dir_order(self): ...    # FORGE_LEDGER_STATE_DIR → XDG_STATE_HOME → LOCALAPPDATA → USERPROFILE\AppData\Local
+    with nt_rules():
+        self.assertEqual(profiles_file({"APPDATA": r"D:\Profiles\u\AppData\Roaming"}),
+                         r"D:\Profiles\u\AppData\Roaming\forge-ledger\profiles.yml")
+        self.assertIsNone(profiles_file({}))
+        self.assertEqual(profiles_file({"XDG_CONFIG_HOME": "C:/cfg", "APPDATA": "C:/a"}), r"C:/cfg\forge-ledger\profiles.yml")
+def test_nt_state_dir_order(self): ...    # FORGE_LEDGER_STATE_DIR → XDG_STATE_HOME → LOCALAPPDATA → USERPROFILE\AppData\Local → ValueError
 def test_nt_migrations_ignore_state_dir_var(self): ...
 def test_nt_ignores_msys_home(self):      # Review Focus 2
     env = {"HOME": "/d/profiles/u", "USERPROFILE": r"D:\Profiles\u", "LOCALAPPDATA": r"D:\Profiles\u\AppData\Local"}
-    self.assertEqual(state_dir(env, nt=True), state_dir({k: v for k, v in env.items() if k != "HOME"}, nt=True))
-def test_nt_relative_userprofile_is_config_error(self): ...
-def test_posix_order_unchanged(self): ...  # 현재 시험의 기대값을 nt=False로 다시 확인
+    with nt_rules():
+        self.assertEqual(state_dir(env), state_dir({k: v for k, v in env.items() if k != "HOME"}))
+def test_nt_missing_or_relative_userprofile_is_config_error(self): ...   # "~/x" 선택자: 없음·상대 모두 ValueError
+def test_posix_order_unchanged(self): ...  # 패치 없이 현재 시험의 기대값을 다시 확인
 ```
 
 (b) Windows 전용: `test_real_appdata_defaults`(실제 `APPDATA`·`LOCALAPPDATA` 아래로 해석), `test_profile_yaml_windows_paths`(`path: C:/work/x`와 `path: "C:\\work\\x"`가 `L/miniyaml.py`로 읽혀 같은 저장소에 대응). GitHub Actions에서만 확인된다.
@@ -336,9 +349,9 @@ def test_posix_order_unchanged(self): ...  # 현재 시험의 기대값을 nt=Fa
 **Interfaces:**
 - Consumes: `locations.is_absolute`
 - Produces:
-  - `locations.native_path(value: str, *, nt: bool = IS_NT, cygpath: Callable[[str], Optional[str]] = run_cygpath) -> str` — nt에서 `/`로 시작하면 `cygpath -w` 결과, `cygpath`가 없으면(`None`) `/<드라이브>/…`만 `<드라이브>:\…`로 바꾸고 그 밖의 `/…`는 `ValueError("경로를 Windows 형식으로 바꿀 수 없음: Git Bash의 cygpath가 필요 (예: C:/Users/<사용자>/…)")`. POSIX는 값 그대로.
+  - `locations.native_path(value: str, *, cygpath: Optional[Callable[[str], Optional[str]]] = None) -> str` — `cygpath`가 `None`이면 호출 시점에 `locations.run_cygpath`를 쓴다. nt에서 `/`로 시작하면 `cygpath -w` 결과, `cygpath`가 없으면(`None`) `/<드라이브>/…`만 `<드라이브>:\…`로 바꾸고 그 밖의 `/…`는 `ValueError("경로를 Windows 형식으로 바꿀 수 없음: Git Bash의 cygpath가 필요 (예: C:/Users/<사용자>/…)")`. POSIX는 값 그대로.
   - `locations.run_cygpath(value: str) -> Optional[str]` — `["cygpath", "-w", value]`, 실패·없음이면 `None`.
-  - `locations.path_key(path: str, *, nt: bool = IS_NT) -> str` — nt: `os.path.normcase` 같은 `ntpath.normcase`. POSIX: 그대로.
+  - `locations.path_key(path: str) -> str` — nt: `os.path.normcase` 같은 `ntpath.normcase`. POSIX: 그대로.
   - `locations.is_local_path_remote(raw: str) -> bool` — `^[A-Za-z]:[\\/]` 형식이면 `True`.
 - 바꾸는 인자: `cli`의 `--repo`(전역·하위 명령), `plan put --from`, `decide --body-file`, `migrate check|preview|apply`의 `file`, `hubcli sync --repo`, 훅의 `CLAUDE_PROJECT_DIR`. **바꾸지 않는 것:** `log add --repo`(`L/logcli.py:91`, 저장소 이름표이지 경로가 아니다 — 설계 6.3과 다름), `log show --from`(날짜), `--did`·`--cmd`·제목 등 자유 문장.
 
@@ -346,14 +359,16 @@ def test_posix_order_unchanged(self): ...  # 현재 시험의 기대값을 nt=Fa
 
 ```python
 def test_native_path_uses_cygpath(self):
-    self.assertEqual(native_path("/tmp/x", nt=True, cygpath=lambda v: r"C:\msys\tmp\x"), r"C:\msys\tmp\x")
+    with nt_rules(): self.assertEqual(native_path("/tmp/x", cygpath=lambda v: r"C:\msys\tmp\x"), r"C:\msys\tmp\x")
 def test_native_path_without_cygpath(self):
-    self.assertEqual(native_path("/d/work/r", nt=True, cygpath=lambda v: None), r"D:\work\r")
-    with self.assertRaisesRegex(ValueError, "cygpath가 필요"): native_path("/tmp/x", nt=True, cygpath=lambda v: None)
-def test_native_path_posix_identity(self): self.assertEqual(native_path("/tmp/x", nt=False), "/tmp/x")
-def test_log_repo_label_not_converted(self): ...   # cli 경로 해석 함수가 log add --repo를 받지 않음
+    with nt_rules():
+        self.assertEqual(native_path("/d/work/r", cygpath=lambda v: None), r"D:\work\r")
+        with self.assertRaisesRegex(ValueError, "cygpath가 필요"): native_path("/tmp/x", cygpath=lambda v: None)
+def test_native_path_posix_identity(self): self.assertEqual(native_path("/tmp/x"), "/tmp/x")
+def test_log_repo_label_not_converted(self):      # cli.main(["log", "add", "작업", "--repo", "/x/y"], env) 를 nt_rules()와
+    self.assertEqual(LocalLog(state).pending("")[0].repo, "/x/y")   # cygpath가 C:\\…를 돌려주는 패치 안에서 실행
 def test_registry_match_ignores_case_on_nt(self):
-    self.assertEqual(path_key(r"C:\Work\Repo", nt=True), path_key("c:/work/repo", nt=True))
+    with nt_rules(): self.assertEqual(path_key(r"C:\Work\Repo"), path_key("c:/work/repo"))
 def test_drive_letter_remote_is_local(self):
     self.assertTrue(is_local_path_remote("C:/repos/x.git")); self.assertFalse(is_local_path_remote("git@h:o/n"))
 ```
@@ -362,7 +377,7 @@ def test_drive_letter_remote_is_local(self):
 
 - [ ] **Step 2: `ut tests.test_locations`로 실패를 확인한다.**
 
-- [ ] **Step 3: 구현한다.** `cli`·`hubcli`는 인자를 받는 즉시 `native_path`를 한 번 거친다(한 곳: `cli`의 인자 파싱 직후 `_native_args(args)`). 훅의 `CLAUDE_PROJECT_DIR`도 같은 함수를 거친다. 저장 형식은 그대로 두고 비교만 `path_key`로 한다: `session_start.py:181`의 `path not in load_registry(...)`, `hubstore.find_repo_by_path`, `hubcli`의 등록 중복 검사, `hubsync.py:390,456`. `settings.normalize_remote`와 `hubsync._SCP_RE` 앞에서 `is_local_path_remote`면 "원격 아님"(`None`)으로 처리한다. POSIX 경로는 모두 그대로다.
+- [ ] **Step 3: 구현한다.** `cli`·`hubcli`는 인자를 받는 즉시 `native_path`를 한 번 거친다(한 곳: `cli`의 인자 파싱 직후 `_native_args(args)`). `args.command == "log"`이면 `args.repo`를 바꾸지 않는다(`log add --repo`는 `L/logcli.py:91`이 같은 `dest`로 받는 이름표다). 훅의 `CLAUDE_PROJECT_DIR`도 같은 함수를 거친다. 저장 형식은 그대로 두고 비교만 `path_key`로 한다: `session_start.py:181`의 `path not in load_registry(...)`, `hubstore.find_repo_by_path`, `hubcli`의 등록 중복 검사, `hubsync.py:390,456`. `settings.normalize_remote`와 `hubsync._SCP_RE` 앞에서 `is_local_path_remote`면 "원격 아님"(`None`)으로 처리한다. POSIX 경로는 모두 그대로다.
 
 - [ ] **Step 4: Files의 Test 목록을 `ut`로 돌려 `OK`.** 이어 G.
 
@@ -372,12 +387,12 @@ def test_drive_letter_remote_is_local(self):
 
 **Files:**
 - Create: `P/scripts/py.sh`, `tests/test_wrapper.py`
-- Modify: `P/hooks/hooks.json:8,19,29`, `P/commands/{log,fact,dashboard,decide,migrate,work}.md:9`, `P/commands/plan.md:9,19`, `P/skills/ledger-plan/SKILL.md:13,37-42`, `P/skills/ledger-migrate/SKILL.md:13,37-39`, `P/docs/gitlab.md:27,61-63`, `P/docs/profiles.md:51`, `P/hooks/stop.py:60-64`, `tests/test_layout.py:12-21`, `tests/test_skill.py:202,208`, `tests/test_stop_hook.py:65`, `ci/install_smoke.py`, `tests/test_install_smoke.py`, `tests/test_platform_guard.py`
+- Modify: `L/oscompat.py`, `P/hooks/hooks.json:8,19,29`, `P/commands/{log,fact,dashboard,decide,migrate,work}.md:9`, `P/commands/plan.md:9,19`, `P/skills/ledger-plan/SKILL.md:13,37-42`, `P/skills/ledger-migrate/SKILL.md:13,37-39`, `P/docs/gitlab.md:27,61-63`, `P/docs/profiles.md:51`, `P/hooks/stop.py:60-64`, `tests/test_layout.py:12-21`, `tests/test_skill.py:202,208`, `tests/test_stop_hook.py:65`, `ci/install_smoke.py`, `tests/test_install_smoke.py`, `tests/test_platform_guard.py`
 - Test: `tests/test_wrapper.py`, `tests/test_layout.py`, `tests/test_skill.py`, `tests/test_stop_hook.py`, `tests/test_install_smoke.py`
 
 **Interfaces:**
 - Consumes: 없음
-- Produces: `P/scripts/py.sh <python 파일 또는 -c> [인자…]`. 종료 코드는 고른 Python의 것, 못 찾으면 1과 stderr 한 줄 `forge-ledger: Python 3.9 이상을 찾지 못함. Python을 설치하거나 FORGE_LEDGER_PYTHON에 python.exe 경로를 지정`. Windows 분기에서 내보내는 변수: `MSYS2_ARG_CONV_EXCL='*'`, `MSYS_NO_PATHCONV=1`, 표식 `FORGE_LEDGER_WRAPPED=1`, 원래 값이 있었으면 `FORGE_LEDGER_SAVED_MSYS2_ARG_CONV_EXCL`·`FORGE_LEDGER_SAVED_MSYS_NO_PATHCONV`(작업 8의 `stdio.restore_wrapper_env`가 되돌린다). `stop.wrapper_command(root: str, *, nt: bool = IS_NT) -> str` — nt면 `sh "<root>/scripts/py.sh" "<root>/scripts/ledger.py"`, POSIX면 `python3 "<root>/scripts/ledger.py"`(지금 문자열).
+- Produces: `P/scripts/py.sh <python 파일 또는 -c> [인자…]`. 종료 코드는 고른 Python의 것, 못 찾으면 1과 stderr 한 줄 `forge-ledger: Python 3.9 이상을 찾지 못함. Python을 설치하거나 FORGE_LEDGER_PYTHON에 python.exe 경로를 지정`. Windows 분기에서 내보내는 변수: `MSYS2_ARG_CONV_EXCL='*'`, `MSYS_NO_PATHCONV=1`, 표식 `FORGE_LEDGER_WRAPPED=1`, 원래 값이 있었으면 `FORGE_LEDGER_SAVED_MSYS2_ARG_CONV_EXCL`·`FORGE_LEDGER_SAVED_MSYS_NO_PATHCONV`(작업 8의 `stdio.restore_wrapper_env`가 되돌린다). `oscompat.ledger_command(root: str) -> str` — nt면 `sh "<root>/scripts/py.sh" "<root>/scripts/ledger.py"`, POSIX면 `python3 "<root>/scripts/ledger.py"`(지금 문자열 그대로). 플랫폼 모듈에 두므로 금지 API 점검의 제외 대상이 한 곳으로 모인다. `stop.py:62`는 이 함수만 부르고, Linux 안내문은 바이트 그대로다.
 
 - [ ] **Step 1: 래퍼 시험(a)을 쓴다.** 가짜 `uname`과 후보 실행 파일(`sh` 스크립트)을 임시 `bin`에 두고 `PATH` 앞에 붙여 `sh py.sh`를 돌린다. 가짜 후보는 받은 인자와 `-c` 버전 검사 결과를 기록한다.
 
@@ -395,15 +410,15 @@ def test_wrapper_keeps_arguments_with_spaces(self):         # Review Focus 1
     self.assertEqual(argv, ["/p/l.py", "work", "note", "--did", "a /b c", "C:/Program Files/x"])
 ```
 
-  `tests/test_layout.py`: 훅 3개가 모두 `sh "${CLAUDE_PLUGIN_ROOT}"/scripts/py.sh "${CLAUDE_PLUGIN_ROOT}"/hooks/<이름>.py`, PreToolUse에 `"onFailure": "continue"`, 다른 두 훅에는 `onFailure` 없음, `P/` 문서 전체에 `python3 "${CLAUDE_PLUGIN_ROOT}`가 0건이고 래퍼 줄이 23건(명령 8·스킬 11·안내 4. 설계서의 "24줄"은 `8910890` 기준이고 지금은 23줄). `test_stop_hook.py:65`는 POSIX 기대 그대로, `nt=True`의 래퍼 문자열 시험을 더한다. 명령·스킬 문서 실행 줄 앞에 "Bash 도구로 실행한다(PowerShell 도구 아님)" 한 줄이 있는지(6.9절, W10).
+  `tests/test_layout.py`: 훅 3개가 모두 `sh "${CLAUDE_PLUGIN_ROOT}"/scripts/py.sh "${CLAUDE_PLUGIN_ROOT}"/hooks/<이름>.py`, PreToolUse에 `"onFailure": "continue"`, 다른 두 훅에는 `onFailure` 없음, `P/` 문서 전체에 `python3 "${CLAUDE_PLUGIN_ROOT}`가 0건이고 래퍼 줄이 24건(명령 8·스킬 11·안내 5). `test_stop_hook.py:65`는 POSIX 기대 그대로 두고, `nt_rules()` 안의 래퍼 문자열 시험을 더한다. 명령·스킬 문서 실행 줄 앞에 "Bash 도구로 실행한다(PowerShell 도구 아님)" 한 줄이 있는지(6.9절, W10).
 
 (b) Windows 전용: `test_hooks_run_through_wrapper_in_git_bash`(Git Bash `sh`로 세 훅을 `{}` 입력으로 실행해 종료 0). GitHub Actions에서만 확인된다.
 
 - [ ] **Step 2: `ut tests.test_wrapper tests.test_layout`로 실패를 확인한다.**
 
-- [ ] **Step 3: 래퍼와 문자열을 바꾼다.** `py.sh`는 POSIX `sh` 문법만(shellcheck 대상), Linux 분기는 `exec python3 "$@"` 한 줄. Windows 판정은 `uname -s`의 `MINGW*|MSYS*|CYGWIN*`. 버전 검사는 `"$cand" -c 'import sys; sys.exit(sys.version_info < (3, 9))'`, `py`는 `py -3`로 부른다. `install_smoke._check_hooks_json`은 그대로(토큰 두 개가 모두 파일인지 본다)이고, `_check_wrapper(root)`를 더해 `sh <root>/scripts/py.sh <root>/scripts/ledger.py --help`가 종료 0인지 본다. `KNOWN`에서 `P9`를 뺀다.
+- [ ] **Step 3: 래퍼와 문자열을 바꾼다.** `py.sh`는 POSIX `sh` 문법만(shellcheck 대상), Linux 분기는 `exec python3 "$@"` 한 줄. Windows 판정은 `uname -s`의 `MINGW*|MSYS*|CYGWIN*`. 버전 검사는 `"$cand" -c 'import sys; sys.exit(sys.version_info < (3, 9))'`, `py`는 `py -3`로 부른다. `install_smoke._check_hooks_json`은 그대로(토큰 두 개가 모두 파일인지 본다)이고, `_check_wrapper(root)`를 더해 `sh <root>/scripts/py.sh <root>/scripts/ledger.py --help`가 종료 0인지 본다. `stop.py`의 안내문은 `oscompat.ledger_command`로 바꾼다. `KNOWN`에서 `P9`를 모두 뺀다(남는 `python3` 문자열은 플랫폼 모듈 `oscompat` 안에만 있다).
 
-- [ ] **Step 4: Files의 Test 목록을 `ut`로 돌리고, `bash scripts/ci-local.sh test`에서 `claude plugin validate .`가 `onFailure`를 받아들이는지 확인한다(W13).** 거부되면 `onFailure`를 빼고 그 출력을 보고에 붙인 뒤 작업 14의 안내에 최소 버전 문구를 넘긴다. 이어 G.
+- [ ] **Step 4: Files의 Test 목록을 `ut`로 돌리고, `bash scripts/ci-local.sh test`에서 `claude plugin validate .`가 `onFailure`를 받아들이는지 확인한다(W13).** 거부되면 `onFailure`를 빼고 그 출력을 보고에 붙인 뒤 작업 14의 안내에 최소 버전 문구를 넘긴다. 통과해도 그 버전의 Claude Code가 이 필드를 따르는지는 알 수 없다(모르는 필드를 무시할 수 있다). 보고에 "validate 통과 ≠ 동작 확인, W13은 사용자 PC 확인(작업 16)이 남음"을 적는다. 이어 G.
 
 - [ ] **Step 5: 커밋한다.** 메시지 `feat(run): Python 실행 래퍼로 훅과 명령 문서 전환`.
 
@@ -416,21 +431,23 @@ def test_wrapper_keeps_arguments_with_spaces(self):         # Review Focus 1
 
 **Interfaces:**
 - Consumes: `oscompat.IS_NT`, `oscompat.text_encoding()`
-- Produces: `stdio.configure(*, nt: bool = IS_NT, streams: Any = sys) -> None` — nt에서만 `stdin.reconfigure(encoding="utf-8", errors="strict")`, `stdout`/`stderr.reconfigure(encoding="utf-8", errors="replace", newline="\n")`. `stdio.restore_wrapper_env(env: MutableMapping[str, str]) -> None` — `FORGE_LEDGER_WRAPPED`가 있을 때만 두 MSYS 변수를 `SAVED` 값으로 되돌리거나 지우고 표식·`SAVED` 변수를 지운다. 진입점 4개가 `configure()`와 `restore_wrapper_env(os.environ)`를 가장 먼저 부른다.
-- PreToolUse 디코딩 실패 문구(stderr, 종료 0): `forge-ledger: 입력을 UTF-8로 읽지 못해 비밀값 검사를 하지 못함`.
+- Produces: `stdio.configure(*, streams: Optional[Any] = None) -> None` — `streams`가 `None`이면 호출 시점의 `sys`. nt에서만 `stdin.reconfigure(encoding="utf-8", errors="strict")`, `stdout`/`stderr.reconfigure(encoding="utf-8", errors="replace", newline="\n")`. `stdio.restore_wrapper_env(env: MutableMapping[str, str]) -> None` — `FORGE_LEDGER_WRAPPED`가 있을 때만 두 MSYS 변수를 `SAVED` 값으로 되돌리거나 지우고 표식·`SAVED` 변수를 지운다. 진입점 4개가 `configure()`와 `restore_wrapper_env(os.environ)`를 가장 먼저 부른다.
+- PreToolUse 디코딩 실패 문구(stderr, 종료 0): `forge-ledger: 입력을 UTF-8로 읽지 못해 비밀값 검사를 하지 못함`. **nt에서만** 낸다(`configure()`가 stdin을 `strict`로 바꾼 경우의 `UnicodeDecodeError`). Linux stdin의 오류 처리는 로캘을 따른다(C·C.UTF-8에서는 `surrogateescape`라 `b"\xff"`가 디코딩 오류가 아니다). 그래서 Linux에서는 지금처럼 조용히 종료 0이고 stderr도 바뀌지 않는다(D86).
 
 - [ ] **Step 1: 시험(a)을 쓴다.**
 
 ```python
-def test_configure_noop_on_posix(self): ...     # nt=False면 가짜 스트림의 reconfigure 호출 0
-def test_configure_nt_calls(self):
+def test_configure_noop_on_posix(self): ...     # 패치 없이 configure(streams=fake) → reconfigure 호출 0
+def test_configure_nt_calls(self):                 # nt_rules() 안에서
     self.assertEqual(fake.stdout.calls, [{"encoding": "utf-8", "errors": "replace", "newline": "\n"}])
 def test_restore_wrapper_env(self):
     env = {"FORGE_LEDGER_WRAPPED": "1", "MSYS2_ARG_CONV_EXCL": "*", "MSYS_NO_PATHCONV": "1",
            "FORGE_LEDGER_SAVED_MSYS_NO_PATHCONV": "0"}
     restore_wrapper_env(env); self.assertEqual(env, {"MSYS_NO_PATHCONV": "0"})
 def test_restore_without_marker_keeps_user_values(self): ...
-def test_pre_tool_use_reports_undecodable_input(self):     # stdin에 b"\xff" → 종료 0, stderr 문구
+def test_pre_tool_use_reports_undecodable_input_on_nt(self):   # nt_rules() + read()가 UnicodeDecodeError인 가짜 stdin
+    self.assertEqual((rc, err), (0, MESSAGE + "\n"))             # pre_tool_use.main()을 같은 프로세스에서 호출
+def test_pre_tool_use_undecodable_input_silent_on_posix(self):   # 패치 없음, 같은 가짜 stdin → 종료 0, stderr ""
 ```
 
 (b) Windows 전용: `test_pre_tool_use_blocks_secret_in_korean_emoji_input`(UTF-8 바이트로 한국어·이모지·가짜 비밀값 → 종료 2, 차단 사유 한국어가 stderr에 깨지지 않음, W1), `test_git_root_with_korean_folder`(Review Focus 1: 한글 폴더 안 저장소에서 `flows`의 루트 판정), `test_verify_child_does_not_inherit_msys_switches`. GitHub Actions에서만 확인된다.
@@ -447,15 +464,15 @@ def test_pre_tool_use_reports_undecodable_input(self):     # stdin에 b"\xff" �
 
 **Files:**
 - Create: `L/proc.py`, `tests/test_proc.py`
-- Modify: `P/hooks/session_start.py:191-199`, `L/cli.py:160-163`, `L/dashboard.py:172-173,216`, `tests/test_hooks.py:990-1003`, `tests/test_platform_guard.py`
+- Modify: `P/hooks/session_start.py:191-199`, `L/cli.py:160-163`, `L/dashboard.py:172-173,215`, `tests/test_hooks.py:990-1003`, `tests/test_platform_guard.py`
 - Test: `tests/test_proc.py`, `tests/test_hooks.py`, `tests/test_work.py`, `tests/test_dashboard.py`
 
 **Interfaces:**
 - Consumes: `oscompat.IS_NT`
 - Produces:
-  - `proc.spawn_detached(argv: list[str], env: dict[str, str], *, nt: bool = IS_NT, popen: Callable[..., Any] = subprocess.Popen) -> None` — POSIX: 지금 인자 그대로(`start_new_session=True`, 표준 입출력 `DEVNULL`). 동결 기준값 시험이 `start_new_session` 키워드로 분리 실행을 찾으므로 POSIX 호출의 키워드 집합을 바꾸지 않는다. nt: `creationflags`로 새 프로세스 그룹·작업 개체 이탈·창 없음(손자 `git`도 창이 뜨지 않게 숨은 콘솔을 물려주는 조합. 고른 플래그와 이유를 주석에 남긴다), `OSError`면 작업 개체 이탈 플래그만 빼고 한 번 더.
-  - `proc.find_sh(env: Mapping[str, str], *, nt: bool = IS_NT, which: Callable[[str], Optional[str]] = shutil.which) -> str` — POSIX: `"sh"`. nt: `which("sh")` → `CLAUDE_CODE_GIT_BASH_PATH`가 가리키는 파일 → 없으면 `ShellNotFound("검증 명령을 실행할 sh가 없음(Git for Windows 필요)")`. `ShellNotFound(ValueError)`라 `cli`의 설정 오류 경로에서 종료 1이고 기록하지 않는다.
-  - `dashboard.serve`의 대기는 `while not stop.wait(1.0): pass`. `make_server`는 nt에서 `allow_reuse_address = False`인 하위 클래스를 쓴다.
+  - `proc.spawn_detached(argv: list[str], env: dict[str, str], *, popen: Optional[Callable[..., Any]] = None) -> None` — `popen`이 `None`이면 호출 시점의 `subprocess.Popen`을 쓴다. 동결 기준값 시험의 `patch("subprocess.Popen")`이 이 호출에 걸려야 하기 때문이다. POSIX: 지금 인자 그대로(`start_new_session=True`, 표준 입출력 `DEVNULL`). 동결 기준값 시험이 `start_new_session` 키워드로 분리 실행을 찾으므로 POSIX 호출의 키워드 집합을 바꾸지 않는다. nt: `creationflags`(Global Constraints의 모듈 상수)로 새 프로세스 그룹·작업 개체 이탈·창 없음을 준다. 손자 `git`도 창이 뜨지 않게 숨은 콘솔을 물려주는 조합을 고르고, 고른 플래그와 이유를 주석에 남긴다. `OSError`면 작업 개체 이탈 플래그만 빼고 한 번 더 띄운다. 플래그 선택과 재시도는 공통 코드라 Linux에서 `nt_rules()`와 가짜 `popen`으로 시험한다.
+  - `proc.find_sh(env: Mapping[str, str], *, which: Optional[Callable[[str], Optional[str]]] = None) -> str` — `which`가 `None`이면 호출 시점의 `shutil.which`. POSIX: `"sh"`. nt: `which("sh")` → `CLAUDE_CODE_GIT_BASH_PATH`가 가리키는 파일 → 없으면 `ShellNotFound("검증 명령을 실행할 sh가 없음(Git for Windows 필요)")`. `ShellNotFound(ValueError)`라 `cli`의 설정 오류 경로에서 종료 1이고 기록하지 않는다.
+  - `dashboard.serve`의 대기(`L/dashboard.py:215`)는 `while not stop.wait(1.0): pass`. `make_server`는 nt에서 `allow_reuse_address = False`인 하위 클래스를 쓴다.
 
 - [ ] **Step 1: 시험(a)을 쓴다.**
 
@@ -463,15 +480,17 @@ def test_pre_tool_use_reports_undecodable_input(self):     # stdin에 b"\xff" �
 def test_posix_spawn_kwargs_unchanged(self):
     popen.assert_called_once_with(["x"], env={"A": "1"}, start_new_session=True,
                                   stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)
-def test_nt_spawn_retries_without_breakaway(self):   # 첫 popen이 OSError → 두 번째 creationflags에 이탈 비트 없음
-def test_find_sh_nt_order(self): ...                 # which 실패 → CLAUDE_CODE_GIT_BASH_PATH, 둘 다 없음 → ShellNotFound
-def test_verify_without_sh_records_nothing(self): ...   # cli: 종료 1, 검증 기록 0건
+def test_nt_spawn_retries_without_breakaway(self):   # nt_rules(): 첫 popen이 OSError → 두 번째 creationflags에 이탈 비트 없음
+def test_find_sh_nt_order(self): ...                 # nt_rules(): which 실패 → CLAUDE_CODE_GIT_BASH_PATH, 둘 다 없음 → ShellNotFound
+def test_verify_without_sh_records_nothing(self): ...   # nt_rules() + patch("shutil.which", return_value=None): cli 종료 1, 검증 기록 0건
+                                                     # (--repo 없이 저장소를 현재 폴더로: nt 규칙에서 /tmp 경로는 cygpath 없이는 오류)
+def test_baseline_popen_patch_reaches_spawn(self):   # patch("subprocess.Popen") 안에서 spawn_detached → 패치가 start_new_session=True로 한 번 호출됨
 def test_serve_stops_when_event_set(self): ...       # 대기 반복이 stop 뒤 1.5초 안에 끝남
 ```
 
-  `tests/test_hooks.py:990-1003`은 `spawn_detached(..., nt=False, popen=fake)`의 단언으로 바꾼다(POSIX 키워드 동일).
+  `tests/test_hooks.py:990-1003`은 `spawn_detached(..., popen=fake)`의 단언으로 바꾼다(POSIX 키워드 동일).
 
-(b) Windows 전용: `test_detached_child_outlives_parent_without_window`(부모 프로세스가 자식을 분리 실행 후 종료, 자식이 손자 `git --version` 실행 후 표식 파일을 남김, 콘솔 창 생성은 `STARTUPINFO`/플래그 단언으로 대신), `test_verify_run_exit_code_3`(`work verify --run "exit 3"` → 3), `test_dashboard_ctrl_break_exits_0`(`CREATE_NEW_PROCESS_GROUP`으로 띄운 대시보드에 `CTRL_BREAK_EVENT` → 종료 0), `test_dashboard_port_not_shared`(같은 포트로 두 번째 서버가 `OSError`). GitHub Actions에서만 확인된다.
+(b) Windows 전용: `test_detached_child_outlives_parent_without_window`(부모 프로세스가 자식을 분리 실행 후 종료, 자식이 손자 `git --version` 실행 후 표식 파일을 남김, 콘솔 창 생성은 `STARTUPINFO`/플래그 단언으로 대신), `test_verify_run_records_exit_code_3`(`work verify --run "exit 3"` → 프로세스 종료 1(`L/cli.py:183`), 기록된 검증의 exit_code 3), `test_dashboard_ctrl_break_exits_0`(`CREATE_NEW_PROCESS_GROUP`으로 띄운 대시보드에 `CTRL_BREAK_EVENT` → 종료 0), `test_dashboard_port_not_shared`(같은 포트로 두 번째 서버가 `OSError`). GitHub Actions에서만 확인된다.
 
 - [ ] **Step 2: `ut tests.test_proc`로 실패를 확인한다.**
 
@@ -489,17 +508,19 @@ def test_serve_stops_when_event_set(self): ...       # 대기 반복이 stop 뒤
 
 **Interfaces:**
 - Consumes: 없음
-- Produces: `oscompat.replace_file(src: Path | str, dst: Path | str, *, nt: bool = IS_NT, sleep: Callable[[float], None] = time.sleep) -> None` — POSIX: `os.replace` 한 번. nt: `PermissionError`면 `REPLACE_DELAYS = (0.05, 0.1, 0.2, 0.25, 0.4)`(합계 1초)만큼 쉬며 다시, 끝내 실패하면 마지막 오류를 올린다. `oscompat.discard_temp(path: Path, *, nt: bool = IS_NT) -> None` — `unlink(missing_ok=True)`, nt에서 `PermissionError`는 삼킨다. `hubstore.HubInUseError(sqlite3.OperationalError)` — 문구 `허브 DB를 다른 프로세스(대시보드 등)가 쓰는 중. 종료 뒤 다시 실행`.
+- Produces: `oscompat.replace_file(src: Union[Path, str], dst: Union[Path, str], *, sleep: Optional[Callable[[float], None]] = None) -> None` — `sleep`이 `None`이면 호출 시점의 `time.sleep`. POSIX: `os.replace` 한 번. nt: `PermissionError`면 `REPLACE_DELAYS = (0.05, 0.1, 0.2, 0.25, 0.4)`(합계 1초)만큼 쉬며 다시, 끝내 실패하면 마지막 오류를 올린다. `oscompat.discard_temp(path: Path) -> None` — `unlink(missing_ok=True)`. nt에서는 `PermissionError`를 삼킨다. 바꿔치기 실패 뒤 `finally`에서 정리 오류가 원래 오류를 덮지 않게 하려는 것이다. `hubstore.HubInUseError(sqlite3.OperationalError)` — 문구 `허브 DB를 다른 프로세스(대시보드 등)가 쓰는 중. 종료 뒤 다시 실행`.
 
 - [ ] **Step 1: 시험(a)을 쓴다.**
 
 ```python
-def test_replace_retries_permission_error_on_nt(self):   # os.replace를 패치: 두 번 PermissionError 뒤 성공
+def test_replace_retries_permission_error_on_nt(self):   # nt_rules(), os.replace를 패치: 두 번 PermissionError 뒤 성공
     self.assertEqual(sleeps, [0.05, 0.1])
 def test_replace_gives_up_after_one_second(self):
     self.assertAlmostEqual(sum(sleeps), 1.0)
-def test_posix_no_retry(self): ...                       # nt=False면 첫 PermissionError를 그대로
-def test_temp_cleanup_error_after_replace_is_ignored(self):   # Review Focus 5 (nt=True, unlink가 PermissionError)
+def test_posix_no_retry(self): ...                       # 패치 없이 첫 PermissionError를 그대로
+def test_cleanup_failure_does_not_mask_replace_error(self):   # Review Focus 5: nt_rules(), replace는 6번 모두
+    with self.assertRaises(PermissionError) as caught: save_registry(state, ["a"])   # PermissionError("replace"),
+    self.assertEqual(str(caught.exception), "replace")                              # unlink도 PermissionError("unlink")
 def test_recreate_delete_failure_raises_in_use(self):    # 지우기 실패 시 HubInUseError, -wal·-shm 남은 상태로 계속하지 않음
 ```
 
@@ -521,27 +542,30 @@ def test_recreate_delete_failure_raises_in_use(self):    # 지우기 실패 시 
 - Test: `tests/test_privacy.py`, `tests/test_hubstore.py`, `tests/test_ratelimit.py`, `tests/test_worklog.py`, `tests/test_profile_cli.py`
 
 **Interfaces:**
-- Consumes: `oscompat.BINARY_FLAG`, `locations.state_dir`(기본 위치 판정)
+- Consumes: `oscompat.IS_NT`, `oscompat.BINARY_FLAG`, `locations.default_state_root`, `locations.path_key`(기본 위치 판정)
 - Produces:
-  - `privacy.make_dir(path: Path, *, nt: bool = IS_NT, dacl: Any = _windacl) -> None` — `mkdir(mode=0o700, parents=True, exist_ok=True)`. nt에서는 이번에 새로 만든 폴더이거나 기본 위치(`%LOCALAPPDATA%\forge-ledger`와 그 하위)일 때만 폴더 DACL(`OICI` 상속)을 적용한다. 변수로 지정한 이미 있는 폴더는 바꾸지 않는다.
-  - `privacy.open_file(path: Path, flags: int, *, nt=IS_NT, dacl=_windacl) -> int` — `os.open(path, flags | BINARY_FLAG, 0o600)` 뒤 nt면 파일 DACL을 적용한다(실패는 삼키고 쓰기 계속).
-  - `privacy.protect(path: Path, *, is_dir: bool, nt=IS_NT, dacl=_windacl) -> bool` — 적용 후 다시 읽어 확인한 결과. 실패·`OSError`면 `False`.
-  - `privacy.make_temp(directory: Path, prefix: str, suffix: str) -> tuple[int, str]` — `tempfile.mkstemp` + POSIX `chmod 0o600`(지금 `ratelimit.py:116`과 같음) + nt DACL.
-  - `privacy.warning(path: Path, *, nt=IS_NT, dacl=_windacl) -> Optional[str]` — nt에서 폴더가 본인 전용이 아니면 `경고: 이 폴더는 본인 전용으로 보호되지 않음: <경로> (docs/windows.md)`. POSIX는 항상 `None`.
-  - `_windacl.current_user_sid() -> str`, `_windacl.set_private(path: str, *, is_dir: bool) -> None`, `_windacl.is_private(path: str) -> bool`(보호됨 + 항목 1개 + 현재 사용자 SID). SDDL 폴더 `D:P(A;OICI;FA;;;<SID>)`, 파일 `D:P(A;;FA;;;<SID>)`. advapi32의 `OpenProcessToken`·`GetTokenInformation(TokenUser)`·`ConvertSidToStringSidW`·`ConvertStringSecurityDescriptorToSecurityDescriptorW`·`SetNamedSecurityInfoW`(`DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION`)·`GetNamedSecurityInfoW`. SID를 못 얻으면 아무것도 바꾸지 않고 `OSError`. `icacls`는 쓰지 않는다.
-  - **`-wal`·`-shm`(메인 판단, 설계 W8 한계 해결):** `hubstore._open`이 `PRAGMA journal_mode=WAL` 직후 `<db>-wal`·`<db>-shm`이 있으면 `privacy.protect(…, is_dir=False)`를 부른다. SQLite가 마지막 연결을 닫을 때 두 파일을 지우고 다음 연결 때 다시 만들기 때문에, 한 번이 아니라 **매 연결마다** 적용한다(nt에서만, POSIX는 호출 0회).
+  - 모든 함수는 호출 시점의 `oscompat.IS_NT`와 모듈 속성 `privacy._windacl`을 쓴다. 시험은 `nt_rules()`와 `patch("ledger.privacy._windacl", fake)`로 가짜 DACL을 넣는다(함수 인자로 주입하지 않는다).
+  - `privacy.make_dir(path: Path, *, env: Optional[Mapping[str, str]] = None) -> None` — `mkdir(mode=0o700, parents=True, exist_ok=True)`. `env`가 `None`이면 `os.environ`. nt에서는 두 경우에만 폴더 DACL(`OICI` 상속)을 적용한다. ① 이번 호출로 새로 생긴 폴더: `mkdir` 전에 없던 상위 폴더를 포함해 모두 좁힌다(플러그인이 만든 폴더다). ② 기본 위치: `locations.default_state_root(env)`와 그 하위(`path_key`로 비교). 변수로 지정한 이미 있는 폴더는 바꾸지 않는다.
+  - `privacy.open_file(path: Path, flags: int) -> int` — `os.open(path, flags | BINARY_FLAG, 0o600)` 뒤 nt면 파일 DACL을 적용한다(실패는 삼키고 쓰기 계속).
+  - `privacy.protect(path: Path, *, is_dir: bool) -> bool` — 적용 후 다시 읽어 확인한 결과. POSIX는 호출 0회로 `True`. 실패·`OSError`면 `False`.
+  - `privacy.make_temp(directory: Path, prefix: str, suffix: str) -> tuple[int, str]` — `tempfile.mkstemp` 뒤 POSIX는 `chmod 0o600`(지금 `ratelimit.py:116`과 같음), nt는 `protect`.
+  - `privacy.warning(path: Path) -> Optional[str]` — nt에서 폴더가 본인 전용이 아니면 `경고: 이 폴더는 본인 전용으로 보호되지 않음: <경로> (docs/windows.md)`. POSIX는 항상 `None`.
+  - `_windacl.current_user_sid() -> str`, `_windacl.set_private(path: str, *, is_dir: bool) -> None`, `_windacl.is_private(path: str) -> bool`(보호됨 + 항목 1개 + 현재 사용자 SID). SDDL 폴더 `D:P(A;OICI;FA;;;<SID>)`, 파일 `D:P(A;;FA;;;<SID>)`. advapi32의 `OpenProcessToken`·`GetTokenInformation(TokenUser)`·`ConvertSidToStringSidW`·`ConvertStringSecurityDescriptorToSecurityDescriptorW`·`SetNamedSecurityInfoW`(`DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION`)·`GetNamedSecurityInfoW`. SID를 못 얻으면 아무것도 바꾸지 않고 `OSError`. Windows가 아니면 세 함수 모두 `OSError("Windows 전용")`을 낸다(Linux에서 `nt_rules()`로 상위 흐름을 시험할 때 `AttributeError`가 아니라 적용 실패 경로를 타게). `icacls`는 쓰지 않는다.
+  - **DB 본체·`-wal`·`-shm`(메인 판단, 설계 W8 한계 해결):** nt에서 `hubstore._open`이 `PRAGMA journal_mode=WAL` 직후 `<db>`, `<db>-wal`, `<db>-shm` 중 있는 것에 `privacy.protect(…, is_dir=False)`를 부른다. SQLite가 마지막 연결을 닫을 때 `-wal`·`-shm`을 지우고 다음 연결 때 다시 만들기 때문에, 한 번이 아니라 **매 연결마다** 적용한다. DB 본체를 넣는 이유: `_create_private_file`(`L/hubstore.py:136-145`)은 `O_EXCL`이라 이미 있는 파일에는 손대지 않는다. 그러면 0.3.0 이하에서 넓은 ACL로 만든 `hub.db`가 끝내 좁혀지지 않는다(설계 6.8 "이미 있는 파일은 다음 쓰기 때 좁힌다"). POSIX는 호출 0회다.
   - `profile show`는 nt에서 `privacy.warning(settings.state_dir)`이 있으면 `상태 폴더:` 줄 다음에 그 줄을 출력한다. POSIX 출력은 같다.
 
-- [ ] **Step 1: 시험(a)을 쓴다.** 가짜 `dacl` 객체(호출 기록, 실패 주입)로 Linux에서 돈다.
+- [ ] **Step 1: 시험(a)을 쓴다.** 가짜 DACL 객체(호출 기록, 실패 주입)를 `patch("ledger.privacy._windacl", fake)`로 넣어 Linux에서 돈다. `nt`가 필요한 시험은 `nt_rules()` 안에서 돈다.
 
 ```python
-def test_posix_calls_no_dacl(self): ...                  # nt=False → 가짜 dacl 호출 0, 모드 0o700/0o600 그대로
-def test_nt_new_dir_and_default_location_narrowed(self): ...
+def test_posix_calls_no_dacl(self): ...                  # 패치 없음 → 가짜 호출 0, 모드 0o700/0o600 그대로
+def test_nt_new_dir_and_new_parents_narrowed(self): ...  # 없던 a/b/c를 만들면 셋 모두 좁힘
+def test_nt_default_location_narrowed_even_if_existing(self): ...
 def test_nt_existing_specified_dir_untouched_but_warned(self):
-    self.assertEqual(fake.calls, []); self.assertIn("본인 전용으로 보호되지 않음", warning(d, nt=True, dacl=fake))
+    self.assertEqual(fake.calls, []); self.assertIn("본인 전용으로 보호되지 않음", warning(d))
 def test_nt_file_always_narrowed(self): ...              # 지정 폴더 안 파일도
 def test_nt_apply_failure_keeps_writing(self):           # set_private가 OSError → 파일 생성·쓰기 성공
-def test_wal_and_shm_protected_on_each_open(self):       # nt=True, HubStore 두 번 열기 → -wal/-shm protect 각 2회
+def test_wal_and_shm_protected_on_each_open(self):       # HubStore 두 번 열기 → -wal/-shm protect 각 2회
+def test_existing_db_narrowed_on_open(self):             # 미리 만든 hub.db → 첫 연결에서 본체 protect 1회 이상
 def test_profile_show_unchanged_on_posix(self): ...
 ```
 
@@ -564,8 +588,8 @@ def test_profile_show_unchanged_on_posix(self): ...
 - Test: `tests/test_hooks.py`
 
 **Interfaces:**
-- Consumes: `pre_tool_use.should_block(payload: dict[str, Any], extra_servers: Sequence[str]) -> Optional[str]`(기존)
-- Produces: `session_start.check_secret_hook(plugin_root: Path) -> Optional[str]` — 정상이면 `None`, 실패면 경고 한 줄 `경고: 비밀값 검사 훅(PreToolUse)이 동작하지 않습니다: <원인>. docs/windows.md 확인`. 점검 내용: (1) `hooks.json`의 PreToolUse 명령이 래퍼와 `pre_tool_use.py`를 가리키고 두 파일이 있음, (2) `pre_tool_use` 모듈을 가져옴, (3) 고정 표본(가짜 사설 IPv4 모양 값이 든 `.ledger/x.md` 쓰기)에 `should_block`이 차단 사유를 냄. 하위 프로세스는 띄우지 않는다(SessionStart 자신이 이미 같은 래퍼·Python으로 돌고 있으므로 래퍼 단계는 확인된 것으로 본다. 동결 기준값 시험의 `subprocess.Popen` 패치와 부딪히지 않는다).
+- Consumes: `pre_tool_use.should_block(payload: dict[str, Any], extra_servers: Sequence[str] = ()) -> Optional[str]`(기존)
+- Produces: `session_start.check_secret_hook(plugin_root: Path) -> Optional[str]` — 정상이면 `None`, 실패면 경고 한 줄 `경고: 비밀값 검사 훅(PreToolUse)이 동작하지 않습니다: <원인>. docs/windows.md 확인`. 점검 내용: (1) `hooks.json`의 PreToolUse 명령이 래퍼와 `pre_tool_use.py`를 가리키고 두 파일이 있음, (2) `pre_tool_use` 모듈을 가져옴, (3) 고정 표본(사설 IPv4 모양 값이 든 `.ledger/x.md` 쓰기)에 `should_block`이 차단 사유를 냄. 표본 주소는 `ci/install_smoke.py:107`처럼 문자열을 이어 붙여 만든다(`"10." + "1.2.3"`). 소스에 주소 문자열이 그대로 있으면 커밋 훅의 노출 검사에 걸린다. 하위 프로세스는 띄우지 않는다(SessionStart 자신이 이미 같은 래퍼·Python으로 돌고 있으므로 래퍼 단계는 확인된 것으로 본다. 동결 기준값 시험의 `subprocess.Popen` 패치와 부딪히지 않는다).
 
 - [ ] **Step 1: 시험(a)을 쓴다.**
 
@@ -579,7 +603,7 @@ def test_session_start_output_unchanged_when_healthy(self): ...   # 기존 출�
 
 - [ ] **Step 2: `ut tests.test_hooks`로 실패를 확인한다.**
 
-- [ ] **Step 3: 구현한다.** `session_start.main`의 요약 출력 바로 앞에서 부르고 경고가 있으면 한 줄 출력. 점검 자체의 예외는 경고로 바꾼다(훅은 계속 fail open).
+- [ ] **Step 3: 구현한다.** `session_start.main`에서 GitLab 설치 옵션 경고(`P/hooks/session_start.py:218-219`) 바로 다음, `CLAUDE_ENV_FILE` 처리와 프로젝트 판정 전에 한 번 부른다. 그래서 `CLAUDE_PROJECT_DIR`이 없거나 `session_summary`가 꺼져 있거나 프로필 오류로 일찍 돌아가는(`:233`) 세션에서도 점검한다. 경고가 있으면 한 줄 출력하고, 점검 자체의 예외도 경고로 바꾼다(훅은 계속 fail open). 정상이면 출력이 없어 Linux 출력은 같다.
 
 - [ ] **Step 4: `ut tests.test_hooks` → `OK`, G(특히 `tests.test_baseline`).**
 
@@ -594,38 +618,42 @@ def test_session_start_output_unchanged_when_healthy(self): ...   # 기존 출�
 
 **Interfaces:**
 - Consumes: `tests/platform_support.py`(`posix_only`, `windows_only`, `child_env`)
-- Produces: `ci/windows_tests.py` — `EXCLUDED: dict[str, str]`(모듈 이름 → 이유), `main(argv: Sequence[str]) -> int`(`unittest` 탐색 `-s tests -t .`에서 제외 모듈을 뺀 묶음을 돌리고 결과를 종료 코드로).
+- Produces: `ci/windows_tests.py` — `EXCLUDED: dict[str, str]`(모듈 이름 → 이유), `main(argv: Sequence[str], *, loader: Optional[unittest.TestLoader] = None) -> int`(`unittest` 탐색 `-s tests -t .`에서 제외 모듈을 뺀 묶음을 돌리고 결과를 종료 코드로). `ci`는 커버리지 대상이라(`pyproject.toml:12`) Linux 단위 시험이 가짜 loader로 `main`을 돈다.
 
 - [ ] **Step 1: 워크플로 시험(a)을 쓴다.**
 
 ```python
+# block = _extract_job_blocks(text)["windows"] (지금 파일의 정규식 방식, YAML 해석기 없음)
 def test_windows_workflow_matrix(self):
-    self.assertEqual(job["runs-on"], "windows-latest")
-    self.assertEqual(job["strategy"]["matrix"]["python"], ["3.9", "3.10", "3.11", "3.12", "3.13"])
-    self.assertEqual(job["defaults"]["run"]["shell"], "bash")
+    self.assertRegex(block, r"(?m)^    runs-on: windows-latest$")
+    self.assertRegex(block, r'(?m)^        python: \["3\.9", "3\.10", "3\.11", "3\.12", "3\.13"\]$')
+    self.assertRegex(block, r"(?m)^        shell: bash$")
+    self.assertRegex(block, r"(?m)^        working-directory: forge-ledger$")
 def test_windows_workflow_runs_only_on_github(self):
-    self.assertEqual(job["if"], "github.server_url == 'https://github.com'")
+    self.assertRegex(block, r"(?m)^    if: github\.server_url == 'https://github\.com'$")
 def test_windows_workflow_actions_pinned_by_sha(self): ...   # uses: 모두 40자리 SHA
 def test_windows_workflow_paths(self): ...    # push·pull_request의 paths: forge-ledger/**, .github/workflows/forge-ledger-windows.yml, .gitattributes
 def test_excluded_modules_have_reasons(self):
     self.assertIn("tests.test_baseline", EXCLUDED)
     self.assertTrue(all(reason.strip() for reason in EXCLUDED.values()))
+def test_windows_tests_main_skips_excluded(self):   # 가짜 loader: 모은 모듈 이름 목록에서 EXCLUDED가 빠지고 결과가 종료 코드로
+    self.assertEqual(main([], loader=fake_loader), 0); self.assertNotIn("tests.test_baseline", fake_loader.loaded)
 def test_gitattributes_forces_lf_for_forge_ledger(self):
     self.assertIn("forge-ledger/** text=auto eol=lf", attributes)
 ```
 
-  YAML은 `tests/test_ci_workflow.py`가 지금 쓰는 읽기 방식을 그대로 쓴다.
+  YAML은 `tests/test_ci_workflow.py`가 지금 쓰는 정규식 방식(`_extract_job_blocks`, `:24-40`)을 그대로 쓰고, 워크플로 파일은 위 단언에 맞는 들여쓰기(작업 이름 `windows`, 2칸 단위, 행렬 목록은 한 줄)로 쓴다.
 
 - [ ] **Step 2: `ut tests.test_ci_workflow`로 실패를 확인한다.**
 
 - [ ] **Step 3: 워크플로·제외 목록·`.gitattributes`를 만든다.**
-  - 워크플로 단계: ① `actions/checkout`(`../.gitea/workflows/pr-check.yml`과 같은 SHA `3d3c42e5aac5ba805825da76410c181273ba90b1`) ② `actions/setup-python`(태그의 커밋 SHA로 고정. `git ls-remote https://github.com/actions/setup-python 'refs/tags/v5*'`로 찾고 주석에 태그를 적는다) ③ `git ls-files --eol forge-ledger | grep -c 'w/crlf'`가 0 ④ `cd forge-ledger && python ci/windows_tests.py` ⑤ `python ci/install_smoke.py --root plugins/forge-ledger --python python`. `permissions: contents: read`.
+  - 워크플로 단계: ① `actions/checkout`(`../.gitea/workflows/pr-check.yml`과 같은 SHA `3d3c42e5aac5ba805825da76410c181273ba90b1`) ② `actions/setup-python`(태그의 커밋 SHA로 고정. `git ls-remote https://github.com/actions/setup-python 'refs/tags/v5*'`로 찾고 주석에 태그를 적는다) ③ `git ls-files --eol . | grep -c 'w/crlf'`가 0 ④ `python ci/windows_tests.py` ⑤ `python ci/install_smoke.py --root plugins/forge-ledger --python python`. 작업 수준 `defaults.run`에 `shell: bash`와 `working-directory: forge-ledger`를 둬 ③~⑤가 모두 `forge-ledger/`에서 돈다(단계마다 셸이 새로 뜬다). `permissions: contents: read`.
   - `EXCLUDED` 초안: `tests.test_baseline`(동결: `time.tzset` Unix 전용, 하위 프로세스 환경에 `SYSTEMROOT` 없음). 다른 동결 시험은 작업 15에서 실패하면 이유와 함께 더한다(W12).
   - `../.gitattributes`에 `forge-ledger/** text=auto eol=lf`. 확인: `git ls-files --eol forge-ledger | grep -v 'i/lf\|i/none'`가 빈 출력, `git add --renormalize forge-ledger && git status --short`에 변화 없음.
   - `ci/run-checks.sh` lint: `"$CI_VENV_DIR/py39/bin/mypy" --platform win32` 한 줄 추가, actionlint 대상에 `"$toplevel/.github/workflows/"*.yml`을 더한다. 이 파일은 이미지 입력(`ci/inputs_hash.py:15-25`: `ci/Dockerfile`·`ci/image/`)이 아니라 이미지 재빌드가 필요 없다.
-- [ ] **Step 4: 시험의 POSIX 가정을 정리한다(부록 A의 T행).** `posix_only`: `time.tzset`(`tests/test_dashboard.py:236-252`, `tests/test_migrate_apply_plane.py:1013-1020`), `os.mkfifo`(`tests/test_profiles.py:288`, `tests/test_work.py:750`), `os.geteuid` 장식자(`tests/test_work.py:690` → `posix_only`와 `hasattr` 검사로; 모듈 import 실패 해소), `chmod` 권한 거부 시험(`tests/test_work.py:699`, `tests/test_ratelimit.py:153-165`), `select` 파이프(`tests/test_dashboard.py:460` → 한 줄 읽기를 스레드+시간 제한으로 바꿔 공통으로 둔다), `tests/test_ci_scripts.py`의 shebang 가짜 실행 파일 클래스. 하위 프로세스 환경을 `PATH`만으로 좁히는 곳(`tests/test_hooks.py:48`, `tests/test_dashboard.py:454`)은 `child_env`로. `HOME`만 바꾸는 시험 15개 파일은 공통 준비 함수에서 `USERPROFILE`·`APPDATA`·`LOCALAPPDATA`도 같은 임시 폴더로 지정한다(6.10). 인코딩 없는 시험의 `read_text`·`write_text`·`subprocess(text=True)`에 `encoding="utf-8"`을 준다(`fe8b26c` 기준 약 100곳, `P5`·`P6`과 같은 점검을 `tests/`에 한 번 돌려 0이 되게). 심볼릭 링크 시험은 그대로 둔다(작업 15에서 실패하면 `posix_only`). `KNOWN`에서 남은 `T1`을 뺀다.
+- [ ] **Step 4: 시험의 POSIX 가정을 정리한다(부록 A의 T행).** `posix_only`: `time.tzset`(`tests/test_dashboard.py:236-252`, `tests/test_migrate_apply_plane.py:1013-1020`), `os.mkfifo`(`tests/test_profiles.py:288`, `tests/test_work.py:750`), `os.geteuid` 장식자(`tests/test_work.py:690` → `posix_only`와 `hasattr` 검사로; 모듈 import 실패 해소), `chmod` 권한 거부 시험(`tests/test_work.py:699`, `tests/test_ratelimit.py:153-165`), `select` 파이프(`tests/test_dashboard.py:460` → 한 줄 읽기를 스레드+시간 제한으로 바꿔 공통으로 둔다), `tests/test_ci_scripts.py`의 shebang 가짜 실행 파일 클래스. 하위 프로세스 환경을 `PATH`만으로 좁히는 곳(`tests/test_hooks.py:48`, `tests/test_dashboard.py:454`)은 `child_env`로. `HOME`만 바꾸는 시험 15개 파일은 `platform_support.home_env(tmp)`로 `USERPROFILE`·`APPDATA`·`LOCALAPPDATA`도 같은 임시 폴더 아래로 지정한다(6.10). `HOME/.config/forge-ledger/profiles.yml`에 프로필을 두고 기본 위치로 찾게 하는 시험은 `FORGE_LEDGER_PROFILES_FILE`로 같은 경로를 명시한다(Linux 결과는 같다). 인코딩 없는 시험의 `read_text`·`write_text`·`subprocess(text=True)`에 `encoding="utf-8"`을 준다(`fe8b26c` 기준 약 100곳, `P5`·`P6`과 같은 점검을 `tests/`에 한 번 돌려 0이 되게). 심볼릭 링크 시험은 그대로 둔다(작업 15에서 실패하면 `posix_only`). `KNOWN`에서 남은 `T1`을 뺀다.
 
-- [ ] **Step 5: 전체 시험·`ut tests.test_ci_workflow`·G를 돌리고 커밋한다.** `bash scripts/ci-local.sh lint`에서 `mypy --platform win32`와 actionlint가 통과해야 한다. 메시지 `ci(windows): GitHub Actions Windows 작업과 시험 정리`.
+- [ ] **Step 5: 전체 시험·`ut tests.test_ci_workflow`·G를 돌리고 커밋한다.** `bash scripts/ci-local.sh lint`에서 `mypy --platform win32`와 actionlint가 통과해야 한다. 이때부터 G의 `mypy_win32`는 lint가 대신한다. 메시지 `ci(windows): GitHub Actions Windows 작업과 시험 정리`.
 
 ### Task 14: 안내 문서와 0.4.0 (D87, 8절)
 
@@ -638,11 +666,11 @@ def test_gitattributes_forces_lf_for_forge_ledger(self):
 - Consumes: 모든 앞 작업의 문구(래퍼 실패 문구, 권한 경고, `sh` 없음 오류, PreToolUse 점검 경고)
 - Produces: 없음
 
-- [ ] **Step 1: 시험을 쓴다.** `tests/test_skill.py`: `plugin_version == "0.4.0"`과 마켓플레이스 일치, `docs/windows.md`에 설계 8절 위치 표 세 행, `CLAUDE_CODE_GIT_BASH_PATH`, `FORGE_LEDGER_PYTHON`, `C:/Users/<사용자>`, "Bash 도구", PowerShell 도구로 쓴 `.ledger/` 파일은 검사하지 않는다는 한계(6.9절)가 있는지. `tests/test_platform_guard.py`: `self.assertEqual(KNOWN, {})`.
+- [ ] **Step 1: 시험을 쓴다.** `tests/test_skill.py`: `plugin_version == "0.4.0"`과 마켓플레이스 일치, `docs/windows.md`에 설계 8절 위치 표 세 행, `CLAUDE_CODE_GIT_BASH_PATH`, `FORGE_LEDGER_PYTHON`, `C:/Users/<사용자>`, "Bash 도구", PowerShell 도구로 쓴 `.ledger/` 파일은 검사하지 않는다는 한계(6.9절)가 있는지. `tests/test_platform_guard.py`: `self.assertEqual(KNOWN, {})`(작업 7에서 `stop.py`의 Linux 안내문을 `oscompat`으로 옮겼으므로 `P9`도 0이다).
 
 - [ ] **Step 2: `ut tests.test_skill tests.test_platform_guard`로 실패를 확인한다.**
 
-- [ ] **Step 3: 문서와 버전을 바꾼다.** `windows.md` 내용은 설계 8절 그대로(설치 전제, Git Bash 경로, 여러 Python, 위치 표, 위치 바꾸기 예, 권한, Bash 도구). 작업 7에서 `onFailure`를 뺐다면 최소 Claude Code 버전(v2.1.295)을 적는다. `README.md`의 forge-ledger 절에 Windows 안내 링크 한 줄. 버전 올리기는 `bc6a03b`와 같은 다섯 파일 방식.
+- [ ] **Step 3: 문서와 버전을 바꾼다.** `windows.md` 내용은 설계 8절 그대로(설치 전제, Git Bash 경로, 여러 Python, 위치 표, 위치 바꾸기 예, 권한, Bash 도구). 최소 Claude Code 버전(v2.1.295, `onFailure`)을 적는다. 작업 7에서 `onFailure`를 뺐다면 그 이유도 적는다. `README.md`의 forge-ledger 절에 Windows 안내 링크 한 줄. 버전 올리기는 `bc6a03b`와 같은 다섯 파일 방식.
 
 - [ ] **Step 4: 마지막 확인을 돌린다.**
 
@@ -689,7 +717,7 @@ timeout 3000 bash scripts/ci-local.sh all                                    # 7
 | `L/hubsync.py:802,808` | `fcntl.flock` 비대기 | 2 | ○ | P1 |
 | `L/ratelimit.py:73-78,128,182` | `fcntl`, `ImportError` 대체 | 2 | ○ | P1 |
 | `L/profiles.py:61`, `L/settings.py:190` | `os.O_NONBLOCK` | 3 | ○ | P2 |
-| `L/worklog.py:108,117,130,179`, `L/hubstore.py:127,141,476`, `L/hubsync.py:805,844`, `L/ratelimit.py:87,127` | `os.open`에 `O_BINARY` 없음 | 3 | ○ | P4 |
+| `L/worklog.py:108,117,130,179`, `L/hubstore.py:127,141,476`, `L/hubsync.py:805,844`, `L/ratelimit.py:87,127`, `L/profiles.py:61`, `L/settings.py:190` | `os.open`에 `O_BINARY` 없음(13곳) | 2(잠금 파일)·3 | ○ | P4 |
 | `L/worklog.py:181`, `L/hubstore.py:478`, `L/hubsync.py:845`, `L/ratelimit.py:114` | `fdopen("w")`에 `newline` 없음 | 3 | ○ | P5 |
 | `L/records.py:57`, `L/migrate_apply.py:115` | `write_text`(CRLF 번역) | 3 | ○ | P5 |
 | `P/hooks/session_start.py:210` | 환경 파일 `open("a")` | 3 | ○ | P5 |
@@ -708,18 +736,20 @@ timeout 3000 bash scripts/ci-local.sh all                                    # 7
 | `L/settings.py:88-93`, `L/hubsync.py:43` | 드라이브 문자 원격을 scp 형식으로 읽음 | 6 | ○ | — |
 | `L/migrate.py:430-441` | resource 경로: 이미 `\\`·드라이브를 거부하고 `resolve` 비교 | 없음(확인만) | ★ | — |
 | `P/hooks/hooks.json:8,19,29` | `python3` | 7 | ○ | P9 |
-| `P/commands/*.md` 8줄, `P/skills/*/SKILL.md` 11줄, `P/docs/gitlab.md:27,61-63`, `P/docs/profiles.md:51` | `python3`(합계 23줄, 설계 24줄) | 7 | △ | P9 |
-| `P/hooks/stop.py:62` | 안내문 `python3` | 7 | ○ | P9 |
+| `P/commands/*.md` 8줄, `P/skills/*/SKILL.md` 11줄, `P/docs/gitlab.md:27,61-63`, `P/docs/profiles.md:51` | `python3`(합계 24줄, 설계와 같음) | 7 | ○ | P9 |
+| `P/hooks/stop.py:62` | 안내문 `python3`(Linux 문자열은 `oscompat.ledger_command`로 옮김) | 7 | ○ | P9 |
 | `P/hooks/*.py:1`, `P/scripts/ledger.py:1` | shebang `#!/usr/bin/env python3`(주석, 실행에 쓰지 않음) | 없음 | ★ | — |
 | `P/hooks/pre_tool_use.py:83`, `P/hooks/stop.py:71`, 출력 전체 | 표준 입출력 인코딩 | 8 | ○ | — |
 | `L/settings.py:52`, `L/cli.py:151`, `L/flows.py:83`, `L/migrate_apply.py:159` | `text=True`에 `encoding` 없음(설계 줄 48·150·79·155) | 8 | △ | P6 |
 | `P/hooks/session_start.py:195` | `start_new_session` | 9 | ○ | P3 |
 | `L/cli.py:162` | `["sh", "-c", …]` | 9 | ○ | P3 |
-| `L/dashboard.py:173,216` | `SO_REUSEADDR`, 시간 제한 없는 `wait()` | 9 | ○ | — |
+| `L/dashboard.py:173,215` | `SO_REUSEADDR`, 시간 제한 없는 `wait()` | 9 | ○ | — |
 | `L/ratelimit.py:117`, `L/hubstore.py:480`, `L/migrate_apply.py:116`, `L/worklog.py:183` | `os.replace` | 10 | ○ | P8 |
 | `L/hubstore.py:175-176,190` | DB·`-wal`·`-shm`·`hub-worklog.json` 삭제 | 10 | ○ | — |
 | `L/ratelimit.py:86,93,112,116`, `L/hubstore.py:119`, `L/hubsync.py:804,842`, `L/worklog.py:102` 및 위 `os.open` 0o600 | 모드 인자·`mkstemp`·`chmod` | 11 | ○ | P7 |
 | `L/hubstore.py:155-164` | SQLite `-wal`·`-shm`(폴더 상속에만 기댐) | 11 | ○(W8 한계 → 메인 판단으로 해결) | — |
+| `L/hubstore.py:136-145` | `_create_private_file`이 `O_EXCL`이라 기존 `hub.db`의 넓은 ACL이 남음 | 11 | ★ | — |
+| (`mypy --platform win32`) | `fcntl` `attr-defined` 12건(`L/worklog.py:110,120`, `L/ratelimit.py:77,78`, `L/hubstore.py:129`, `L/hubsync.py:808`) | 2 | ★ | — |
 | **`L/secrets.py:15`** | **홈 경로 탐지 정규식이 드라이브 문자 뒤 백슬래시 `Users` 형식만 잡고, F5의 슬래시 형식(`C:/Users/<사용자>`)은 잡지 않음** | 미정(질문 1) | ★ | — |
 
 ### A.2 시험·CI (`tests/`, `ci/`, `scripts/`)
@@ -747,17 +777,19 @@ timeout 3000 bash scripts/ci-local.sh all                                    # 7
 | `tests/test_baseline.py:184,195,215,624` | 동결: `tzset`, `start_new_session` | 13(`EXCLUDED`) | ○ | 제외 |
 | `scripts/dev-check.sh:7`, `scripts/dev-setup.sh:5`, `ci/run-checks.sh` | `python3`·`python3.9`(Linux 개발·CI 전용) | 없음 | ★ | — |
 
-합계: 플러그인 37행, 시험·CI 20행. 그중 설계서에 없던 것(★) 18행(플러그인 8, 시험·CI 10). △(설계서에 있으나 줄·범위가 달라짐)는 별도다.
+합계: 플러그인 39행, 시험·CI 20행. 그중 설계서에 없던 것(★)은 20행(플러그인 10, 시험·CI 10). △(설계서에 있으나 줄·범위가 달라짐)는 따로 세지 않았다.
 
 ## 부록 B. 설계서와 다르게 정한 것
 
-1. `log add --repo`(`L/logcli.py:91`)는 경로가 아니라 저장소 이름표라 D98 변환 대상에서 뺐다(설계 6.3은 경로 인자로 적었다). 변환하면 `/`로 시작하는 이름표가 바뀐다.
-2. D97 자기 점검을 하위 프로세스 없이 SessionStart 안에서 한다. SessionStart가 이미 같은 래퍼와 Python으로 돌고 있으므로 래퍼 단계는 확인된 셈이고, 하위 프로세스를 띄우면 동결 기준값 시험의 `subprocess.Popen` 패치와 Linux 훅 지연에 영향이 있다.
-3. `-wal`·`-shm`에도 본인 전용 DACL을 매 연결마다 적용한다(메인 판단, 설계 W8 한계의 해결). SQLite가 마지막 연결을 닫으면 두 파일을 지우고 다시 만들기 때문이다.
-4. Windows 작업에 `if: github.server_url == 'https://github.com'`를 더했다. 설계 7.1의 [추론](Gitea는 `.gitea/workflows`만 읽음)은 공식 문서로 [검증]으로 올렸고, 관리자 설정이 다를 때를 위한 두 번째 방어다.
-5. 명령·스킬·안내 문서의 `python3` 줄은 지금 23줄이다(설계 24줄, `8910890` 기준).
+1. `log add --repo`(`L/logcli.py:91`)는 경로가 아니라 저장소 이름표라 D98 변환 대상에서 뺐다(설계 6.3은 경로 인자로 적었다). 변환하면 `/`로 시작하는 이름표가 바뀐다. 전역 `--repo`와 `dest`가 같아, `args.command == "log"`일 때 변환하지 않는 방식으로 뺀다(작업 6).
+2. D97 자기 점검을 하위 프로세스 없이 SessionStart 안에서 한다. SessionStart가 이미 같은 래퍼와 Python으로 돌고 있으므로 래퍼 단계는 확인된 셈이다. 하위 프로세스를 띄우면 모든 세션 시작마다 Python을 한 번 더 띄워 Linux 훅 지연이 는다. 동결 기준값 시험(`tests/test_baseline.py:212-219`)의 `spawn`은 `start_new_session`이 없는 호출을 진짜 `Popen`으로 넘기므로 그 시험과 부딪히지는 않는다. 문제는 지연뿐이다.
+3. DB 본체·`-wal`·`-shm`에 본인 전용 DACL을 매 연결마다 적용한다(메인 판단, 설계 W8 한계의 해결). SQLite가 마지막 연결을 닫으면 `-wal`·`-shm`을 지우고 다시 만들기 때문이다. 본체를 넣은 이유는 작업 11에 적었다(기존 `hub.db`).
+4. Windows 작업에 `if: github.server_url == 'https://github.com'`를 더했다. 설계 7.1의 [추론](Gitea는 `.gitea/workflows`만 읽음)은 공식 문서로 [검증]으로 올렸다. 이 조건은 관리자 설정이 다를 때를 위한 두 번째 방어다.
+5. 플랫폼 판정을 함수 인자(`nt`)로 주입하지 않고, 호출 시점에 `oscompat.IS_NT`를 읽는다. 시험은 이 값을 패치한다(메인 결정, Global Constraints). 설계 11절은 이 방식을 구현자에게 맡겼다.
+6. `oscompat`(`IS_NT`, `BINARY_FLAG`)을 작업 3이 아니라 작업 2에서 만든다. 잠금 파일이 처음부터 `BINARY_FLAG`를 쓰게 하고, `mypy --platform win32`를 작업 2부터 0으로 유지하기 위해서다.
 
 ## 부록 C. 사용자만 답할 수 있는 질문
 
-1. **`L/secrets.py:15` 홈 경로 탐지에 `C:/Users/<이름>` 슬래시 형식을 더할까?** Windows의 Claude Code는 경로를 대개 슬래시로 쓴다(F5). 더하면 Windows에서 `.ledger/`에 사용자 폴더 경로가 새는 것을 막지만, Linux에서도 이 형식이 든 글은 차단·검사 실패로 바뀐다(D86의 Linux 불변과 충돌). 이 계획은 결정 전까지 바꾸지 않는다.
-2. 설계 12절의 D96 줄바꿈 규칙을 플랫폼 분기 없이 두는 것(Linux에서도 CRLF 파일은 동작이 달라짐)을 그대로 확정할지. 이 계획은 메인이 정한 대로 분기 없이 둔다(작업 4).
+1. **`L/secrets.py:15` 홈 경로 탐지에 `C:/Users/<이름>` 슬래시 형식을 더할까?** Windows의 Claude Code는 경로를 대개 슬래시로 쓴다(F5). 더하면 Windows에서 `.ledger/`에 사용자 폴더 경로가 새는 것을 막는다. 하지만 Linux에서도 이 형식이 든 글은 차단·검사 실패로 바뀐다(D86의 Linux 불변과 충돌). 사용자 답을 기다리는 중이며, 이 계획은 결정 전까지 바꾸지 않는다.
+
+해결된 것: D96 줄바꿈 규칙을 플랫폼 분기 없이 두는 것(설계 12절)은 사용자가 승인했다(설계 승인, PMT D35). 작업 4가 이대로 구현한다.
