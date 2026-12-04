@@ -643,7 +643,9 @@ def test_excluded_modules_have_reasons(self):
 def test_windows_tests_main_skips_excluded(self):   # 가짜 loader: 모은 모듈 이름 목록에서 EXCLUDED가 빠지고 결과가 종료 코드로
     self.assertEqual(main([], loader=fake_loader), 0); self.assertNotIn("tests.test_baseline", fake_loader.loaded)
 def test_windows_workflow_crlf_check_passes_when_clean(self):
-    self.assertIn("! git ls-files --eol . | grep -q 'w/crlf'", block); self.assertNotIn("grep -c", block)
+    # if … exit 1: 정상(0건)이면 통과, CRLF면 run 블록 안 위치와 관계없이 실패(`!` 반전은 set -e가 무시)
+    self.assertIn('if git ls-files --eol . | grep -q "w/crlf"; then echo "CRLF 체크아웃 발견" >&2; exit 1; fi', block)
+    self.assertNotIn("grep -c", block); self.assertNotIn("! git ls-files", block)
 def test_gitattributes_forces_lf_for_forge_ledger(self):
     self.assertIn("forge-ledger/** text=auto eol=lf", attributes)
 ```
@@ -653,7 +655,7 @@ def test_gitattributes_forces_lf_for_forge_ledger(self):
 - [ ] **Step 2: `ut tests.test_ci_workflow`로 실패를 확인한다.**
 
 - [ ] **Step 3: 워크플로·제외 목록·`.gitattributes`를 만든다.**
-  - 워크플로 단계: ① `actions/checkout`(`../.gitea/workflows/pr-check.yml`과 같은 SHA `3d3c42e5aac5ba805825da76410c181273ba90b1`) ② `actions/setup-python`(태그의 커밋 SHA로 고정. `git ls-remote https://github.com/actions/setup-python 'refs/tags/v5*'`로 찾고 주석에 태그를 적는다) ③ `! git ls-files --eol . | grep -q 'w/crlf'`(`shell: bash`는 `-eo pipefail`이라 `grep -c`는 0건일 때 종료 1로 단계가 실패한다) ④ `python ci/windows_tests.py` ⑤ `python ci/install_smoke.py --root plugins/forge-ledger --python python`. 작업 수준 `defaults.run`에 `shell: bash`와 `working-directory: forge-ledger`를 둬 ③~⑤가 모두 `forge-ledger/`에서 돈다(단계마다 셸이 새로 뜬다). `permissions: contents: read`.
+  - 워크플로 단계: ① `actions/checkout`(`../.gitea/workflows/pr-check.yml`과 같은 SHA `3d3c42e5aac5ba805825da76410c181273ba90b1`) ② `actions/setup-python`(태그의 커밋 SHA로 고정. `git ls-remote https://github.com/actions/setup-python 'refs/tags/v5*'`로 찾고 주석에 태그를 적는다) ③ `if git ls-files --eol . | grep -q "w/crlf"; then echo "CRLF 체크아웃 발견" >&2; exit 1; fi`(`grep -c`는 0건일 때 종료 1이라 `-eo pipefail`에서 정상일 때 실패하고, `!`로 반전한 명령의 실패에는 `set -e`가 멈추지 않아 run 블록 마지막 줄이 아니면 CRLF가 있어도 통과한다. `if … exit 1`은 위치와 관계없이 CRLF일 때만 실패한다) ④ `python ci/windows_tests.py` ⑤ `python ci/install_smoke.py --root plugins/forge-ledger --python python`. 작업 수준 `defaults.run`에 `shell: bash`와 `working-directory: forge-ledger`를 둬 ③~⑤가 모두 `forge-ledger/`에서 돈다(단계마다 셸이 새로 뜬다). `permissions: contents: read`.
   - `EXCLUDED` 초안: `tests.test_baseline`(동결: `time.tzset` Unix 전용, 하위 프로세스 환경에 `SYSTEMROOT` 없음). 다른 동결 시험은 작업 15에서 실패하면 이유와 함께 더한다(W12).
   - `../.gitattributes`에 `forge-ledger/** text=auto eol=lf`. 확인: `git ls-files --eol forge-ledger | grep -v 'i/lf\|i/none'`가 빈 출력, `git add --renormalize forge-ledger && git status --short`에 변화 없음.
   - `ci/run-checks.sh` lint: `"$CI_VENV_DIR/py39/bin/mypy" --platform win32` 한 줄 추가, actionlint 대상에 `"$toplevel/.github/workflows/"*.yml`을 더한다. 이 파일은 이미지 입력(`ci/inputs_hash.py:15-25`: `ci/Dockerfile`·`ci/image/`)이 아니라 이미지 재빌드가 필요 없다.
