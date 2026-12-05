@@ -149,6 +149,14 @@ class PrivacyTests(unittest.TestCase):
         self.assertEqual(self.fake.count(db), 2)
         self.assertEqual(self.fake.count(state), 0)  # 이미 있는 지정 폴더는 바꾸지 않는다
 
+    def test_new_db_first_connection_wal_shm_protected(self) -> None:
+        state = self.root / "state"
+        with nt_rules():
+            HubStore(state)  # 새 DB: -wal·-shm은 PRAGMA 뒤 스키마를 쓸 때 생긴다
+        db = state / DB_NAME
+        self.assertGreaterEqual(self.fake.count(Path(f"{db}-wal")), 1)
+        self.assertGreaterEqual(self.fake.count(Path(f"{db}-shm")), 1)
+
     def test_existing_db_narrowed_on_open(self) -> None:
         state = self.root / "state"
         HubStore(state)  # 0.3.0 이하가 넓은 권한으로 만든 DB를 흉내 낸다

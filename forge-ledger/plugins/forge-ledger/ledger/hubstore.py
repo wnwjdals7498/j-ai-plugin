@@ -221,6 +221,8 @@ class HubStore:
             for statement in _SCHEMA:
                 conn.execute(statement)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            if oscompat.IS_NT:
+                _protect_db_files(self.path)  # 새 DB는 PRAGMA 직후에 없던 -wal·-shm이 쓰기에서 생긴다
             conn.execute("COMMIT")
             return True
 

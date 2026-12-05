@@ -83,6 +83,16 @@ class WorklogTest(unittest.TestCase):
         self.assertEqual(self.log.pending_other("current"), 1)
         self.assertEqual(json.loads((self.state / "worklog/sent.json").read_text()), {"sent": "comment"})
 
+    def test_log_files_created(self) -> None:
+        self.log.append(entry("one"))
+        self.log.mark_sent("one", "comment")
+        with self.log.sync_lock():
+            pass
+        directory = self.state / "worklog"
+        for name in ("2026-11.jsonl", "sent.json", "worklog.lock", "sync.lock"):
+            self.assertTrue((directory / name).is_file(), name)
+        self.assertEqual([p.name for p in directory.glob(".sent.*.tmp")], [])
+
     @posix_only
     def test_permissions(self) -> None:
         self.log.append(entry("one"))

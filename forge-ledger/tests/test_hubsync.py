@@ -1565,7 +1565,6 @@ class MonorepoPathsTest(_SyncCase):
 
 
 class LockTest(unittest.TestCase):
-    @posix_only
     def test_lock_busy_returns_false(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp) / "state"
@@ -1577,6 +1576,13 @@ class LockTest(unittest.TestCase):
                     self.assertFalse(third)
             with sync_lock(state_dir) as again:
                 self.assertTrue(again)
+
+    @posix_only
+    def test_lock_files_are_private(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            with sync_lock(state_dir) as acquired:
+                self.assertTrue(acquired)
             self.assertEqual(state_dir.stat().st_mode & 0o777, 0o700)
             self.assertEqual((state_dir / "hub-sync.lock").stat().st_mode & 0o777, 0o600)
 
