@@ -8,6 +8,8 @@ from dataclasses import astuple, dataclass
 from pathlib import Path
 from typing import Optional
 
+from ledger.newlines import detect, encode
+
 _COLUMNS = ("ID", "상태", "생성", "내용", "출처")
 _HEADER = f"| {' | '.join(_COLUMNS)} |"
 _SEPARATOR = f"|{' --- |' * len(_COLUMNS)}"
@@ -114,12 +116,16 @@ def upsert_fact(path: Path, fact: Fact) -> str:
         path.write_bytes(f"# 사실\n\n{_HEADER}\n{_SEPARATOR}\n{row}\n".encode())
         return "created"
 
-    text = path.read_bytes().decode("utf-8")
+    data = path.read_bytes()
+    newline = detect(data)
+    nl = newline.decode()
+    text = data.decode("utf-8")
     lines = text.splitlines(keepends=True)
     table = _find_table([line.rstrip("\r\n") for line in lines])
     if table is None:
-        gap = "" if not text else ("\n" if text.endswith("\n") else "\n\n")
-        path.write_bytes(f"{text}{gap}{_HEADER}\n{_SEPARATOR}\n{row}\n".encode())
+        gap = "" if not text else (nl if text.endswith("\n") else nl * 2)
+        added = encode(f"{_HEADER}\n{_SEPARATOR}\n{row}\n", newline)
+        path.write_bytes(f"{text}{gap}".encode() + added)
         return "created"
 
     end, rows = table
@@ -135,8 +141,8 @@ def upsert_fact(path: Path, fact: Fact) -> str:
         result = "updated"
     else:
         if not lines[end - 1].endswith("\n"):
-            lines[end - 1] += "\n"
-        lines.insert(end, f"{row}\n")
+            lines[end - 1] += nl
+        lines.insert(end, f"{row}{nl}")
         result = "created"
     path.write_bytes("".join(lines).encode("utf-8"))
     return result

@@ -45,6 +45,7 @@ from ledger.migrate import (
     render_preview,
     resolve_source_dir,
 )
+from ledger.newlines import all_crlf, detect, encode, normalize
 from ledger.secrets import find_secrets
 from ledger.statusmap import STATUS_MAP
 
@@ -132,8 +133,14 @@ class AppliedState:
         self._entries[key] = entry
 
 
-def _sha(data: bytes) -> str:
+def _raw_sha(data: bytes) -> str:
+    """바이트 그대로의 sha256. 적용 기록에는 이 값을 남긴다."""
     return hashlib.sha256(data).hexdigest()
+
+
+def _sha(data: bytes) -> str:
+    """줄바꿈(CRLF/LF) 차이를 무시한 sha256(D96)."""
+    return _raw_sha(normalize(data))
 
 
 def _repair(state: AppliedState, key: str, target: str, digest: str) -> Outcome:
@@ -185,11 +192,12 @@ def _apply_file(repo: Repo, state: AppliedState, key: str, relative: str, conten
     if path.exists() and not path.is_file():
         return conflict
     current = path.read_bytes() if path.is_file() else None
-    if current == content:
-        return _repair(state, key, relative, _sha(content))
+    if current is not None and normalize(current) == normalize(content):
+        return _repair(state, key, relative, _raw_sha(current))
     recorded = state.get(key)
     if recorded is not None:
-        if recorded.target != relative or current is None or _sha(current) != recorded.digest:
+        # 기록한 바이트 그대로이거나, LF로 기록한 파일이 CRLF로 다시 체크아웃된 것이면 손대지 않은 파일이다.
+        if recorded.target != relative or current is None or recorded.digest not in (_raw_sha(current), _sha(current)):
             return conflict
         action = "updated"
     elif current is None:
@@ -198,12 +206,15 @@ def _apply_file(repo: Repo, state: AppliedState, key: str, relative: str, conten
         return conflict
     if dry_run:
         return Outcome(key, action, relative)
+    data = content
+    if current is not None and all_crlf(current):  # 섞인 파일은 받은 바이트 그대로 쓴다.
+        data = encode(content.decode("utf-8"), detect(current))
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+        path.write_bytes(data)
     except (FileExistsError, NotADirectoryError):
         return conflict  # 상위 경로에 같은 이름의 파일이 있다.
-    _remember(state, key, relative, _sha(content))
+    _remember(state, key, relative, _raw_sha(data))
     return Outcome(key, action, relative)
 
 
@@ -720,7 +731,7 @@ class _TargetRun:
             return Outcome(key, "created", "")
 
         body = self._migration.comment_body(record["at"], record["body_html"])
-        digest = _sha(body.encode("utf-8"))
+        digest = _raw_sha(body.encode("utf-8"))
         existing = self._comment_list(item_id)
         marked = [c for c in existing if key in c.markers]
         if recorded is not None and recorded.digest:

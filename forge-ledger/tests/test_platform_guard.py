@@ -11,9 +11,6 @@ KNOWN: dict[tuple[str, str], int] = {
     # P3: 작업 9에서 줄인다.
     ("plugins/forge-ledger/hooks/session_start.py", "P3"): 1,
     ("plugins/forge-ledger/ledger/cli.py", "P3"): 1,
-    # P5: 작업 4에서 줄인다.
-    ("plugins/forge-ledger/ledger/config.py", "P5"): 1,
-    ("plugins/forge-ledger/ledger/history.py", "P5"): 3,
     # P6: 작업 8에서 줄인다.
     ("ci/install_smoke.py", "P6"): 1,
     ("plugins/forge-ledger/ledger/cli.py", "P6"): 1,
