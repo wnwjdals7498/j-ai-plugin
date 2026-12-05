@@ -1003,6 +1003,7 @@ class HooksTest(unittest.TestCase):
         self.assertTrue(started)
         self.assertEqual(len(spawned), 1)
 
+    @patch("ledger.stdio.configure", new=lambda: None)
     def test_session_start_converts_project_dir_on_nt(self) -> None:
         with patch.dict(os.environ, {**self.state_env, "CLAUDE_PROJECT_DIR": "/c/r"}, clear=True):
             with nt_rules(), patch("ledger.locations.run_cygpath", return_value=r"C:\r"):
@@ -1010,6 +1011,7 @@ class HooksTest(unittest.TestCase):
                     self.assertEqual(session_start.main(), 0)
         root.assert_called_once_with(Path(r"C:\r"))
 
+    @patch("ledger.stdio.configure", new=lambda: None)
     def test_stop_converts_project_dir_on_nt(self) -> None:
         env = {**self.state_env, "CLAUDE_PROJECT_DIR": "/c/r"}
         profiles = SimpleNamespace(rules=(1,), repos=())

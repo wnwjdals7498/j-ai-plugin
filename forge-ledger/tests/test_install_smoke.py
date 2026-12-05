@@ -3,10 +3,13 @@ from __future__ import annotations
 import contextlib
 import io
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 _CI_DIR = str(ROOT / "ci")
@@ -27,6 +30,20 @@ def _copy_plugin(dest_parent: Path) -> Path:
 
 
 class TestInstallSmoke(unittest.TestCase):
+    def test_child_env_and_encoding(self) -> None:
+        parent = {"PATH": "p", "HOME": "h", **{key: key.lower() for key in install_smoke.WINDOWS_ENV_KEYS}}
+        base = {"PATH": "p", "PYTHONDONTWRITEBYTECODE": "1"}
+        windows = {**base, **{key: key.lower() for key in install_smoke.WINDOWS_ENV_KEYS}}
+        for system, expected in (("posix", base), ("nt", windows)):
+            with self.subTest(system=system):
+                fake_os = SimpleNamespace(name=system, environ=parent)
+                done = subprocess.CompletedProcess([], 0, "", "")
+                with patch.object(install_smoke, "os", fake_os):
+                    with patch.object(install_smoke.subprocess, "run", return_value=done) as run:
+                        install_smoke._run(["x"])
+                self.assertEqual(run.call_args.kwargs["env"], expected)
+                self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+
     def test_repo_plugin_passes_all_checks(self) -> None:
         results = install_smoke.run_smoke(PLUGIN, sys.executable)
         self.assertEqual([r.name for r in results], EXPECTED_NAMES)

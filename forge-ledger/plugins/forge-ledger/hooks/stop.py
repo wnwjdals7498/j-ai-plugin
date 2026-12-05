@@ -15,7 +15,7 @@ _PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
 if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
-from ledger import oscompat  # noqa: E402
+from ledger import oscompat, stdio  # noqa: E402
 from ledger.locations import native_path  # noqa: E402
 from ledger.ratelimit import default_state_dir  # noqa: E402
 from ledger.profiles import load_profiles  # noqa: E402
@@ -69,6 +69,8 @@ def _decide_allowed(payload: dict[str, Any], env: Mapping[str, str], now: dateti
 
 def main() -> int:
     """Fail open without exposing transcript contents on errors."""
+    stdio.configure()
+    stdio.restore_wrapper_env(os.environ)
     try:
         payload = json.load(sys.stdin)
         env = os.environ

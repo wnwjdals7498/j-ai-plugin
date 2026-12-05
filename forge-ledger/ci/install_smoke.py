@@ -30,12 +30,15 @@ def _run(
     argv: Sequence[str], *, stdin: str = "", extra_env: Optional[dict[str, str]] = None
 ) -> subprocess.CompletedProcess[str]:
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
+    if os.name == "nt":
+        env.update({key: os.environ[key] for key in WINDOWS_ENV_KEYS if key in os.environ})
     if extra_env:
         env.update(extra_env)
     return subprocess.run(  # nosec B603 # 인자 목록 실행, shell 미사용
         list(argv),
         input=stdin,
         text=True,
+        encoding="utf-8",
         capture_output=True,
         env=env,
         check=False,

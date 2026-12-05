@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Mapping, NoReturn, Optional
 
-from ledger import flows, work
+from ledger import flows, oscompat, work
 from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
 from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
@@ -159,7 +159,12 @@ def _native_args(args: argparse.Namespace) -> None:
 def _git_head(path: Path) -> str:
     try:
         proc = subprocess.run(  # nosec B603 B607 # 고정 git rev-parse 명령(shell=False)
-            ["git", "rev-parse", "--verify", "HEAD"], cwd=path, capture_output=True, text=True, check=False
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            encoding=oscompat.text_encoding(),
+            check=False,
         )
     except OSError:
         proc = None

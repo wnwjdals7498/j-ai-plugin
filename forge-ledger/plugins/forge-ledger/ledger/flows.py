@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Sequence
 
+from ledger import oscompat
 from ledger.adapters import ProjectInfo, WorkTracker
 from ledger.config import LedgerConfig, PlaneProject, load_config, save_config
 from ledger.documents import DocumentStore, PlanDoc, PlanStore
@@ -81,6 +82,7 @@ def git_toplevel(start: Path) -> Optional[Path]:
             cwd=start,
             capture_output=True,
             text=True,
+            encoding=oscompat.text_encoding(),
             check=False,
         )
     except OSError:

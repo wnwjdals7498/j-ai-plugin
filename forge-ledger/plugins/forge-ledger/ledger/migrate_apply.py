@@ -165,6 +165,7 @@ def _require_branch(repo: Repo, slug: str) -> None:
             cwd=repo.root,
             capture_output=True,
             text=True,
+            encoding=oscompat.text_encoding(),
             check=False,
         )
     except OSError:

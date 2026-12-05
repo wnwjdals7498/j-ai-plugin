@@ -16,6 +16,7 @@ _PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
 if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
+from ledger import stdio  # noqa: E402
 from ledger.flows import Repo, default_project, project_from_settings  # noqa: E402
 from ledger.factory import connection_env, forge_credentials, make_tracker  # noqa: E402
 from ledger.records import make_record_store  # noqa: E402
@@ -214,6 +215,8 @@ def _append_exports(env_file: Path, lines: list[str]) -> None:
 
 def main() -> int:
     """Run SessionStart hook; fail open on any error."""
+    stdio.configure()
+    stdio.restore_wrapper_env(os.environ)
     try:
         env = os.environ
         if _incomplete_gitlab_options(env):
