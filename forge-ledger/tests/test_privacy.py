@@ -209,6 +209,7 @@ class PrivacyTests(unittest.TestCase):
         state = self.root / "state"
         HubStore(state)  # 0.3.0 이하가 넓은 권한으로 만든 DB를 흉내 낸다
         self.fake.calls.clear()  # Windows에서는 준비 단계에서 이미 좁혀지므로 기록을 지운다
+        self.fake.private.clear()  # 좁혀진 상태도 지워 넓은 DB로 되돌린다
         db = state / DB_NAME
         with nt_rules():
             HubStore(state)

@@ -139,6 +139,17 @@ class SchemaTest(_StoreCase):
         self.assertEqual(_mode(self.state_dir), 0o700)
         self.assertEqual(_mode(store.path), 0o600)
 
+    def test_old_closed_database_is_rebuilt_and_registry_kept(self) -> None:
+        save_registry(self.state_dir, ["/work/a"])
+        with closing(sqlite3.connect(self.state_dir / DB_NAME)) as old:
+            old.execute("CREATE TABLE repo (id INTEGER PRIMARY KEY, owner TEXT, name TEXT, plane_workspace TEXT)")
+            old.execute("PRAGMA user_version = 1")
+            old.commit()
+        store = HubStore(self.state_dir)
+        self.assertEqual((store.repos(), load_registry(self.state_dir)), ([], ["/work/a"]))
+        self.assertEqual(_user_version(store.path), 2)
+
+    @posix_only  # Windows는 다른 연결이 연 파일을 지우지 못해 HubInUseError다(test_oscompat의 Windows 시험)
     def test_old_database_is_rebuilt_and_registry_kept(self) -> None:
         save_registry(self.state_dir, ["/work/a"])
         old = sqlite3.connect(self.state_dir / DB_NAME)

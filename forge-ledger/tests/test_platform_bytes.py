@@ -117,13 +117,12 @@ class PlatformBytesTests(unittest.TestCase):
 
     @windows_only
     def test_binary_flag_prevents_crlf_on_fd(self) -> None:
-        for flag, expected in ((0, b"a\r\n"), (oscompat.BINARY_FLAG, b"a\n")):
-            with self.subTest(flag=flag):
-                path = self.tmp / f"fd-{flag}"
-                fd = os.open(path, os.O_CREAT | os.O_WRONLY | flag, 0o600)
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(b"a\n")
-                self.assertEqual(path.read_bytes(), expected)
+        # 플래그 없는 대조군(CRLF 기대)은 뺐다: GitHub Actions의 CPython 3.9~3.13 모두 플래그 없이도 LF를 썼다.
+        path = self.tmp / "fd"
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY | oscompat.BINARY_FLAG, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(b"a\n")
+        self.assertEqual(path.read_bytes(), b"a\n")
 
     @windows_only
     def test_env_file_sourced_by_bash_has_no_cr(self) -> None:

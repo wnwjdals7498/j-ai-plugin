@@ -17,7 +17,7 @@ if _CI_DIR not in sys.path:
     sys.path.insert(0, _CI_DIR)
 
 import scan_exposure  # noqa: E402
-from tests.platform_support import home_env  # noqa: E402
+from tests.platform_support import home_env, posix_only  # noqa: E402
 
 _TOKEN = "plane_api_" + "a" * 32
 
@@ -28,7 +28,11 @@ def _write(path: Path, content: str) -> None:
 
 
 def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, encoding="utf-8")
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args], check=False, capture_output=True, text=True, encoding="utf-8"
+    )
+    if proc.returncode != 0:  # 실패 원인이 CI 기록에 남도록 git의 stderr를 싣는다
+        raise AssertionError(f"git {' '.join(args)} 종료 {proc.returncode}: {proc.stderr.strip()}")
     return proc.stdout.strip()
 
 
@@ -422,14 +426,22 @@ class TestStdinMode(_RepoCase):
         rc, out, _ = self.run_main("--stdin", cwd=outside, stdin="10.1.2.3")
         self.assertEqual((rc, out.splitlines()), (1, ["stdin:1:ipv4"]))
 
-    def test_non_utf8_bytes_do_not_hide_findings(self) -> None:
-        proc = subprocess.run(
+    def _run_bytes(self) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
             [sys.executable, str(ROOT / "ci" / "scan_exposure.py"), "--stdin"],
             cwd=self.repo,
             input=b"\xff 10.1.2.3\n",
             check=False,
             capture_output=True,
         )
+
+    def test_non_utf8_bytes_do_not_hide_findings(self) -> None:
+        proc = self._run_bytes()
+        self.assertEqual((proc.returncode, proc.stdout.splitlines()), (1, [b"stdin:1:ipv4"]), proc.stderr)
+
+    @posix_only  # Windows의 문자 모드 stdout은 줄 끝을 CRLF로 쓴다
+    def test_non_utf8_finding_line_ends_with_lf(self) -> None:
+        proc = self._run_bytes()
         self.assertEqual((proc.returncode, proc.stdout), (1, b"stdin:1:ipv4\n"), proc.stderr)
 
 

@@ -473,12 +473,19 @@ rules:
             self.assertFalse((Path(self.tmp.name) / "worklog").exists())
             self.assertEqual(self.store.comments, {})
 
-    def test_memory_search_length_and_newline_validation(self):
+    def test_memory_search_length_validation(self):
+        self._check_memory_search((("x" * 512, 0), ("x" * 513, 1)))
+
+    @posix_only  # Windows는 폴더 이름에 줄바꿈을 받지 않는다(WinError 123)
+    def test_memory_search_newline_validation(self):
+        self._check_memory_search((("{repo}", 1),))
+
+    def _check_memory_search(self, cases: tuple[tuple[str, int], ...]) -> None:
         root = Path(self.tmp.name) / "repo"
         root.mkdir()
         path = Path(self.tmp.name) / "profiles.yml"
         self.env["FORGE_LEDGER_PROFILES_FILE"] = str(path)
-        for search, rc in (("x" * 512, 0), ("x" * 513, 1), ("{repo}", 1)):
+        for search, rc in cases:
             actual_root = root if search != "{repo}" else Path(self.tmp.name) / "newline\nname"
             actual_root.mkdir(exist_ok=True)
             path.write_text(

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from hooks import stop
 from ledger.worklog import Entry, LocalLog, new_entry
-from tests.platform_support import nt_rules
+from tests.platform_support import nt_rules, posix_only
 
 NOW = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
 
@@ -63,6 +63,7 @@ class StopHookTest(unittest.TestCase):
     def test_no_tool_use(self) -> None:
         self.assertIsNone(self.decide())
 
+    @posix_only  # Windows 안내는 래퍼를 거친다(test_windows_instruction_runs_through_wrapper)
     def test_no_log_and_tool_use_exact_instruction(self) -> None:
         self.write_transcript([self.tool(NOW)])
         self.assertEqual(

@@ -57,8 +57,9 @@ class TestInstallSmoke(unittest.TestCase):
 
     def test_main_prints_korean_on_cp1252_strict_stdout(self) -> None:
         # Windows 러너의 파이프 stdout은 cp1252 strict다. 한국어 결과 줄에서 예외가 나지 않아야 한다.
-        out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
-        err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="backslashreplace")
+        # newline="\n": 기본값이면 Windows에서 가짜 스트림 스스로 CRLF로 바꾼다(줄바꿈은 이 시험의 대상이 아니다).
+        out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict", newline="\n")
+        err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="backslashreplace", newline="\n")
         results = [
             install_smoke.SmokeResult("cli_help", True, ""),
             install_smoke.SmokeResult("wrapper", False, "종료 1"),

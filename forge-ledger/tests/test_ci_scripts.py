@@ -264,6 +264,11 @@ def _copy_into(repo: Path, rel: str) -> None:
     shutil.copy(REPO_TOP / rel, repo / rel)  # 실행 권한도 그대로 옮긴다
 
 
+def _bash() -> str:
+    """PATH의 bash. Windows의 CreateProcess는 PATH보다 System32를 먼저 찾아 WSL용 bash.exe를 띄운다."""
+    return shutil.which("bash") or "bash"
+
+
 class TestPreCommitHook(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -300,13 +305,13 @@ class TestPreCommitHook(unittest.TestCase):
 
     def test_install_only_sets_hooks_path(self) -> None:
         before = self._must("git", "config", "--local", "--list").splitlines()
-        self._must("bash", str(self.repo / "scripts" / "install-hooks.sh"), cwd=self.repo.parent)
+        self._must(_bash(), str(self.repo / "scripts" / "install-hooks.sh"), cwd=self.repo.parent)
         after = self._must("git", "config", "--local", "--list").splitlines()
         self.assertEqual(sorted(set(after) - set(before)), ["core.hookspath=.githooks"])
         self.assertFalse((Path(self.env["HOME"]) / ".gitconfig").exists())
 
     def test_commit_with_home_path_is_blocked_until_allowed(self) -> None:
-        self._must("bash", "scripts/install-hooks.sh")
+        self._must(_bash(), "scripts/install-hooks.sh")
         head = self._head()
         _write(self.repo / "docs" / "a.md", f"path {_FAKE_HOME}\n")
         self._must("git", "add", "docs/a.md")
@@ -324,7 +329,7 @@ class TestPreCommitHook(unittest.TestCase):
         self.assertNotEqual(self._head(), head)
 
     def test_hook_blocks_commit_started_in_subfolder(self) -> None:
-        self._must("bash", "scripts/install-hooks.sh")
+        self._must(_bash(), "scripts/install-hooks.sh")
         _write(self.repo / "sub" / "a.md", f"{_FAKE_HOME}\n")
         self._must("git", "add", "-A")
         proc = self._run("git", "commit", "-q", "-m", "leak", cwd=self.repo / "sub")
