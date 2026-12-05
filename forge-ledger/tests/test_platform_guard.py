@@ -236,6 +236,7 @@ def scan(root: Path) -> dict[tuple[str, str], int]:
 
 class PlatformGuardTests(unittest.TestCase):
     def test_no_new_platform_assumptions(self) -> None:
+        self.assertEqual(KNOWN, {})
         self.assertEqual(scan(ROOT), KNOWN)
 
     def test_scanner_detects_each_rule(self) -> None:
