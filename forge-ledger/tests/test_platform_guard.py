@@ -8,9 +8,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN: dict[tuple[str, str], int] = {
-    # P3: 작업 9에서 줄인다.
-    ("plugins/forge-ledger/hooks/session_start.py", "P3"): 1,
-    ("plugins/forge-ledger/ledger/cli.py", "P3"): 1,
     # P7: 작업 11에서 줄인다.
     ("plugins/forge-ledger/ledger/hubstore.py", "P7"): 3,
     ("plugins/forge-ledger/ledger/hubsync.py", "P7"): 3,

@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Optional, TextIO
 
+from ledger import oscompat
 from ledger.hubstore import HubStore
 from ledger.hubsync import json_logger
 from ledger.hubview import health, repo_summary, summary, worklog_view
@@ -169,8 +170,15 @@ class _Handler(BaseHTTPRequestHandler):
         return _error_reply(HTTPStatus.NOT_FOUND)
 
 
+class _ExclusiveServer(ThreadingHTTPServer):
+    """Windows의 `SO_REUSEADDR`은 다른 프로세스가 같은 포트를 함께 잡게 하므로 끈다(설계 6.7)."""
+
+    allow_reuse_address = False
+
+
 def make_server(app: DashboardApp, bind: str, port: int) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((bind, port), partial(_Handler, app))
+    server_class = _ExclusiveServer if oscompat.IS_NT else ThreadingHTTPServer
+    return server_class((bind, port), partial(_Handler, app))
 
 
 def _is_loopback(bind: str) -> bool:
@@ -212,7 +220,8 @@ def serve(
         out.flush()  # 파이프로 받는 쪽(백그라운드 실행)도 바로 주소를 본다
         period = app.interval_s if wait_s is None else wait_s
         threading.Thread(target=_sync_loop, args=(sync_once, period, stop), daemon=True).start()
-        stop.wait()
+        while not stop.wait(1.0):  # 시간 제한 없는 대기는 Windows에서 Ctrl+C로 깨지 않는다
+            pass
     except KeyboardInterrupt:
         stop.set()
     finally:

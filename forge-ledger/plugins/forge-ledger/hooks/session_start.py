@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import os
 import shlex
-import subprocess  # nosec B404 # 백그라운드 대조 실행용(shell=False)
 import sys
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
@@ -16,7 +15,7 @@ _PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
 if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
-from ledger import stdio  # noqa: E402
+from ledger import proc, stdio  # noqa: E402
 from ledger.flows import Repo, default_project, project_from_settings  # noqa: E402
 from ledger.factory import connection_env, forge_credentials, make_tracker  # noqa: E402
 from ledger.records import make_record_store  # noqa: E402
@@ -191,14 +190,7 @@ def _refresh_prepared(
 
 
 def _spawn_detached(argv: list[str], env: dict[str, str]) -> None:
-    subprocess.Popen(  # nosec B603 # 인자 목록 실행, shell 미사용
-        argv,
-        env=env,
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    proc.spawn_detached(argv, env)
 
 
 def _append_exports(env_file: Path, lines: list[str]) -> None:

@@ -13,9 +13,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from hooks import pre_tool_use, session_start, stop
+from ledger import proc
 from hooks.pre_tool_use import should_block
 from hooks.session_start import build_exports, hub_summary, maybe_refresh, summary
 from ledger.adapters import ProjectInfo
@@ -1044,8 +1045,12 @@ class HooksTest(unittest.TestCase):
         self.assertTrue(refresh(NOW + timedelta(seconds=601)))  # 등록 목록에서도 찾았다
 
     def test_default_spawn_is_detached_and_silent(self) -> None:
-        with patch.object(session_start.subprocess, "Popen") as popen:
+        with patch("ledger.oscompat.IS_NT", False), patch("ledger.proc.spawn_detached") as spawn:
             session_start._spawn_detached(["python3", "x"], {"A": "1"})
+        spawn.assert_called_once_with(["python3", "x"], {"A": "1"})
+        popen = Mock()
+        with patch("ledger.oscompat.IS_NT", False):
+            proc.spawn_detached(["python3", "x"], {"A": "1"}, popen=popen)
         popen.assert_called_once_with(
             ["python3", "x"],
             env={"A": "1"},

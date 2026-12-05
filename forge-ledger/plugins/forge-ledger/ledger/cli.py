@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Mapping, NoReturn, Optional
 
-from ledger import flows, oscompat, work
+from ledger import flows, oscompat, proc, work
 from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
 from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
@@ -175,8 +175,9 @@ def _git_head(path: Path) -> str:
 
 def _run_shell(command: str, cwd: Path) -> int:
     """사용자가 준 검증 명령을 그대로 실행한다. 출력은 터미널로 보낸다. 신호로 끝나면 셸처럼 128+번호다."""
-    proc = subprocess.run(["sh", "-c", command], cwd=cwd, check=False)  # nosec B603 B607 # 사용자가 입력한 명령
-    return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+    shell = [proc.find_sh(os.environ), "-c", command]
+    done = subprocess.run(shell, cwd=cwd, check=False)  # nosec B603 B607 # 사용자가 입력한 명령
+    return done.returncode if done.returncode >= 0 else 128 - done.returncode
 
 
 def _run_work(args: argparse.Namespace, client: WorkTracker) -> int:
