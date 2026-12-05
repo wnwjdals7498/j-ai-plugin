@@ -16,9 +16,11 @@ from ledger.profiles import (
     render_instruction,
     render_search_hint,
 )
+from tests.platform_support import home_env, posix_only
 
 
 class ProfilesTests(unittest.TestCase):
+    @posix_only
     def test_relative_home_fails_in_two_workdirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -115,7 +117,7 @@ repos:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "profiles.yml"
             (Path(tmp) / "profile-test" / "sample").mkdir(parents=True)
-            env = {"FORGE_LEDGER_PROFILES_FILE": str(path), "HOME": tmp}
+            env = {**home_env(Path(tmp)), "FORGE_LEDGER_PROFILES_FILE": str(path)}
             self.assertIn("default", load_profiles(env).profiles)
             path.write_text(sample, encoding="utf-8")
             file = load_profiles(env)
@@ -263,6 +265,7 @@ repos:
                     with self.assertRaises(ValueError):
                         load_profiles(env)
 
+    @posix_only
     def test_path_precedence(self) -> None:
         env = {"FORGE_LEDGER_PROFILES_FILE": "/explicit", "XDG_CONFIG_HOME": "/xdg", "HOME": "/home"}
         self.assertEqual(profiles_path(env), Path("/explicit"))
@@ -285,10 +288,6 @@ repos:
             with self.assertRaises(ValueError):
                 read_profile_mapping(env)
             path.rmdir()
-            os.mkfifo(path)
-            with self.assertRaises(ValueError):
-                read_profile_mapping(env)
-            path.unlink()
             path.write_bytes(b"\xff")
             with self.assertRaises(ValueError) as unicode_error:
                 read_profile_mapping(env)
@@ -304,6 +303,14 @@ repos:
                 self.assertNotIn(str(path), message)
                 self.assertNotIn("denied", message)
                 self.assertNotIn("\\xff", message)
+
+    @posix_only
+    def test_fifo_profile_file_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profiles.yml"
+            os.mkfifo(path)
+            with self.assertRaises(ValueError):
+                read_profile_mapping({"FORGE_LEDGER_PROFILES_FILE": str(path)})
 
     def test_duplicate_scopes_and_safe_errors(self) -> None:
         cases = [

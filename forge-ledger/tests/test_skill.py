@@ -10,6 +10,7 @@ from pathlib import Path
 from ledger import cli
 from ledger.profiles import load_profiles
 from ledger.secrets import find_secrets
+from tests.platform_support import home_env
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugins" / "forge-ledger"
@@ -26,7 +27,7 @@ class SkillTest(unittest.TestCase):
             repo.mkdir()
             path = root / "profiles.yml"
             path.write_text(guide.split("```yaml\n", 1)[1].split("```", 1)[0], encoding="utf-8")
-            env = {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(path)}
+            env = {**home_env(Path(tmp)), "FORGE_LEDGER_PROFILES_FILE": str(path)}
             p = load_profiles(env).profiles["sample-gitlab"]
             self.assertEqual((p.storage, p.tracker_conn.kind, p.forge_conn.kind), ("repo-ledger", "plane", "gitlab"))
             self.assertEqual(p.forge_conn.token_env, "SAMPLE_GITLAB_READ")
@@ -49,7 +50,7 @@ class SkillTest(unittest.TestCase):
             self.assertIn(needle, guide)
 
     def test_shared_hub_recovery_stops_all_writers_before_backup(self) -> None:
-        recovery = (PLUGIN / "docs/gitlab.md").read_text().split("## 저장소 충돌과 허브 복구")[1]
+        recovery = (PLUGIN / "docs/gitlab.md").read_text(encoding="utf-8").split("## 저장소 충돌과 허브 복구")[1]
         for phrase in ("같은 상태 폴더를 쓰는 모든 등록 저장소", "자동·수동 대조", "진행 중인 대조가 모두 끝난 뒤"):
             self.assertIn(phrase, recovery.split("같은 백업 위치")[0])
 
@@ -90,8 +91,8 @@ class SkillTest(unittest.TestCase):
             self.assertIn("----- 기록할 내용 끝 -----", command)
 
     def test_profile_guidance_and_release_version(self) -> None:
-        plugin_version = json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text())["version"]
-        marketplace = json.loads((ROOT.parent / ".claude-plugin/marketplace.json").read_text())
+        plugin_version = json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
+        marketplace = json.loads((ROOT.parent / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
         marketplace_plugin_version = next(p["version"] for p in marketplace["plugins"] if p["name"] == "forge-ledger")
         self.assertEqual(plugin_version, "0.3.0")
         self.assertEqual(marketplace_plugin_version, plugin_version)
@@ -101,7 +102,7 @@ class SkillTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "profiles.yml"
             path.write_text(guide.split("```yaml\n", 1)[1].split("```", 1)[0], encoding="utf-8")
-            first_yaml_env = {"FORGE_LEDGER_PROFILES_FILE": str(path), "HOME": tmp}
+            first_yaml_env = {"FORGE_LEDGER_PROFILES_FILE": str(path), **home_env(Path(tmp))}
             profiles = load_profiles(first_yaml_env)
             self.assertEqual(load_profiles(first_yaml_env).repos[0].projects[0].key, "APP")
         profile = profiles.profiles["sample"]

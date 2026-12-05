@@ -1,0 +1,41 @@
+name: forge-ledger-windows
+
+on:
+  push:
+    paths:
+      - "forge-ledger/**"
+      - ".github/workflows/forge-ledger-windows.yml"
+      - ".gitattributes"
+  pull_request:
+    paths:
+      - "forge-ledger/**"
+      - ".github/workflows/forge-ledger-windows.yml"
+      - ".gitattributes"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.server_url == 'https://github.com'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    defaults:
+      run:
+        shell: bash
+        working-directory: forge-ledger
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: LF checkout
+        run: |
+          if git ls-files --eol . | grep "w/crlf" >/dev/null; then echo "CRLF 체크아웃 발견" >&2; exit 1; fi
+      - name: Unit tests
+        run: python ci/windows_tests.py
+      - name: Install smoke
+        run: python ci/install_smoke.py --root plugins/forge-ledger --python python

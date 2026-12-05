@@ -41,7 +41,7 @@ from ledger.hubsync import (
 )
 from ledger.hubview import health, render_session, repo_summary
 from ledger.plane import PlaneAuthError, PlaneUnavailable
-from tests.platform_support import nt_rules, posix_only
+from tests.platform_support import home_env, nt_rules, posix_only
 
 FORGE_URL = "http://forge.invalid"
 PM_URL = "http://pm.invalid"
@@ -271,7 +271,7 @@ class ResolveRepoTest(unittest.TestCase):
         profile_dir = tempfile.TemporaryDirectory()
         self.addCleanup(profile_dir.cleanup)
         self.env = {
-            "HOME": profile_dir.name,
+            **home_env(Path(profile_dir.name)),
             "FORGE_LEDGER_PROFILES_FILE": str(Path(profile_dir.name) / "profiles.yml"),
         }
         hostile = Path(profile_dir.name) / "hostile.yml"
@@ -576,7 +576,7 @@ class SyncPathsTest(_SyncCase):
         save_registry(self.state_dir, [str(good), str(broken)])
         [before_row] = self.store.repos()
         before_registry = load_registry(self.state_dir)
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
         outcomes = sync_paths(
             self.store,
             [str(good), str(broken)],
@@ -602,7 +602,7 @@ class SyncPathsTest(_SyncCase):
             )
         save_registry(self.state_dir, [str(ssh), str(https)])
         registry = load_registry(self.state_dir)
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
         outcomes = sync_paths(
             self.store,
             [str(ssh), str(https)],
@@ -625,7 +625,7 @@ class SyncPathsTest(_SyncCase):
         second = _git_repo(self.tmp / "second-host", "second.invalid:o/same.git")
         save_registry(self.state_dir, [str(first), str(second)])
         registry = load_registry(self.state_dir)
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
         outcomes = sync_paths(
             self.store,
             [str(first), str(second)],
@@ -651,7 +651,7 @@ class SyncPathsTest(_SyncCase):
         before_other = next(row for row in self.store.repos() if row.id == other_id)
         save_registry(self.state_dir, [str(root), str(other)])
         registry = load_registry(self.state_dir)
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "missing.yml")}
         outcomes = sync_paths(
             self.store,
             [str(root)],
@@ -678,7 +678,7 @@ class SyncPathsTest(_SyncCase):
             f"rules:\n  - path: {other}\n    profile: future\n",
             encoding="utf-8",
         )
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(profile)}
         save_registry(self.state_dir, [str(other)])
         settings = hub_settings(target, env)
         ref = resolve_repo(target, env=env)
@@ -699,7 +699,7 @@ class SyncPathsTest(_SyncCase):
         other = _git_repo(self.tmp / "same-other", "other.invalid:o/same.git")
         (other / ".ledger").mkdir()
         (other / ".ledger" / "ledger.yml").write_text("bad: [\n", encoding="utf-8")
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
         with self.assertRaisesRegex(RepoResolveError, "기존 연결을 확인할 수 없습니다"):
             registration_ref(
                 self.store,
@@ -717,7 +717,7 @@ class SyncPathsTest(_SyncCase):
         )
         self.store.upsert_repo("G", "R", str(target), "")
         save_registry(self.state_dir, [str(target), str(other)])
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
         before = (self.store.repos(), load_registry(self.state_dir))
         with self.assertRaisesRegex(RepoResolveError, "docs/gitlab.md"):
             register_repo(self.store, resolve_repo(target, env=env), env, settings=hub_settings(target, env))
@@ -731,7 +731,7 @@ class SyncPathsTest(_SyncCase):
         self.store.upsert_repo("o", "target", str(target), "")
         save_registry(self.state_dir, [str(target), str(other)])
         before = (self.store.repos(), load_registry(self.state_dir), self._run_count())
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
         ref = resolve_repo(target, env=env)
         self.assertEqual(
             registration_ref(
@@ -755,7 +755,7 @@ class SyncPathsTest(_SyncCase):
             f"rules:\n  - path: {first}\n    profile: first\n  - path: {second}\n    profile: second\n",
             encoding="utf-8",
         )
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(profile)}
         register_repo(self.store, resolve_repo(first, env=env), env, settings=hub_settings(first, env))
         before = self.store.repos()
         with self.assertRaisesRegex(RepoResolveError, "충돌"):
@@ -765,7 +765,7 @@ class SyncPathsTest(_SyncCase):
     def test_tracker_only_conflict_has_tracker_guidance(self) -> None:
         target = _git_repo(self.tmp / "tracker-target", "host:o/same.git")
         self.store.upsert_repo("o", "same", str(self.tmp / "tracker-other"), "", tracker="linear")
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "none.yml")}
         with self.assertRaisesRegex(RepoResolveError, "tracker 설정"):
             registration_ref(self.store, resolve_repo(target, env=env), env, settings=hub_settings(target, env))
 
@@ -778,7 +778,7 @@ class SyncPathsTest(_SyncCase):
                 path / ".ledger" / "ledger.yml",
             )
         env = {
-            "HOME": str(self.tmp),
+            **home_env(self.tmp),
             "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml"),
             "FORGE_LEDGER_GITLAB_URL": "https://forge.invalid/lab",
         }
@@ -805,7 +805,7 @@ class SyncPathsTest(_SyncCase):
                     LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[]),
                     root / ".ledger" / "ledger.yml",
                 )
-                env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+                env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
                 old = self.store.upsert_repo("Group", mode, str(self.tmp / (mode + "-gone")), "", forge="gitlab")
                 if mode == "no_url":
                     source = self.store.source_id("forge", "https://forge.invalid/lab")
@@ -821,7 +821,7 @@ class SyncPathsTest(_SyncCase):
                     LedgerConfig(method_version=1, workspace="", forge="gitlab", projects=[]),
                     root / ".ledger" / "ledger.yml",
                 )
-                env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+                env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
                 self.store.upsert_repo("Group", mode, str(root), "")
                 if mode == "multiple":
                     self.store.upsert_repo("Group", mode, str(self.tmp / "another"), "")
@@ -847,7 +847,7 @@ class SyncPathsTest(_SyncCase):
         save_registry(self.state_dir, [str(root)])
         before = (self.store.repos(), load_registry(self.state_dir), self._run_count())
         env = {
-            "HOME": str(self.tmp),
+            **home_env(self.tmp),
             "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml"),
             "FORGE_LEDGER_STATE_DIR": str(self.state_dir),
             "FORGE_LEDGER_GITLAB_URL": fake.base_url,
@@ -863,7 +863,7 @@ class SyncPathsTest(_SyncCase):
         gone = str(self.tmp / "missing-gitlab")
         self.store.upsert_repo("Group/Sub", "Repo", gone, "", forge="gitlab")
         env = {
-            "HOME": str(self.tmp),
+            **home_env(self.tmp),
             "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml"),
             "FORGE_LEDGER_GITLAB_URL": "https://forge.invalid/lab",
         }
@@ -910,7 +910,7 @@ class SyncPathsTest(_SyncCase):
         with closing(sqlite3.connect(self.store.path)) as conn:
             before_database = list(conn.iterdump())
         env = {
-            "HOME": str(self.tmp),
+            **home_env(self.tmp),
             "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml"),
             "FORGE_LEDGER_STATE_DIR": str(self.state_dir),
         }
@@ -967,7 +967,7 @@ class SyncPathsTest(_SyncCase):
             encoding="utf-8",
         )
         env = {
-            "HOME": str(self.tmp),
+            **home_env(self.tmp),
             "FORGE_LEDGER_PROFILES_FILE": str(profile),
             "FORGE_LEDGER_STATE_DIR": str(self.state_dir),
             "TEST_GITLAB_TOKEN": fake.token,
@@ -992,7 +992,7 @@ class SyncPathsTest(_SyncCase):
 
     def test_gitlab_clones_share_identity_and_reject_other_connection(self) -> None:
         env = {
-            "HOME": str(self.tmp),
+            **home_env(self.tmp),
             "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml"),
             "FORGE_LEDGER_GITLAB_URL": "https://forge.invalid/lab",
         }
@@ -1019,7 +1019,7 @@ class SyncPathsTest(_SyncCase):
 
     def test_explicit_forge_switch_keeps_single_row(self) -> None:
         root = _git_repo(self.tmp / "switch", "forge.invalid:Group/Repo.git")
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
         old_id = self.store.upsert_repo("Group", "Repo", str(root), "ws")
         save_config(
             LedgerConfig(method_version=1, workspace="ws", forge="gitlab", projects=[]),
@@ -1053,7 +1053,7 @@ class SyncPathsTest(_SyncCase):
         self.assertEqual([row.name for row in self.store.repos()], ["good"])
 
     def test_missing_url_only_affects_comparable_registered_paths(self) -> None:
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
         endpoint = "git@" + "forge.invalid"
         root = _git_repo(self.tmp / "target", f"{endpoint}:Group/Repo.git")
         other = _git_repo(self.tmp / "other", "https://forge.invalid/lab/Else/Other.git")
@@ -1075,7 +1075,7 @@ class SyncPathsTest(_SyncCase):
             registration_ref(self.store, ref, env, settings=settings, registry=[str(other)])
 
     def test_missing_gitlab_url_skips_new_and_registered(self) -> None:
-        env = {"HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+        env = {**home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
         for registered in (False, True):
             root = _git_repo(self.tmp / str(registered), "https://forge.invalid/lab/Group/Repo.git")
             config = LedgerConfig(
@@ -1779,7 +1779,7 @@ class WorklogSyncTest(_SyncCase):
 
         self.assertTrue(worklog_full_due(self.state_dir, _now(), PM_URL))
         (self.state_dir / "hub-worklog.json").write_text(
-            json.dumps({"at": _now().isoformat(), "source_digest": url_digest(PM_URL)})
+            json.dumps({"at": _now().isoformat(), "source_digest": url_digest(PM_URL)}), encoding="utf-8"
         )
         self.assertTrue(worklog_full_due(self.state_dir, _now(), PM_URL))
         mark_worklog_full(self.state_dir, _now(), PM_URL)

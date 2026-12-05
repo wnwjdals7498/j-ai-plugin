@@ -21,6 +21,10 @@ NOW = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
 
 class StopHookTest(unittest.TestCase):
     def setUp(self) -> None:
+        # 같은 프로세스에서 부르는 훅 main()이 시험 실행기의 진짜 sys.stdout/stderr를 reconfigure하지 않게 막는다.
+        configure = patch("ledger.stdio.configure")
+        configure.start()
+        self.addCleanup(configure.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name)

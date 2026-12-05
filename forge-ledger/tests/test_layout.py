@@ -71,7 +71,7 @@ class LayoutTest(unittest.TestCase):
         self.assertTrue((PLUGIN / "commands/migrate.md").is_file())
 
     def test_plugin_manifest_user_config(self) -> None:
-        m = json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text())
+        m = json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(m["name"], "forge-ledger")
         uc = m["userConfig"]
         self.assertEqual(
@@ -110,11 +110,11 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(uc["plane_workspace"]["default"], "forge")
         for v in uc.values():
             self.assertTrue({"type", "title", "description"} <= set(v))
-        plane = json.loads((PLUGIN / ".mcp.json").read_text())["mcpServers"]["plane"]
+        plane = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["plane"]
         self.assertEqual(plane["url"], "${user_config.plane_mcp_url}")
         self.assertEqual(plane["headers"]["Authorization"], "Bearer ${user_config.plane_api_key}")
         self.assertEqual(plane["headers"]["X-Workspace-slug"], "${user_config.plane_workspace}")
 
     def test_marketplace_points_to_plugin(self) -> None:
-        mk = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text())
+        mk = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
         self.assertEqual(mk["plugins"][0]["source"], "./plugins/forge-ledger")

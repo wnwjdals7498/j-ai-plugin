@@ -115,8 +115,9 @@ class UndecodableInputTests(unittest.TestCase):
     def _run_hook(self) -> tuple[int, str]:
         err = io.StringIO()
         # 시험 실행기의 진짜 sys.stdout/stderr를 reconfigure하지 않게 막는다.
-        with patch("ledger.stdio.configure"), patch("sys.stdin", UndecodableStdin()), redirect_stderr(err):
-            code = pre_tool_use.main()
+        with patch.dict(os.environ), patch("ledger.stdio.configure"), patch("sys.stdin", UndecodableStdin()):
+            with redirect_stderr(err):
+                code = pre_tool_use.main()
         return code, err.getvalue()
 
     def test_pre_tool_use_reports_undecodable_input_on_nt(self) -> None:

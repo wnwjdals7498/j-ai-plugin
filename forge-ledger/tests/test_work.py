@@ -21,6 +21,7 @@ from ledger.plane import PlaneUnavailable
 from ledger.plane_tracker import PlaneTracker
 from tests.fakes import FakePlane, FakePlaneServer
 from tests.fixtures_replay import ReplayPlane, require_fixture, require_synthetic_fixture
+from tests.platform_support import posix_only
 
 NOW = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
 HEAD = "a" * 40
@@ -642,7 +643,9 @@ class WorkCliTest(unittest.TestCase):
         self.addCleanup(host.stop)
 
     def _git(self, *args: str) -> str:
-        proc = subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True, check=True)
+        proc = subprocess.run(
+            ["git", *args], cwd=self.repo, capture_output=True, text=True, encoding="utf-8", check=True
+        )
         return proc.stdout.strip()
 
     def _run(self, *args: str) -> tuple[int, str, str]:
@@ -687,8 +690,10 @@ class WorkCliTest(unittest.TestCase):
             self.assertEqual((code, out.getvalue(), self.server.requests, path.read_bytes()), (5, "", [], before))
             client.assert_not_called()
 
-    @unittest.skipIf(os.geteuid() == 0, "root can read files without permission")
+    @posix_only
     def test_work_rejects_unreadable_config(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root can read files without permission")
         path = self.repo / ".ledger" / "ledger.yml"
         path.parent.mkdir()
         path.write_text(
@@ -744,6 +749,7 @@ class WorkCliTest(unittest.TestCase):
         self.assertTrue((self.repo / ".ledger" / "facts.md").is_file())
         self.assertFalse((child / ".ledger" / "facts.md").exists())
 
+    @posix_only
     def test_work_rejects_fifo_before_open(self) -> None:
         path = self.repo / ".ledger" / "ledger.yml"
         path.parent.mkdir()
@@ -1077,7 +1083,7 @@ class NextTest(unittest.TestCase):
             for n in range(1, 34):
                 upsert_fact(path, Fact(f"F{n}", "Active", "2026-11-25", "사실", ""))
             self.assertEqual(work.fact_add(repo, "새 사실", "근거", NOW.date()), "F34")
-            self.assertEqual(parse_facts(path.read_text())[-1].text, "새 사실")
+            self.assertEqual(parse_facts(path.read_text(encoding="utf-8"))[-1].text, "새 사실")
             with self.assertRaises(SecretFound):
                 work.fact_add(repo, "/home/" + "someone", "", NOW.date())
 

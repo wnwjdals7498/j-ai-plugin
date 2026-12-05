@@ -166,8 +166,10 @@ class TestMakeSharedLimiter(unittest.TestCase):
         self.assertIsInstance(limiter, LocalRateLimiter)
         self.assertEqual(notes, ["공유 호출 한도 파일을 쓸 수 없어 프로세스 안 제한만 씁니다"])
 
-    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root는 읽기 전용 폴더에도 쓸 수 있다")
+    @posix_only
     def test_falls_back_when_state_dir_read_only_with_existing_lock(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root는 읽기 전용 폴더에도 쓸 수 있다")
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp) / "s"
             env = {"FORGE_LEDGER_STATE_DIR": str(state_dir)}
@@ -194,6 +196,7 @@ class TestMakeSharedLimiter(unittest.TestCase):
         self.assertIsInstance(limiter, SharedRateLimiter)
         self.assertEqual(notes, [])
 
+    @posix_only
     def test_default_state_dir_order(self) -> None:
         env = {
             "FORGE_LEDGER_STATE_DIR": "/a/explicit",

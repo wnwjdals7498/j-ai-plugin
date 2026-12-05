@@ -5,13 +5,14 @@ from pathlib import Path
 
 from ledger.errors import UnsupportedError
 from ledger.settings import guard_command, resolve_settings
+from tests.platform_support import home_env
 
 
 class RepoSettingsTests(unittest.TestCase):
     def test_forge_explicit_tracks_config_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            env = {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(root / "absent.yml")}
+            env = {**home_env(Path(tmp)), "FORGE_LEDGER_PROFILES_FILE": str(root / "absent.yml")}
             self.assertFalse(resolve_settings(root, env).forge_explicit)
             config = root / ".ledger" / "ledger.yml"
             config.parent.mkdir()
@@ -22,7 +23,7 @@ class RepoSettingsTests(unittest.TestCase):
 
     def test_hub_guard_checks_future_connections_only_for_hub(self):
         with tempfile.TemporaryDirectory() as tmp:
-            settings = resolve_settings(Path(tmp), {"HOME": tmp})
+            settings = resolve_settings(Path(tmp), home_env(Path(tmp)))
             gitlab = replace(settings, forge="gitlab", forge_conn=replace(settings.forge_conn, kind="gitlab"))
             guard_command(gitlab, "decide", "")
             guard_command(gitlab, "hub", "sync")
@@ -36,7 +37,7 @@ class RepoSettingsTests(unittest.TestCase):
     def test_storage_authority_and_future_kinds(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            env = {"HOME": tmp, "FORGE_LEDGER_PLANE_WORKSPACE": "standard"}
+            env = {**home_env(Path(tmp)), "FORGE_LEDGER_PLANE_WORKSPACE": "standard"}
             default = root / "default"
             default.mkdir()
             s = resolve_settings(default, env)
@@ -161,7 +162,7 @@ rules:
 """,
                 encoding="utf-8",
             )
-            settings = resolve_settings(root, {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(profile)})
+            settings = resolve_settings(root, {**home_env(Path(tmp)), "FORGE_LEDGER_PROFILES_FILE": str(profile)})
             self.assertEqual(settings.search_line, f"find {root.name}")
 
     def test_search_kind_is_rendered_once_for_settings_and_memory_store(self):
@@ -188,7 +189,7 @@ rules:
 """,
                 encoding="utf-8",
             )
-            env = {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+            env = {**home_env(Path(tmp)), "FORGE_LEDGER_PROFILES_FILE": str(profile)}
             for name in ("sample", "{kind}"):
                 with self.subTest(name=name):
                     repo = root / name
@@ -201,7 +202,7 @@ rules:
     def test_config_errors_and_exact_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            env = {"HOME": tmp}
+            env = home_env(Path(tmp))
             ledger = root / ".ledger"
             ledger.mkdir()
             config = ledger / "ledger.yml"
@@ -249,7 +250,7 @@ rules:
 """,
                 encoding="utf-8",
             )
-            env = {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+            env = {**home_env(Path(tmp)), "FORGE_LEDGER_PROFILES_FILE": str(profile)}
             repo = root / "repo"
             repo.mkdir()
             ledger = repo / ".ledger"
@@ -265,7 +266,7 @@ rules:
             config.unlink()
             ledger.rmdir()
             ledger.write_text("file", encoding="utf-8")
-            for config_env in (env, {"HOME": tmp}):
+            for config_env in (env, home_env(Path(tmp))):
                 with (
                     self.subTest(env=config_env),
                     self.assertRaisesRegex(ValueError, "cannot inspect repository config"),
@@ -291,7 +292,7 @@ rules:
 """,
                 encoding="utf-8",
             )
-            env = {"HOME": tmp, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+            env = {**home_env(Path(tmp)), "FORGE_LEDGER_PROFILES_FILE": str(profile)}
             ledger = root / ".ledger"
             ledger.mkdir()
             (ledger / "ledger.yml").write_text(

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from ledger.flows import Repo
 from ledger.profiles import load_profiles, profiles_path
 from ledger.settings import select_profile, selected_remote
+from tests.platform_support import home_env
 
 
 class SelectionContractTest(unittest.TestCase):
@@ -21,7 +22,7 @@ class SelectionContractTest(unittest.TestCase):
             url = "https://example.invalid/group/repo.git"
             subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", url], check=True)
             path = root / "profiles.yml"
-            env = {"HOME": str(root), "FORGE_LEDGER_PROFILES_FILE": str(path)}
+            env = {**home_env(root), "FORGE_LEDGER_PROFILES_FILE": str(path)}
             self.assertFalse(path.exists())
             self.assertEqual(profiles_path(env), path)
             missing = select_profile(Repo.at(repo), load_profiles(env), env)
@@ -71,7 +72,7 @@ class DocumentExampleTest(unittest.TestCase):
             path = root / "profiles.yml"
             path.write_text(yaml, encoding="utf-8")
             env = {
-                "HOME": str(root),
+                **home_env(root),
                 "FORGE_LEDGER_PROFILES_FILE": str(path),
                 "FORGE_LEDGER_STATE_DIR": str(root / "state"),
                 "FORGE_LEDGER_PLANE_URL": server.base_url,

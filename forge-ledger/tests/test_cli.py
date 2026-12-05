@@ -52,7 +52,7 @@ class CliTest(unittest.TestCase):
         else:
             proc_env.update(env)
         cmd = [sys.executable, str(_SCRIPT), "--repo", str(self.repo), *args]
-        return subprocess.run(cmd, capture_output=True, text=True, env=proc_env, check=False)
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=proc_env, check=False)
 
     def test_cli_init_new_check(self) -> None:
         self.assertEqual(self.run_cli("init").returncode, 0)

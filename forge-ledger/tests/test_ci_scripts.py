@@ -17,6 +17,7 @@ if _CI_DIR not in sys.path:
     sys.path.insert(0, _CI_DIR)
 
 import inputs_hash  # noqa: E402
+from tests.platform_support import home_env, posix_only  # noqa: E402
 
 
 def _write(path: Path, content: str) -> None:
@@ -30,6 +31,7 @@ def _git(repo: Path, *args: str) -> str:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     return proc.stdout.strip()
 
@@ -124,6 +126,7 @@ def _fake_command(bin_dir: Path, name: str, log: Path) -> None:
         handle.write(f'#!/bin/sh\nprintf \'%s\\n\' "$@" >> "{log}"\n')
 
 
+@posix_only  # shebang 가짜 실행 파일과 Linux CI 스크립트를 돈다
 class TestShellScripts(unittest.TestCase):
     """Run the CI shell scripts in a repo whose forge-ledger folder is a subfolder."""
 
@@ -152,7 +155,7 @@ class TestShellScripts(unittest.TestCase):
         dropped = {"BASE_SHA", "HEAD_SHA", "BASE_BRANCH"}
         self.env = {k: v for k, v in os.environ.items() if k not in dropped and not k.startswith("GIT_")}
         self.env.update(
-            HOME=str(home),
+            home_env(home),
             XDG_CONFIG_HOME=str(home / ".config"),
             GIT_CONFIG_NOSYSTEM="1",
             TMPDIR=str(self.tmp),
@@ -168,6 +171,7 @@ class TestShellScripts(unittest.TestCase):
             check=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
 
     def _calls(self) -> list[str]:
@@ -243,7 +247,7 @@ def _isolated_env(home: Path) -> dict[str, str]:
     """사용자의 git 설정을 읽거나 쓰지 않는 환경."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(
-        HOME=str(home),
+        home_env(home),
         XDG_CONFIG_HOME=str(home / ".config"),
         GIT_CONFIG_NOSYSTEM="1",
         GIT_AUTHOR_NAME="t",
@@ -277,7 +281,13 @@ class TestPreCommitHook(unittest.TestCase):
 
     def _run(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            list(args), cwd=cwd or self.repo, env=self.env, check=False, capture_output=True, text=True
+            list(args),
+            cwd=cwd or self.repo,
+            env=self.env,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
         )
 
     def _must(self, *args: str, cwd: Path | None = None) -> str:
@@ -326,6 +336,7 @@ class TestPreCommitHook(unittest.TestCase):
         self.assertIn(".githooks/* text eol=lf", attrs)
 
 
+@posix_only  # shebang 가짜 실행 파일과 Linux CI 스크립트를 돈다
 class TestSecretsJobScope(unittest.TestCase):
     def test_range_scan_covers_files_outside_forge_ledger(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -353,6 +364,7 @@ class TestSecretsJobScope(unittest.TestCase):
                 check=False,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             self.assertIn("other-plugin/a.md:1:home_path", proc.stdout)

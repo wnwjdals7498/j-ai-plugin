@@ -224,7 +224,10 @@ class ConcurrentCreateTest(_StoreCase):
     def _create_in_four_processes(self, state_dir: Path) -> Path:
         command = [sys.executable, "-c", _CREATE_STORE, _PLUGIN_ROOT, str(state_dir)]
         pipe = subprocess.PIPE
-        children = [subprocess.Popen(command, stdin=pipe, stdout=pipe, stderr=pipe, text=True) for _ in range(4)]
+        children = [
+            subprocess.Popen(command, stdin=pipe, stdout=pipe, stderr=pipe, text=True, encoding="utf-8")
+            for _ in range(4)
+        ]
         try:
             for child in children:
                 assert child.stdout is not None

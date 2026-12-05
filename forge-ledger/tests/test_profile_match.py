@@ -8,10 +8,11 @@ from unittest.mock import patch
 from ledger.flows import Repo
 from ledger.profiles import Match, ProfileFile, RepoEntry
 from ledger.settings import normalize_remote, select_profile, selected_remote
-from tests.platform_support import nt_rules, posix_only
+from tests.platform_support import home_env, nt_rules, posix_only
 
 
 class ProfileMatchTests(unittest.TestCase):
+    @posix_only
     def test_relative_home_fails_in_two_workdirs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -47,7 +48,7 @@ class ProfileMatchTests(unittest.TestCase):
             repo_path.mkdir()
             sibling_path = home / "team-old"
             sibling_path.mkdir()
-            env = {"HOME": str(root / "linked")}
+            env = home_env(root / "linked")
             rules = (Match("", "~/team", "work"),)
             entries = (RepoEntry("", "~/team/repo", "specific"),)
             profiles = ProfileFile({}, rules, entries, ())
@@ -78,8 +79,12 @@ class ProfileMatchTests(unittest.TestCase):
             self.assertEqual((selected.name, selected.reason, selected.entry), ("work", "repo", entry))
             with self.assertRaises(ValueError):
                 select_profile(Repo.at(root), ProfileFile({}, (), (entry, entry), ()), {})
+
+    @posix_only
+    def test_missing_home_fails_tilde_rule(self):
+        with tempfile.TemporaryDirectory() as temp:
             with self.assertRaisesRegex(ValueError, "^HOME 설정 없음$"):
-                select_profile(Repo.at(root), ProfileFile({}, (Match("", "~/team", "work"),), (), ()), {})
+                select_profile(Repo.at(Path(temp)), ProfileFile({}, (Match("", "~/team", "work"),), (), ()), {})
 
     def test_remote_rules_and_non_repository(self):
         with tempfile.TemporaryDirectory() as temp:

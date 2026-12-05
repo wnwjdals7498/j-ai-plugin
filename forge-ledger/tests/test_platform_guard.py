@@ -1,20 +1,16 @@
 from __future__ import annotations
 
 import ast
+import os
 import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
 
+from tests.platform_support import child_env, home_env, posix_only
+
 ROOT = Path(__file__).resolve().parent.parent
-KNOWN: dict[tuple[str, str], int] = {
-    # T1: 작업 13에서 줄인다.
-    ("tests/test_dashboard.py", "T1"): 3,
-    ("tests/test_migrate_apply_plane.py", "T1"): 2,
-    ("tests/test_profiles.py", "T1"): 1,
-    ("tests/test_ratelimit.py", "T1"): 3,
-    ("tests/test_work.py", "T1"): 3,
-}
+KNOWN: dict[tuple[str, str], int] = {}
 PLATFORM = {
     "oscompat.py",
     "newlines.py",
@@ -287,3 +283,21 @@ class PlatformGuardTests(unittest.TestCase):
                 scan(root),
                 {("plugins/forge-ledger/example.py", "P9"): 1, ("ci/example.py", "P1"): 1},
             )
+
+
+@posix_only
+class PlatformSupportTests(unittest.TestCase):
+    def test_child_env_keeps_only_path_and_extra(self) -> None:
+        self.assertEqual(child_env({"A": "1"}), {"PATH": os.environ.get("PATH", ""), "A": "1"})
+
+    def test_home_env_points_every_home_key_under_tmp(self) -> None:
+        tmp = Path("/x/h")
+        self.assertEqual(
+            home_env(tmp),
+            {
+                "HOME": "/x/h",
+                "USERPROFILE": "/x/h",
+                "APPDATA": "/x/h/AppData/Roaming",
+                "LOCALAPPDATA": "/x/h/AppData/Local",
+            },
+        )

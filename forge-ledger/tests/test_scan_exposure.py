@@ -17,6 +17,7 @@ if _CI_DIR not in sys.path:
     sys.path.insert(0, _CI_DIR)
 
 import scan_exposure  # noqa: E402
+from tests.platform_support import home_env  # noqa: E402
 
 _TOKEN = "plane_api_" + "a" * 32
 
@@ -27,7 +28,7 @@ def _write(path: Path, content: str) -> None:
 
 
 def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+    proc = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, encoding="utf-8")
     return proc.stdout.strip()
 
 
@@ -56,7 +57,7 @@ class _RepoCase(unittest.TestCase):
         self.repo.mkdir()
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(
-            HOME=str(self.tmp),
+            home_env(self.tmp),
             XDG_CONFIG_HOME=str(self.tmp / ".config"),
             GIT_CONFIG_NOSYSTEM="1",
             GIT_CEILING_DIRECTORIES=str(self.tmp),

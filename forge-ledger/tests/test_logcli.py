@@ -155,7 +155,7 @@ class LogCliTest(unittest.TestCase):
         )
         self.assertEqual(self.run_cmd("sync"), 0)
         self.assertEqual(len(fake.list_comments(project, item)), 1)
-        sent = json.loads((Path(self.tmp.name) / "worklog" / "sent.json").read_text())
+        sent = json.loads((Path(self.tmp.name) / "worklog" / "sent.json").read_text(encoding="utf-8"))
         self.assertEqual(sent[entry.id], comment["id"])
 
     def test_add_rejects_exposure(self):
@@ -357,7 +357,7 @@ rules:
             self.assertNotIn("session-marker", out)
             self.assertEqual(self.run_cmd("sync"), 0)
             self.assertEqual(list(self.store.comments), [old.id])
-            marked = json.loads((Path(self.tmp.name) / "worklog" / "sent.json").read_text())
+            marked = json.loads((Path(self.tmp.name) / "worklog" / "sent.json").read_text(encoding="utf-8"))
             self.assertEqual(list(marked), [old.id])
             self.assertNotIn("새 기록", repr(self.store.comments))
 

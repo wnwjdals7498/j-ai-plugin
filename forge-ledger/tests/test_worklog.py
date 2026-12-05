@@ -81,7 +81,9 @@ class WorklogTest(unittest.TestCase):
         self.log.mark_sent("sent", "comment")
         self.assertEqual(self.log.pending("current"), [blank])
         self.assertEqual(self.log.pending_other("current"), 1)
-        self.assertEqual(json.loads((self.state / "worklog/sent.json").read_text()), {"sent": "comment"})
+        self.assertEqual(
+            json.loads((self.state / "worklog/sent.json").read_text(encoding="utf-8")), {"sent": "comment"}
+        )
 
     def test_log_files_created(self) -> None:
         self.log.append(entry("one"))

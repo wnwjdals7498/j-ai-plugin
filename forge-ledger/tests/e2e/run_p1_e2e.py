@@ -61,6 +61,7 @@ def _run_cli(repo: Path, step: str, *args: str, expect: int = 0) -> str:
         cwd=repo,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         env=os.environ.copy(),
     )

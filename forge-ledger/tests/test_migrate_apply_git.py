@@ -22,6 +22,7 @@ from ledger.migrate_apply import AppliedEntry, AppliedState, Outcome, apply_git
 from ledger.plane import PlaneUnavailable
 from ledger.sections import split_html_sections
 from tests.fakes import FakePlane
+from tests.platform_support import home_env
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = ROOT / "plugins" / "forge-ledger" / "skills" / "ledger-plan" / "templates"
@@ -82,7 +83,7 @@ class _ApplyCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update(HOME=str(self.tmp), XDG_CONFIG_HOME=str(self.tmp / ".config"), GIT_CONFIG_NOSYSTEM="1")
+        env.update(home_env(self.tmp), XDG_CONFIG_HOME=str(self.tmp / ".config"), GIT_CONFIG_NOSYSTEM="1")
         patcher = patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
