@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from ledger.flows import Repo, resolve_path
 from ledger.config import LedgerConfig, UnknownAdapterKind, PlaneProject, load_settings_config_text
+from ledger import locations
 from ledger.oscompat import BINARY_FLAG, NONBLOCK_FLAG
 from ledger.profiles import (
     Connection,
@@ -102,7 +103,7 @@ def _path(value: str, env: Mapping[str, str]) -> Path:
     if value == "~" or value.startswith("~/"):
         home = validated_home(env)
         if not home:
-            raise ValueError("HOME 설정 없음")
+            raise ValueError(f"{locations.home_variable()} 설정 없음")
         value = home + value[1:]
     return resolve_path(Path(value))
 

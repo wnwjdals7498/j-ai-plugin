@@ -10,7 +10,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Protocol
 
-from ledger import filelock
+from ledger import filelock, locations
 from ledger.oscompat import BINARY_FLAG
 
 _WINDOW_SECONDS = 60.0
@@ -147,16 +147,7 @@ def bucket_name(base_url: str, token: str) -> str:
 
 
 def default_state_dir(env: Mapping[str, str]) -> Path:
-    explicit = env.get("FORGE_LEDGER_STATE_DIR", "").strip()
-    if explicit:
-        return Path(explicit)
-    xdg = env.get("XDG_STATE_HOME", "").strip()
-    if xdg:
-        return Path(xdg) / "forge-ledger"
-    home = env.get("HOME", "").strip()
-    if home:
-        return Path(home) / ".local" / "state" / "forge-ledger"
-    return Path(os.path.expanduser("~/.local/state/forge-ledger"))
+    return Path(locations.state_dir(env))
 
 
 def _notify_stderr_once(message: str) -> None:

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from ledger import locations
 from ledger.oscompat import BINARY_FLAG, NONBLOCK_FLAG
 
 from . import miniyaml
@@ -17,27 +18,12 @@ REPO_ENTRY_GUIDE = "프로필 파일의 repos 항목을 직접 작성하세요. 
 
 
 def validated_home(env: Mapping[str, str]) -> Optional[str]:
-    home = env.get("HOME")
-    if home and not Path(home).is_absolute():
-        raise ValueError("HOME must be absolute")
-    return home
+    return locations.home(env)
 
 
 def profiles_path(env: Mapping[str, str]) -> Optional[Path]:
-    home = validated_home(env)
-    explicit = env.get("FORGE_LEDGER_PROFILES_FILE")
-    if explicit:
-        if not Path(explicit).is_absolute():
-            raise ValueError("profile file path must be absolute")
-        return Path(explicit)
-    xdg = env.get("XDG_CONFIG_HOME")
-    if xdg:
-        if not Path(xdg).is_absolute():
-            raise ValueError("XDG_CONFIG_HOME must be absolute")
-        return Path(xdg) / "forge-ledger" / "profiles.yml"
-    if home:
-        return Path(home) / ".config" / "forge-ledger" / "profiles.yml"
-    return None
+    path = locations.profiles_file(env)
+    return Path(path) if path is not None else None
 
 
 def read_profile_mapping(env: Mapping[str, str]) -> Optional[dict[str, Any]]:
@@ -249,8 +235,8 @@ def _match(data: dict[str, Any], profiles: dict[str, Profile]) -> Match:
     path = _string(data, "path", "selector")
     if ("remote" in data) == ("path" in data) or not (remote.strip() or path.strip()):
         raise ValueError("invalid selector")
-    if path and not (Path(path).is_absolute() or path.startswith("~/")):
-        raise ValueError("invalid selector path")
+    if path and not (locations.is_absolute(path) or path.startswith("~/")):
+        raise locations.absolute_error("invalid selector path")
     profile = _string(data, "profile", "selector", True)
     if profile not in profiles:
         raise ValueError("unknown profile: selector")
