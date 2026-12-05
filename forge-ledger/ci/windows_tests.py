@@ -17,6 +17,9 @@ EXCLUDED: dict[str, str] = {
     "tests.test_baseline": (
         "동결 시험: Unix 전용 time.tzset을 부르고, 하위 프로세스 환경을 PATH·LANG·LC_*로 좁혀 SYSTEMROOT가 없다"
     ),
+    "tests.test_unmatched_baseline": (
+        "동결 시험(W12): YAML 큰따옴표 안에 임시 폴더 경로를 넣어 Windows 경로의 백슬래시가 이스케이프로 읽힌다"
+    ),
 }
 
 

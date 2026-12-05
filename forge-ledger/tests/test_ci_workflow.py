@@ -246,12 +246,14 @@ class TestWindowsWorkflow(unittest.TestCase):
 class TestWindowsTests(unittest.TestCase):
     def test_excluded_modules_have_reasons(self) -> None:
         self.assertIn("tests.test_baseline", EXCLUDED)
+        self.assertIn("tests.test_unmatched_baseline", EXCLUDED)
         self.assertTrue(all(reason.strip() for reason in EXCLUDED.values()))
 
     def test_windows_tests_main_skips_excluded(self) -> None:
         fake_loader = _FakeLoader()
         self.assertEqual(_run_main(fake_loader), 0)
         self.assertNotIn("tests.test_baseline", fake_loader.loaded)
+        self.assertNotIn("tests.test_unmatched_baseline", fake_loader.loaded)
         self.assertIn("tests.test_ci_workflow", fake_loader.loaded)
         self.assertIn("tests.contract.test_record_store", fake_loader.loaded)
         self.assertEqual(_run_main(_FakeLoader(unittest.TestSuite([unittest.FunctionTestCase(_fail)]))), 1)
