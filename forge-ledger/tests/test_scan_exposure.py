@@ -463,6 +463,7 @@ class TestEntryPoint(_RepoCase):
         self.assertEqual(caught.exception.code, 0)
         self.assertEqual(streams["stdout"].buffer.getvalue().decode("utf-8"), "노출 없음\n")
 
+
 class TestUsage(_RepoCase):
     def test_usage_errors_return_2(self) -> None:
         for args in ((), ("--all", "--staged"), ("--all", "--label", "x"), ("--range",), ("--unknown",)):
