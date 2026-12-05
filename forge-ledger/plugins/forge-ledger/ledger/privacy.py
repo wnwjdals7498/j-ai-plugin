@@ -65,9 +65,16 @@ def open_file(path: Path, flags: int) -> int:
 def protect(path: Path, *, is_dir: bool) -> bool:
     """본인 전용 DACL을 적용하고 다시 읽어 확인한 결과. POSIX는 아무것도 하지 않고 True.
 
+    이미 본인 전용이면 다시 쓰지 않는다. 그 확인이 실패하면 적용을 시도한다.
     어떤 예외든 실패(False)로 본다. 적용 실패가 쓰기를 막으면 안 된다(D93).
     """
     if not oscompat.IS_NT:
+        return True
+    try:
+        already = _windacl.is_private(str(path))
+    except Exception:  # 확인하지 못하면 아래에서 적용해 본다
+        already = False
+    if already:
         return True
     try:
         _windacl.set_private(str(path), is_dir=is_dir)

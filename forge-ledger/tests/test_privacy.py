@@ -24,6 +24,7 @@ class FakeDacl:
         self.private: set[str] = set()
         self.fail = fail
         self.check_fails = False
+        self.sticks = True  # False면 적용해도 본인 전용으로 읽히지 않는다(protect가 매번 다시 쓴다)
         self.error: type[Exception] = OSError
 
     def current_user_sid(self) -> str:
@@ -33,7 +34,8 @@ class FakeDacl:
         self.calls.append((path, is_dir))
         if self.fail:
             raise self.error("적용 실패")
-        self.private.add(path)
+        if self.sticks:
+            self.private.add(path)
 
     def is_private(self, path: str) -> bool:
         if self.check_fails:
@@ -82,6 +84,7 @@ class PrivacyTests(unittest.TestCase):
         (default / "worklog").mkdir(parents=True)
         (local / "forge-ledger-other").mkdir()
         env = {"LOCALAPPDATA": str(local)}
+        self.fake.sticks = False  # 이미 본인 전용이면 다시 쓰지 않으므로, 기본 위치 판정만 보려고 늘 거짓으로 읽힌다
         with nt_rules():
             privacy.make_dir(default, env=env)
             privacy.make_dir(default / "worklog", env=env)
@@ -161,10 +164,30 @@ class PrivacyTests(unittest.TestCase):
         self.assertTrue(Path(name).is_file())
         self.assertEqual([repo.name for repo in HubStore(folder / "hub").repos()], ["n"])
 
-    def test_wal_and_shm_protected_on_each_open(self) -> None:
+    def test_nt_protect_skips_write_when_already_private(self) -> None:
+        folder = self.root / "f"
+        self.fake.private.add(str(folder))
+        with nt_rules():
+            self.assertTrue(privacy.protect(folder, is_dir=True))
+        self.assertEqual(self.fake.count(folder), 0)
+
+    def test_nt_protect_writes_when_not_private_or_check_fails(self) -> None:
+        folder = self.root / "f"
+        for check_fails, expected in ((False, True), (True, False)):
+            with self.subTest(check_fails=check_fails):
+                fake = FakeDacl()
+                fake.check_fails = check_fails
+                fake.error = TypeError  # 읽기 실패는 OSError가 아니어도 적용을 시도한다
+                with patch("ledger.privacy._windacl", fake), nt_rules():
+                    self.assertEqual(privacy.protect(folder, is_dir=True), expected)
+                self.assertEqual(fake.count(folder), 1)
+
+    def test_wal_and_shm_protected_on_each_open_while_not_private(self) -> None:
         state = self.root / "state"
         HubStore(state)  # 스키마를 먼저 만든다. 새 DB의 첫 연결에서는 PRAGMA 직후 -wal·-shm이 아직 없다
         self.fake.calls.clear()  # Windows에서는 준비 단계도 nt라 호출이 남는다
+        self.fake.private.clear()
+        self.fake.sticks = False  # 본인 전용으로 읽히지 않는 동안은 연결마다 다시 적용한다
         db = state / DB_NAME
         with nt_rules():
             HubStore(state)
