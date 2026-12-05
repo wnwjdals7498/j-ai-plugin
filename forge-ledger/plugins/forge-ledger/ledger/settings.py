@@ -180,6 +180,9 @@ def _config_exists(path: Path) -> bool:
     try:
         path.lstat()
     except FileNotFoundError:
+        # Windows는 파일 아래 경로를 NotADirectoryError가 아니라 FileNotFoundError로 알린다
+        if oscompat.IS_NT and path.parent.exists() and not path.parent.is_dir():
+            raise ValueError("cannot inspect repository config") from None
         return False
     except OSError:
         raise ValueError("cannot inspect repository config") from None

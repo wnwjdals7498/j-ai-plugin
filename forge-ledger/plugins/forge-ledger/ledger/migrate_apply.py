@@ -178,6 +178,10 @@ def _require_plain_path(repo: Repo, relative: str) -> None:
     """심볼릭 링크를 거치면 `.ledger/` 밖(저장소 밖이나 `.git/`)에 쓸 수 있으므로 거부한다."""
     try:
         plain = (repo.root / relative).resolve() == repo.root.resolve() / relative
+        if plain and oscompat.IS_NT:
+            # Python 3.9 Windows의 resolve는 대상이 없는 링크를 따라가지 않으므로 경로 마디를 직접 본다
+            parts = Path(relative).parts
+            plain = not any(repo.root.joinpath(*parts[: end + 1]).is_symlink() for end in range(len(parts)))
     except (OSError, RuntimeError):
         plain = False
     if not plain:

@@ -2,10 +2,11 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from ledger.errors import UnsupportedError
-from ledger.settings import guard_command, resolve_settings
-from tests.platform_support import home_env
+from ledger.settings import _config_exists, guard_command, resolve_settings
+from tests.platform_support import home_env, nt_rules
 
 
 class RepoSettingsTests(unittest.TestCase):
@@ -272,6 +273,17 @@ rules:
                     self.assertRaisesRegex(ValueError, "cannot inspect repository config"),
                 ):
                     resolve_settings(repo, config_env, exact_root=True)
+
+    def test_nt_config_under_file_cannot_be_inspected(self):
+        # Windows는 파일 아래 경로의 lstat 실패를 NotADirectoryError가 아니라 FileNotFoundError로 알린다
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            config = repo / ".ledger" / "ledger.yml"
+            with nt_rules(), patch.object(Path, "lstat", autospec=True, side_effect=FileNotFoundError):
+                self.assertFalse(_config_exists(config))  # .ledger 없음
+                (repo / ".ledger").write_text("file", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "cannot inspect repository config"):
+                    _config_exists(config)
 
     def test_named_profile_conflicts_with_ledger_kinds(self):
         with tempfile.TemporaryDirectory() as tmp:
