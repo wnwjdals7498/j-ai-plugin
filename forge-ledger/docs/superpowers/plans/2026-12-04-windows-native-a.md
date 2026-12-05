@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Python 3.9~3.13, 표준 라이브러리만(D86). `Path.write_text(newline=)`은 3.10부터라 쓰지 않는다. ruff 줄 길이 120, mypy strict, 커버리지 하한 81%(`pyproject.toml:16`).
-- Linux 동작 불변(D86): 명령 출력·종료 코드·저장 파일 바이트·기존 시험 결과가 같다. Windows 분기는 `os.name == "nt"`일 때만 탄다. 분기 없이 두는 것은 POSIX 결과가 같은 값(`getattr(os, "O_BINARY", 0)`, `getattr(os, "O_NONBLOCK", 0)`은 POSIX에서 원래 값, `newline="\n"`)과 D96 줄바꿈 규칙뿐이다.
+- Linux 동작 불변(D86): 명령 출력·종료 코드·저장 파일 바이트·기존 시험 결과가 같다. Windows 분기는 `os.name == "nt"`일 때만 탄다. 분기 없이 두는 것은 POSIX 결과가 같은 값(`getattr(os, "O_BINARY", 0)`, `getattr(os, "O_NONBLOCK", 0)`은 POSIX에서 원래 값, `newline="\n"`)과 D96 줄바꿈 규칙뿐이다. 예외 하나: 홈 경로 탐지가 드라이브 문자 뒤 슬래시 형식도 잡는다(작업 6 Step 4a, PMT D36). Linux에서도 이 형식이 든 글은 차단·검사 실패가 된다. 새로 걸리는 것은 이름이 없거나 단어 문자가 아닌 글자로 시작하는 경우뿐이다. 이름이 있는 경우는 지금도 macOS 대안이 잡는다.
 - `msvcrt`·`ctypes.windll` 코드는 `if sys.platform == "win32":` 블록 안에 두고, POSIX 전용 `fcntl` 코드는 같은 검사의 `else:` 쪽에 둔다. mypy는 `os.name` 검사로는 타입을 좁히지 못한다. Linux mypy와 `mypy --platform win32`가 둘 다 통과해야 한다. Windows 블록에는 `# pragma: no cover - Windows 전용(GitHub Actions)`을 붙여 Linux 커버리지 하한을 지킨다.
 - `creationflags` 값은 `sys.platform` 블록에 넣지 않고 모듈 상수로 둔다(`_CREATE_NEW_PROCESS_GROUP = 0x00000200`, `_CREATE_BREAKAWAY_FROM_JOB = 0x01000000`, `_CREATE_NO_WINDOW = 0x08000000` 등). typeshed의 `Popen`은 모든 플랫폼에 `creationflags: int`가 있어 두 mypy가 통과하고, 플래그 선택과 재시도 규칙을 Linux에서 시험할 수 있다. 규칙 함수(경로·줄바꿈·후보 순서·플래그 선택)에는 `pragma`를 붙이지 않는다.
 - 주입 인자의 기본값은 `None`이고, 호출 시점에 모듈 속성(`subprocess.Popen`, `shutil.which`, `time.sleep`, `oscompat.IS_NT`, `privacy._windacl`, `locations.run_cygpath` 등)을 찾는다. 함수에 `nt` 인자를 두지 않는다. 다른 모듈은 `from ledger import oscompat` 뒤 `oscompat.IS_NT`로 읽는다(`from ledger.oscompat import IS_NT`는 금지, 작업 1의 `P10`). 시험은 `patch("ledger.oscompat.IS_NT", True)` 한 가지 방식이다. `tests/platform_support.nt_rules()`가 이 패치를 돌려주며, 이 계획의 시험 코드에서 `with nt_rules():`가 그것이다. 이유: 정의할 때 묶이는 기본값은 동결 기준값 시험의 `patch("subprocess.Popen")`(`tests/test_baseline.py:212-219`)을 비켜 간다.
@@ -345,8 +345,8 @@ def test_posix_order_unchanged(self): ...  # 패치 없이 현재 시험의 기�
 ### Task 6: MSYS 형식 경로 인자·저장소 경로 비교·드라이브 문자 원격을 처리한다 (D98, 6.3)
 
 **Files:**
-- Modify: `L/locations.py`, `L/cli.py:168,272,284,297,353,373,379`, `L/hubcli.py:74-80,173-196`, `L/hubstore.py:307-308`, `L/hubsync.py:43,390,456`, `L/settings.py:88-93`, `P/hooks/session_start.py:124,179-181,224`, `P/hooks/stop.py:73`, `tests/test_locations.py`
-- Test: `tests/test_locations.py`, `tests/test_cli.py`, `tests/test_hubcli.py`, `tests/test_hubsync.py`, `tests/test_hooks.py`, `tests/test_repo_settings.py`
+- Modify: `L/locations.py`, `L/cli.py:168,272,284,297,353,373,379`, `L/hubcli.py:74-80,173-196`, `L/hubstore.py:307-308`, `L/hubsync.py:43,390,456`, `L/settings.py:88-93`, `P/hooks/session_start.py:124,179-181,224`, `P/hooks/stop.py:73`, `L/secrets.py:15`, `tests/test_locations.py`
+- Test: `tests/test_locations.py`, `tests/test_secrets.py`, `tests/test_cli.py`, `tests/test_hubcli.py`, `tests/test_hubsync.py`, `tests/test_hooks.py`, `tests/test_repo_settings.py`
 
 **Interfaces:**
 - Consumes: `locations.is_absolute`
@@ -383,7 +383,28 @@ def test_drive_letter_remote_is_local(self):
 
 - [ ] **Step 4: Files의 Test 목록을 `ut`로 돌려 `OK`.** 이어 G.
 
-- [ ] **Step 5: 커밋한다.** 메시지 `feat(paths): Git Bash 경로 인자와 Windows 경로 비교 처리`.
+- [ ] **Step 4a: 홈 경로 슬래시 형식 실패 시험을 쓴다.** 결정 A(PMT D36): 사용자 미응답이라 메인이 추천 A를 적용했고, 사용자가 바꾸면 되돌린다. 분기 없이 모든 운영체제에서 같다. D86(Linux 불변)의 예외로, Global Constraints에 적었다. 이 작업에 넣은 이유: Windows 경로 형식(드라이브 문자 뒤 `/`·`\`)을 다루는 작업이고, 같은 형식 판정(`is_local_path_remote`의 `^[A-Za-z]:[\\/]`)이 여기 있다. `tests/test_secrets.py`(`.exposure-allow`에 `home_path` 예외가 이미 있다)에 더한다:
+
+```python
+def test_home_path_drive_slash_form(self):  # PMT D36. 문자열을 이어 붙여 이 계획 문서가 검사에 걸리지 않게 한다
+    self.assert_each(
+        "home_path",
+        ["D:/" + "Users/", "c://" + "Users/", "C:/" + "Users/.a", "C:/" + "Users/a/x", '"C:/' + 'Users/a"'],
+        ["C:/Program Files/a", "XC:/" + "Users/", "C:/" + "Users/<사용자>/x", "C:/" + "Usersx/a"],
+    )
+```
+
+  - 지금(`311a465`의 정규식)도 이름이 단어 문자로 시작하면 잡힌다. macOS 대안 `/Users/\w[\w.-]*`가 드라이브 문자 뒤의 `Users` 부분에 걸리기 때문이다. 그래서 양성 4·5번째는 지금도 통과하는 회귀 확인용이다. 이 시험을 실패시키는 것은 양성 앞의 셋이다: 이름 없이 끝나는 것, 슬래시 두 개 뒤 이름이 없는 것, 이름이 `.`으로 시작하는 것. 음성 2번째(앞에 글자가 붙은 드라이브)는 이름이 없어야 한다. 이름이 있으면 macOS 대안 때문에 지금도 앞으로도 잡힌다.
+
+  - 기존 `test_home_path`(백슬래시 형식 양성 포함)는 그대로 통과해야 한다.
+  - `<`로 시작하는 이름은 잡지 않는다. Windows 파일 이름에 `<`를 쓸 수 없으니 실제 경로가 아니라 자리표시다. 그래서 설계서·이 계획·작업 14의 `P/docs/windows.md`에 쓰는 자리표시 예시 경로는 `.exposure-allow` 없이 통과한다. 지금 `/home/<이름>`을 음성으로 둔 것과 같은 규칙이다.
+  - `ut tests.test_secrets`로 새 시험만 실패하는지 확인한다.
+
+- [ ] **Step 4b: 정규식을 고친다.** `L/secrets.py:15`의 `_HOME_PATH_REGEX` 끝에 `|(?<![A-Za-z])[A-Za-z]:/+Users/+(?!<)`를 더한다. 백슬래시 쪽 `(?<![A-Za-z])[A-Za-z]:\\+Users\\+`는 바꾸지 않는다. `ci/scan_exposure.py`는 같은 정규식을 따로 갖지 않는다(`from ledger.secrets import PATTERN_NAMES, find_exposures`, 21줄). 그래서 이 한 곳만 고치면 커밋 훅·`--all`·`--range`도 함께 바뀐다. PreToolUse 차단과 `migrate`·`log` 검사도 같은 함수를 쓴다.
+
+- [ ] **Step 4c: 통과를 확인한다.** `ut tests.test_secrets tests.test_scan_exposure tests.test_ci_scripts tests.test_migrate tests.test_logcli` → `OK`. 이어 `python3 ci/scan_exposure.py --all` → 노출 없음. 계획 작성 시점(`311a465`) 확인 결과: `grep -rnE "[A-Za-z]:/+Users" tests/ plugins/ ci/ docs/ | grep -v superpowers/`는 0건이었다. 저장소 전체(`git ls-files`)에 새 정규식을 돌려도 0건이었다. 설계서와 이 계획의 예시는 모두 `<` 자리표시다. 동결 파일에도 걸리는 곳이 없다.
+
+- [ ] **Step 5: 커밋한다.** 메시지 `feat(paths): Git Bash 경로 인자와 Windows 경로 비교 처리`. 본문에 `secrets 홈 경로 탐지에 드라이브 슬래시 형식 추가(PMT D36)`를 적는다.
 
 ### Task 7: Python 실행 래퍼로 훅·명령 문서를 바꾼다 (D88, D94, 6.10 Stop 안내)
 
@@ -758,7 +779,7 @@ timeout 3000 bash scripts/ci-local.sh all                                    # 7
 | `L/hubstore.py:155-164` | SQLite `-wal`·`-shm`(폴더 상속에만 기댐) | 11 | ○(W8 한계 → 메인 판단으로 해결) | — |
 | `L/hubstore.py:136-145` | `_create_private_file`이 `O_EXCL`이라 기존 `hub.db`의 넓은 ACL이 남음 | 11 | ★ | — |
 | (`mypy --platform win32`) | `fcntl` `attr-defined` 12건(`L/worklog.py:110,120`, `L/ratelimit.py:77,78`, `L/hubstore.py:129`, `L/hubsync.py:808`) | 2 | ★ | — |
-| **`L/secrets.py:15`** | **홈 경로 탐지 정규식이 드라이브 문자 뒤 백슬래시 `Users` 형식만 잡고, F5의 슬래시 형식(`C:/Users/<사용자>`)은 잡지 않음** | 미정(질문 1) | ★ | — |
+| **`L/secrets.py:15`** | **홈 경로 탐지 정규식의 드라이브 문자 대안은 백슬래시 `Users` 형식만 잡는다. F5의 슬래시 형식은 이름이 단어 문자로 시작하면 macOS 대안 `/Users/\w`가 잡지만, 이름이 없거나 `.` 등으로 시작하면 놓친다** | 6(결정 A, PMT D36) | ★ | — |
 
 ### A.2 시험·CI (`tests/`, `ci/`, `scripts/`)
 
@@ -795,9 +816,12 @@ timeout 3000 bash scripts/ci-local.sh all                                    # 7
 4. Windows 작업에 `if: github.server_url == 'https://github.com'`를 더했다. 설계 7.1의 [추론](Gitea는 `.gitea/workflows`만 읽음)은 공식 문서로 [검증]으로 올렸다. 이 조건은 관리자 설정이 다를 때를 위한 두 번째 방어다.
 5. 플랫폼 판정을 함수 인자(`nt`)로 주입하지 않고, 호출 시점에 `oscompat.IS_NT`를 읽는다. 시험은 이 값을 패치한다(메인 결정, Global Constraints). 설계 11절은 이 방식을 구현자에게 맡겼다.
 6. `oscompat`(`IS_NT`, `BINARY_FLAG`)을 작업 3이 아니라 작업 2에서 만든다. 잠금 파일이 처음부터 `BINARY_FLAG`를 쓰게 하고, `mypy --platform win32`를 작업 2부터 0으로 유지하기 위해서다.
+7. 홈 경로 탐지가 운영체제와 관계없이 드라이브 문자 뒤 슬래시 형식도 잡는다(작업 6 Step 4a~4c). 이것은 D86(Linux 불변)의 예외다. Linux에서도 이 형식이 든 글은 차단된다. `<`로 시작하는 자리표시는 잡지 않는다.
 
 ## 부록 C. 사용자만 답할 수 있는 질문
 
-1. **`L/secrets.py:15` 홈 경로 탐지에 `C:/Users/<이름>` 슬래시 형식을 더할까?** Windows의 Claude Code는 경로를 대개 슬래시로 쓴다(F5). 더하면 Windows에서 `.ledger/`에 사용자 폴더 경로가 새는 것을 막는다. 하지만 Linux에서도 이 형식이 든 글은 차단·검사 실패로 바뀐다(D86의 Linux 불변과 충돌). 사용자 답을 기다리는 중이며, 이 계획은 결정 전까지 바꾸지 않는다.
+남은 질문 없음.
+
+결정: A(PMT D36). 이전 질문 1은 `L/secrets.py:15` 홈 경로 탐지에 드라이브 문자 뒤 슬래시 형식을 더할지였다. 사용자가 답하지 않아 메인이 추천 A를 적용했다. 사용자가 바꾸면 되돌린다. 담당은 작업 6이다.
 
 해결된 것: D96 줄바꿈 규칙을 플랫폼 분기 없이 두는 것(설계 12절)은 사용자가 승인했다(설계 승인, PMT D35). 작업 4가 이대로 구현한다.
