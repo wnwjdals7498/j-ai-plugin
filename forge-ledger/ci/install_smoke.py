@@ -11,6 +11,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+WINDOWS_ENV_KEYS: tuple[str, ...] = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATHEXT", "COMSPEC")
+
 TIMEOUT_SECONDS = 30
 BLOCK_MESSAGE = "forge-ledger: 비밀값(ipv4)이 있어 쓰기를 막았습니다"
 _ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}"
