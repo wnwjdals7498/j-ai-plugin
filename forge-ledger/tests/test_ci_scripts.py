@@ -239,7 +239,9 @@ _FAKE_HOME = "/home/" + "alice/notes"
 _SCANNER_FILES = (
     "forge-ledger/ci/scan_exposure.py",
     "forge-ledger/plugins/forge-ledger/ledger/__init__.py",
+    "forge-ledger/plugins/forge-ledger/ledger/oscompat.py",
     "forge-ledger/plugins/forge-ledger/ledger/secrets.py",
+    "forge-ledger/plugins/forge-ledger/ledger/stdio.py",
 )
 
 

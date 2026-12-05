@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,7 @@ if _CI_DIR not in sys.path:
     sys.path.insert(0, _CI_DIR)
 
 import scan_exposure  # noqa: E402
-from tests.platform_support import home_env, posix_only  # noqa: E402
+from tests.platform_support import home_env, nt_rules, posix_only  # noqa: E402
 
 _TOKEN = "plane_api_" + "a" * 32
 
@@ -155,7 +156,7 @@ class TestAllMode(_RepoCase):
         self.assertIn("노출 없음", out)
 
     def test_skips_binary_and_non_utf8_and_deleted(self) -> None:
-        (self.repo / "nul.bin").write_bytes(b"\x00 10.1.2.3\n")
+        (self.repo / "zero-byte.bin").write_bytes(b"\x00 10.1.2.3\n")
         (self.repo / "latin1.txt").write_bytes(b"\xff\xfe 10.1.2.3\n")
         _write(self.repo / "gone.md", "10.1.2.3\n")
         _git(self.repo, "add", "-A")
@@ -373,7 +374,7 @@ class TestHistoryMode(_RepoCase):
         self.assertEqual((rc, out.splitlines()), (1, [f"{head}:a.md:ipv4"]))
 
     def test_skips_binary_and_survives_non_utf8(self) -> None:
-        (self.repo / "nul.bin").write_bytes(b"\x00 10.1.2.3\n")
+        (self.repo / "zero-byte.bin").write_bytes(b"\x00 10.1.2.3\n")
         (self.repo / "latin1.txt").write_bytes(b"\xff\xfe plain\n")
         _commit(self.repo, "first")
         rc, out, err = self.run_main("--history")
@@ -444,6 +445,23 @@ class TestStdinMode(_RepoCase):
         proc = self._run_bytes()
         self.assertEqual((proc.returncode, proc.stdout), (1, b"stdin:1:ipv4\n"), proc.stderr)
 
+
+class TestEntryPoint(_RepoCase):
+    def test_nt_entry_prints_korean_on_cp1252_strict_stdout(self) -> None:
+        # Windows에서 훅이 파이프로 띄우면 stdout은 cp1252 strict다. "노출 없음"에서 예외가 나지 않아야 한다.
+        _write(self.repo / "a.md", "normal text\n")
+        _git(self.repo, "add", "-A")
+        streams = {
+            name: io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict", newline="\n")
+            for name in ("stdin", "stdout", "stderr")
+        }
+        argv = [str(ROOT / "ci" / "scan_exposure.py"), "--staged"]
+        with nt_rules(), _inside(self.repo), mock.patch.object(sys, "argv", argv):
+            with mock.patch.multiple(sys, **streams), self.assertRaises(SystemExit) as caught:
+                runpy.run_path(argv[0], run_name="__main__")
+        streams["stdout"].flush()
+        self.assertEqual(caught.exception.code, 0)
+        self.assertEqual(streams["stdout"].buffer.getvalue().decode("utf-8"), "노출 없음\n")
 
 class TestUsage(_RepoCase):
     def test_usage_errors_return_2(self) -> None:
