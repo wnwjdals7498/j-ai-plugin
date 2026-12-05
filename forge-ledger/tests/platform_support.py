@@ -31,6 +31,11 @@ def child_env(extra: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
+def make_executable(path: Path) -> None:
+    """실행 비트를 준다. Windows에서는 무해하다."""
+    os.chmod(path, path.stat().st_mode | 0o755)
+
+
 def home_env(tmp: Path) -> dict[str, str]:
     return {
         "HOME": str(tmp),

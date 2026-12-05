@@ -16,6 +16,13 @@ def write_text_lf(path: Path, text: str) -> None:
     path.write_bytes(text.encode("utf-8"))
 
 
+def ledger_command(root: str) -> str:
+    """안내문에 넣는 ledger 실행 명령. Windows는 Python 실행 래퍼를 거친다(D88)."""
+    if IS_NT:
+        return f'sh "{root}/scripts/py.sh" "{root}/scripts/ledger.py"'
+    return f'python3 "{root}/scripts/ledger.py"'
+
+
 def text_encoding() -> Optional[str]:
     """문자 모드 입출력에 줄 인코딩. Windows가 아니면 None(기본값 유지)."""
     return "utf-8" if IS_NT else None

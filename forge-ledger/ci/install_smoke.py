@@ -92,6 +92,13 @@ def _check_hooks_json(root: Path, python: str) -> SmokeResult:
     return SmokeResult("hooks_json", True, "")
 
 
+def _check_wrapper(root: Path) -> SmokeResult:
+    proc = _run(["sh", str(root / "scripts" / "py.sh"), str(root / "scripts" / "ledger.py"), "--help"])
+    if proc.returncode != 0:
+        return SmokeResult("wrapper", False, f"종료 {proc.returncode}")
+    return SmokeResult("wrapper", True, "")
+
+
 def _check_session_start(root: Path, python: str) -> SmokeResult:
     proc = _run(
         [python, str(root / "hooks" / "session_start.py")],
@@ -135,6 +142,7 @@ def _check_pre_tool_use_allow(root: Path, python: str) -> SmokeResult:
 _CHECKS: list[tuple[str, Callable[[Path, str], SmokeResult]]] = [
     ("cli_help", _check_cli_help),
     ("hooks_json", _check_hooks_json),
+    ("wrapper", lambda root, _python: _check_wrapper(root)),
     ("session_start", _check_session_start),
     ("pre_tool_use_block", _check_pre_tool_use_block),
     ("pre_tool_use_allow", _check_pre_tool_use_allow),

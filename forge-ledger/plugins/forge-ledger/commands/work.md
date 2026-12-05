@@ -5,8 +5,10 @@ argument-hint: "start|note|verify|end <코드> [옵션]"
 
 아래 명령을 실행하고 결과를 간결히 보고한다.
 
+Bash 도구로 실행한다(PowerShell 도구 아님).
+
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" work $ARGUMENTS
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" work $ARGUMENTS
 ```
 
 - `start <코드> [--take]`: 착수. `--take`는 30분 넘게 기록이 없는 다른 사람의 점유를 넘겨받는다.

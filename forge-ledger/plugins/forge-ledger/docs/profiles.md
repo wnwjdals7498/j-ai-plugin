@@ -48,7 +48,7 @@ repos:
 저장소에서 다음 기존 플러그인 실행기로 판정 결과와 추가 검사 목록을 확인하세요. `${CLAUDE_PLUGIN_ROOT}`는 플러그인 실행 환경에서 제공하는 경로입니다. 일반 셸에서는 설치된 플러그인 폴더의 실제 경로로 바꾸세요.
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show
 ```
 
 다른 경로는 명령 끝에 `--repo <경로>`를 붙입니다. 출력의 프로필, 판정 근거, 저장 방식, 일지 대상, 훅 정책, 설정과 상태 폴더를 확인하세요. `ledger profile show`는 토큰 값을 출력하지 않습니다.

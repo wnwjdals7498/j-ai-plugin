@@ -16,7 +16,7 @@ if _CI_DIR not in sys.path:
 import install_smoke  # noqa: E402
 
 PLUGIN = ROOT / "plugins" / "forge-ledger"
-EXPECTED_NAMES = ["cli_help", "hooks_json", "session_start", "pre_tool_use_block", "pre_tool_use_allow"]
+EXPECTED_NAMES = ["cli_help", "hooks_json", "wrapper", "session_start", "pre_tool_use_block", "pre_tool_use_allow"]
 FAKE_IP = "10." + "1.2.3"
 
 
@@ -54,6 +54,15 @@ class TestInstallSmoke(unittest.TestCase):
         self.assertFalse(by_name["hooks_json"])
         self.assertFalse(by_name["session_start"])
         self.assertTrue(by_name["cli_help"])
+
+    def test_detects_wrapper_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_plugin(Path(tmp))
+            (root / "scripts" / "py.sh").write_bytes(b"exit 3\n")
+            results = install_smoke.run_smoke(root, sys.executable)
+        by_name = {r.name: (r.ok, r.detail) for r in results}
+        self.assertEqual(by_name["wrapper"], (False, "종료 3"))
+        self.assertTrue(by_name["cli_help"][0])
 
     def test_main_exit_codes_and_output(self) -> None:
         out = io.StringIO()

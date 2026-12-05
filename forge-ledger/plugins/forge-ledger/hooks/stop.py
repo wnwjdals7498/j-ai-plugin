@@ -15,6 +15,7 @@ _PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
 if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
+from ledger import oscompat  # noqa: E402
 from ledger.locations import native_path  # noqa: E402
 from ledger.ratelimit import default_state_dir  # noqa: E402
 from ledger.profiles import load_profiles  # noqa: E402
@@ -60,7 +61,7 @@ def _decide_allowed(payload: dict[str, Any], env: Mapping[str, str], now: dateti
             if last_at is None or _timestamp(row["timestamp"]).replace(microsecond=0) > last_at:
                 root = env.get("CLAUDE_PLUGIN_ROOT") or _PLUGIN_ROOT
                 return (
-                    f'작업 일지를 남긴 뒤 종료하라: python3 "{root}/scripts/ledger.py" '
+                    f"작업 일지를 남긴 뒤 종료하라: {oscompat.ledger_command(root)} "
                     f'log add --auto --session {session} "<이번 세션에서 한 일 1~3줄>"'
                 )
     return None

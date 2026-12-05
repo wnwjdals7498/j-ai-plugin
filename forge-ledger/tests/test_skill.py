@@ -199,13 +199,19 @@ class SkillTest(unittest.TestCase):
         plan_fm = plan_cmd.split("---")[1]
         self.assertIn("description:", plan_fm)
         self.assertIn("argument-hint:", plan_fm)
-        self.assertIn('python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" plan $ARGUMENTS', plan_cmd)
+        self.assertIn(
+            'sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" plan $ARGUMENTS',
+            plan_cmd,
+        )
 
         decide_cmd = (COMMANDS / "decide.md").read_text(encoding="utf-8")
         decide_fm = decide_cmd.split("---")[1]
         self.assertIn("description:", decide_fm)
         self.assertIn("argument-hint:", decide_fm)
-        self.assertIn('python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" decide $ARGUMENTS', decide_cmd)
+        self.assertIn(
+            'sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" decide $ARGUMENTS',
+            decide_cmd,
+        )
 
     def test_no_secrets_in_plugin_docs(self) -> None:
         paths = [
