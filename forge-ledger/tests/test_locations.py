@@ -1,16 +1,29 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ledger.flows import Repo
-from ledger.locations import default_state_root, home, is_absolute, migrations_dir, profiles_file, state_dir
+from ledger.locations import (
+    default_state_root,
+    home,
+    is_absolute,
+    is_local_path_remote,
+    migrations_dir,
+    native_path,
+    path_key,
+    profiles_file,
+    run_cygpath,
+    state_dir,
+)
 from ledger.migrate import Manifest, manifest_path, resolve_source_dir
 from ledger.profiles import Match, ProfileFile, _match, load_profiles, profiles_path
 from ledger.ratelimit import default_state_dir
-from ledger.settings import select_profile
+from ledger.settings import normalize_remote, select_profile
 from tests.platform_support import nt_rules, posix_only, windows_only
 
 ABS = {r"C:\x": True, "C:/x": True, "C:x": False, "/c/x": False, r"\\s\h\x": True, "//s/h/x": True, r"\x": False}
@@ -134,6 +147,63 @@ class NtRuleTests(unittest.TestCase):
                         select_profile(repo, rules, env)
                     with self.assertRaisesRegex(ValueError, message):
                         resolve_source_dir(_manifest("~/x"), env)
+
+
+class NativePathTests(unittest.TestCase):
+    def test_native_path_uses_cygpath(self) -> None:
+        with nt_rules():
+            self.assertEqual(native_path("/tmp/x", cygpath=lambda v: r"C:\msys\tmp\x"), r"C:\msys\tmp\x")
+
+    def test_native_path_without_cygpath(self) -> None:
+        with nt_rules():
+            self.assertEqual(native_path("/d/work/r", cygpath=lambda v: None), r"D:\work\r")
+            with self.assertRaisesRegex(ValueError, "cygpath가 필요"):
+                native_path("/tmp/x", cygpath=lambda v: None)
+
+    def test_native_path_looks_up_cygpath_at_call_time(self) -> None:
+        with nt_rules(), patch("ledger.locations.run_cygpath", return_value=r"C:\y") as cygpath:
+            self.assertEqual(native_path("/c/y"), r"C:\y")
+            for value in ("C:/work/x", r"C:\work\x", "relative/x", ""):
+                self.assertEqual(native_path(value), value)
+        cygpath.assert_called_once_with("/c/y")
+
+    def test_run_cygpath(self) -> None:
+        def done(code: int, out: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess([], code, out, "")
+
+        with patch("ledger.locations.subprocess.run", return_value=done(0, "C:\\x y\n")) as run:
+            self.assertEqual(run_cygpath("/c/x y"), r"C:\x y")
+        self.assertEqual(run.call_args.args[0], ["cygpath", "-w", "/c/x y"])
+        for failure in (done(1, "C:\\x\n"), done(0, "\n")):
+            with patch("ledger.locations.subprocess.run", return_value=failure):
+                self.assertIsNone(run_cygpath("/c/x"))
+        for error in (FileNotFoundError("cygpath"), subprocess.TimeoutExpired("cygpath", 1)):
+            with patch("ledger.locations.subprocess.run", side_effect=error):
+                self.assertIsNone(run_cygpath("/c/x"))
+
+    @posix_only
+    def test_native_path_posix_identity(self) -> None:
+        self.assertEqual(native_path("/tmp/x"), "/tmp/x")
+
+    def test_registry_match_ignores_case_on_nt(self) -> None:
+        with nt_rules():
+            self.assertEqual(path_key(r"C:\Work\Repo"), path_key("c:/work/repo"))
+
+    @posix_only
+    def test_path_key_posix_identity(self) -> None:
+        self.assertEqual(path_key("/Work/Repo"), "/Work/Repo")
+
+    def test_drive_letter_remote_is_local_on_nt(self) -> None:
+        with nt_rules():
+            self.assertTrue(is_local_path_remote("C:/repos/x.git"))
+            self.assertTrue(is_local_path_remote(r"C:\repos\x"))
+            self.assertFalse(is_local_path_remote("git@h:o/n"))
+            self.assertFalse(is_local_path_remote("h:o/n"))
+
+    @posix_only
+    def test_drive_letter_remote_unchanged_on_posix(self) -> None:
+        self.assertFalse(is_local_path_remote("C:/repos/x.git"))
+        self.assertEqual(normalize_remote("C:/repos/x.git"), "c//repos/x")
 
 
 @posix_only

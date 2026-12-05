@@ -13,6 +13,7 @@ from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
 from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
 from ledger.hubcli import HUB_COMMANDS, add_hub_parsers, run_hub
+from ledger.locations import native_path
 from ledger.logcli import add_log_parser, run_log
 from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
@@ -24,6 +25,8 @@ from ledger.secrets import find_secrets
 from ledger.settings import guard_command, resolve_settings
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "skills" / "ledger-plan" / "templates"
+# 파일·경로를 받는 인자의 dest. 자유 문장과 날짜(`log show --from`)는 넣지 않는다.
+_PATH_ARGS = ("repo", "from_file", "body_file", "file")
 
 
 class _CliInputError(Exception):
@@ -145,6 +148,14 @@ def _add_work_parsers(sub: argparse._SubParsersAction[_ArgumentParser], repo_par
     w_end.add_argument("--reason", help="--skip의 사유")
 
 
+def _native_args(args: argparse.Namespace) -> None:
+    """경로 인자를 한 번만 Windows 형식으로 바꾼다(D98). `log add --repo`는 경로가 아니라 저장소 이름표다."""
+    for name in _PATH_ARGS:
+        value = getattr(args, name, None)
+        if value and not (name == "repo" and args.command == "log"):
+            setattr(args, name, native_path(value))
+
+
 def _git_head(path: Path) -> str:
     try:
         proc = subprocess.run(  # nosec B603 B607 # 고정 git rev-parse 명령(shell=False)
@@ -259,6 +270,12 @@ def main(
         return int(exc.code) if isinstance(exc.code, int) else 0
     except _CliInputError:
         _emit_error("명령 인자가 잘못되었습니다. --help로 사용법을 확인하세요", token)
+        return 1
+
+    try:
+        _native_args(args)
+    except ValueError as exc:
+        _emit_error(str(exc), token)
         return 1
 
     if args.command == "log":

@@ -113,7 +113,7 @@ def select_profile(repo: Repo, file: ProfileFile, env: Mapping[str, str]) -> Sel
     root = repo.root.resolve(strict=False)
     needs_remote = any(item.remote for item in file.repos) or any(rule.remote for rule in file.rules)
     raw = selected_remote(root) if needs_remote else None
-    remote = normalize_remote(raw) if raw else None
+    remote = normalize_remote(raw) if raw and not locations.is_local_path_remote(raw) else None
 
     def matches(selector: str, path: str, exact: bool) -> bool:
         if path:

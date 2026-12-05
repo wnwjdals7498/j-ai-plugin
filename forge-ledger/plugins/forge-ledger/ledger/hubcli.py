@@ -40,6 +40,7 @@ from ledger.hubsync import (
     sync_paths,
 )
 from ledger.hubview import render_text, summary
+from ledger.locations import path_key
 from ledger.logcli import make_worklog_store
 from ledger.ratelimit import bucket_name, default_state_dir
 from ledger.profiles import load_profiles
@@ -192,11 +193,12 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
                     raise
                 ref = None
             else:
-                save_registry(state_dir, [*registry, str(target)])
+                known = any(path_key(path) == path_key(str(target)) for path in registry)
+                save_registry(state_dir, registry if known else [*registry, str(target)])
         paths = [str(target)] if args.repo else load_registry(state_dir)
         outcomes = []
         if target is not None and ref is None:
-            paths = [path for path in paths if path != str(target)]
+            paths = [path for path in paths if path_key(path) != path_key(str(target))]
             outcomes.append(missing_outcome or path_failure(str(target), now, json_logger(err)))
         outcomes.extend(_sync(store, paths, env, now, err, explicit=bool(args.repo)))
     say("\n".join(map(_outcome_line, outcomes)) if outcomes else render_text({"repos": []}))

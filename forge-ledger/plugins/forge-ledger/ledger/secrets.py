@@ -12,7 +12,10 @@ _GITLAB_REGEX = r"glpat-[A-Za-z0-9_-]{20,}"
 _FIGMA_REGEX = r"figd_[A-Za-z0-9_-]{20,}"
 _TELEGRAM_REGEX = r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"
 # `[/]`는 이 파일 자신이 검사에 걸리지 않게 하는 표기다.
-_HOME_PATH_REGEX = r"/home/\w[\w.-]*|/data/home[/]|/Users/\w[\w.-]*|(?<![A-Za-z])[A-Za-z]:\\+Users\\+"
+_HOME_PATH_REGEX = (
+    r"/home/\w[\w.-]*|/data/home[/]|/Users/\w[\w.-]*|(?<![A-Za-z])[A-Za-z]:\\+Users\\+"
+    r"|(?<![A-Za-z])[A-Za-z]:/+Users/+(?!<)"
+)
 # 앞쪽 lookbehind는 긴 한 줄에서 검사 시간이 길이의 제곱으로 늘지 않게 한다.
 _EMAIL_REGEX = r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])"
 # 뒤에 `.글자`·`(`가 오면 파일 이름(settings.local.json)이나 코드(threading.local())로 본다.

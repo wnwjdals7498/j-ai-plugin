@@ -8,6 +8,7 @@ from unittest.mock import patch
 from ledger.flows import Repo
 from ledger.profiles import Match, ProfileFile, RepoEntry
 from ledger.settings import normalize_remote, select_profile, selected_remote
+from tests.platform_support import nt_rules, posix_only
 
 
 class ProfileMatchTests(unittest.TestCase):
@@ -118,6 +119,22 @@ class ProfileMatchTests(unittest.TestCase):
                 self.assertNotIn("secret", str(caught.exception))
             with patch("ledger.settings.subprocess.run", side_effect=AssertionError("unneeded")):
                 self.assertEqual(select_profile(Repo.at(root), ProfileFile({}, (), (), ()), {}).name, "default")
+
+
+class DriveLetterRemoteTests(unittest.TestCase):
+    def _select(self) -> str:
+        profiles = ProfileFile({}, (Match("c//repos/x", "", "work"),), (), ())
+        with tempfile.TemporaryDirectory() as temp:
+            with patch("ledger.settings.selected_remote", return_value="C:/repos/x.git"):
+                return select_profile(Repo(Path(temp), "x"), profiles, {}).name
+
+    def test_drive_letter_remote_does_not_match_remote_selector_on_nt(self):
+        with nt_rules(), patch("ledger.flows.resolve_path", side_effect=AssertionError("unneeded")):
+            self.assertEqual(self._select(), "default")
+
+    @posix_only
+    def test_drive_letter_remote_still_matches_on_posix(self):
+        self.assertEqual(self._select(), "work")
 
 
 if __name__ == "__main__":

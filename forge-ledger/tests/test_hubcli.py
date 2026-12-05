@@ -19,10 +19,11 @@ from ledger import factory
 from ledger.cli import main
 from ledger.config import LedgerConfig, PlaneProject, save_config
 from ledger.hubstore import load_registry
-from ledger.hubsync import sync_lock
+from ledger.hubsync import MissingForgeUrl, sync_lock
 from ledger.ratelimit import RateLimiter, make_shared_limiter
 from tests.fakes import FakePlaneServer
 from tests.hub_fakes import FakeGiteaServer
+from tests.platform_support import nt_rules
 
 _SCRIPT = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger" / "scripts" / "ledger.py"
 _EMPTY_TEXT = "등록된 저장소 없음 — ledger sync로 등록하세요"
@@ -1453,6 +1454,26 @@ repos:
         env = {**self.env, "FORGE_LEDGER_GITEA_URL": "no-scheme"}
         self.assertEqual(self._cli("sync", "--repo", str(mono), env=env)[0], 1)
         self.assertEqual(list(self._status()["o/n"]["sources"]), ["gitea", "plane"])
+
+    def test_registration_ignores_case_on_nt(self) -> None:
+        from ledger.hubstore import save_registry
+
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
+        other = str(self.repo).swapcase()
+        save_registry(self.state_dir, [other])
+        with nt_rules(), patch("ledger.locations.run_cygpath", side_effect=lambda value: value):
+            code, _, err = self._cli("sync", "--repo", str(self.repo))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(load_registry(self.state_dir), [other])
+
+    def test_unresolved_target_is_not_synced_twice_on_nt(self) -> None:
+        from ledger.hubstore import save_registry
+
+        save_registry(self.state_dir, [str(self.repo).swapcase()])
+        with nt_rules(), patch("ledger.hubcli.hub_repo_ref", side_effect=MissingForgeUrl("x")):
+            with patch("ledger.hubcli._sync", return_value=[]) as sync:
+                self._cli("sync", cwd=self.repo)
+        self.assertEqual(sync.call_args.args[1], [])
 
     def test_sync_outside_git_syncs_registered_only(self) -> None:
         code, out, _ = self._cli("sync")

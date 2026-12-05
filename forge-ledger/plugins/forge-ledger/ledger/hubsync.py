@@ -25,6 +25,7 @@ from ledger.factory import connection_env, forge_credentials
 from ledger.flows import Repo
 from ledger.gitlab import InvalidGitLabUrl, parse_gitlab_url
 from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, load_registry, url_digest
+from ledger.locations import is_local_path_remote, path_key
 from ledger.oscompat import BINARY_FLAG
 from ledger.profiles import REPO_ENTRY_GUIDE, load_profiles
 from ledger.settings import (
@@ -147,7 +148,7 @@ def remote_identity(url: str, *, forge: str, base_url: str) -> tuple[str, str, s
         except ValueError:
             path = None
     else:
-        match = _SCP_RE.match(url)
+        match = None if is_local_path_remote(url) else _SCP_RE.match(url)
         if match is not None:
             path = match.group("path")
             host = url.split(":", 1)[0].rsplit("@", 1)[-1].lower()
@@ -390,7 +391,7 @@ def _repo_tracker_workspace(store: HubStore, ref: RepoRef, env: Mapping[str, str
         return ""
     unreadable = False
     for path in repo.local_paths:
-        if path == ref.path or not os.path.isdir(path):
+        if path_key(path) == path_key(ref.path) or not os.path.isdir(path):
             continue
         try:
             settings = resolve_settings(Path(path), env, exact_root=True)
@@ -424,6 +425,8 @@ def _check_previous_sources(
 
 def _remote_name_candidate(remote: str, ref: RepoRef) -> bool:
     """설정 판독이 실패했을 때도 동명일 수 있는 경로를 보수적으로 찾는다."""
+    if is_local_path_remote(remote):
+        return False
     try:
         if "://" in remote:
             parsed = urllib.parse.urlsplit(remote)
@@ -455,7 +458,7 @@ def registration_ref(
 ) -> RepoRef:
     """기존 경로의 역할과 다른 복제본의 연결을 확인한다. 호출자는 대조 잠금을 보유한다."""
     rows = store.repos()
-    path_rows = [row for row in rows if ref.path in row.local_paths]
+    path_rows = [row for row in rows if path_key(ref.path) in map(path_key, row.local_paths)]
     switch = bool(
         len(path_rows) == 1
         and path_rows[0].forge != ref.forge

@@ -4,13 +4,53 @@ from __future__ import annotations
 
 import ntpath
 import os
+import re
+import subprocess  # nosec B404 # cygpath 경로 변환
 from collections.abc import Mapping
 from pathlib import Path, PureWindowsPath
-from typing import Optional
+from typing import Callable, Optional
 
 from ledger import oscompat
 
 _APP = "forge-ledger"
+_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_MSYS_DRIVE_RE = re.compile(r"^/([A-Za-z])/(.*)$")
+
+
+def run_cygpath(value: str) -> Optional[str]:
+    """`cygpath -w`의 결과. cygpath가 없거나 실패하면 None."""
+    try:
+        proc = subprocess.run(  # nosec B603 B607 # 고정된 cygpath 명령(shell=False)
+            ["cygpath", "-w", value], capture_output=True, text=True, encoding="utf-8", check=False, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.rstrip("\r\n") or None
+
+
+def native_path(value: str, *, cygpath: Optional[Callable[[str], Optional[str]]] = None) -> str:
+    """경로 인자의 MSYS 형식(`/c/…`·`/tmp/…`)을 Windows 경로로 바꾼다(D98). POSIX는 값 그대로."""
+    if not oscompat.IS_NT or not value.startswith("/"):
+        return value
+    converted = (cygpath or run_cygpath)(value)
+    if converted is not None:
+        return converted
+    match = _MSYS_DRIVE_RE.match(value)
+    if match is None:
+        raise ValueError("경로를 Windows 형식으로 바꿀 수 없음: Git Bash의 cygpath가 필요 (예: C:/Users/<사용자>/…)")
+    return f"{match[1].upper()}:\\" + match[2].replace("/", "\\")
+
+
+def path_key(path: str) -> str:
+    """저장소 경로 비교용 값. Windows는 대소문자와 구분자 차이를 없앤다. 저장에는 쓰지 않는다."""
+    return ntpath.normcase(path) if oscompat.IS_NT else path
+
+
+def is_local_path_remote(raw: str) -> bool:
+    """Windows에서 드라이브 문자로 시작하는 원격은 scp 형식이 아니라 로컬 경로다."""
+    return oscompat.IS_NT and _DRIVE_RE.match(raw) is not None
 
 
 def is_absolute(value: str) -> bool:

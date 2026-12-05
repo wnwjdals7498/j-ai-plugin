@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from hooks import pre_tool_use, session_start
+from hooks import pre_tool_use, session_start, stop
 from hooks.pre_tool_use import should_block
 from hooks.session_start import build_exports, hub_summary, maybe_refresh, summary
 from ledger.adapters import ProjectInfo
@@ -30,6 +30,7 @@ from ledger.settings import resolve_settings
 from ledger.worklog import LocalLog, new_entry
 from tests.fakes import FakePlaneServer
 from tests.gitlab_fake import FakeGitLab
+from tests.platform_support import nt_rules, windows_only
 from ledger.hubstore import DB_NAME, HubStore, save_registry
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger"
@@ -989,6 +990,56 @@ class HooksTest(unittest.TestCase):
         self.assertFalse((self.state_dir / DB_NAME).exists())
         self._register()
         self.assertTrue(self._refresh(env)[0])  # 실행 기록이 없다
+
+    def test_registry_check_ignores_case_on_nt(self) -> None:
+        save_registry(self.state_dir, [str(self.repo).swapcase()])
+        env = {**self.state_env, "FORGE_LEDGER_PLANE_TOKEN": "tok"}
+        settings = resolve_settings(self.repo, env, exact_root=True)
+        spawned: list[list[str]] = []
+        with nt_rules():
+            started = session_start._refresh_prepared(
+                self.repo, env, settings, NOW, lambda argv, child: spawned.append(argv)
+            )
+        self.assertTrue(started)
+        self.assertEqual(len(spawned), 1)
+
+    def test_session_start_converts_project_dir_on_nt(self) -> None:
+        with patch.dict(os.environ, {**self.state_env, "CLAUDE_PROJECT_DIR": "/c/r"}, clear=True):
+            with nt_rules(), patch("ledger.locations.run_cygpath", return_value=r"C:\r"):
+                with patch.object(session_start, "project_root", side_effect=ValueError("stop here")) as root:
+                    self.assertEqual(session_start.main(), 0)
+        root.assert_called_once_with(Path(r"C:\r"))
+
+    def test_stop_converts_project_dir_on_nt(self) -> None:
+        env = {**self.state_env, "CLAUDE_PROJECT_DIR": "/c/r"}
+        profiles = SimpleNamespace(rules=(1,), repos=())
+        with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO("{}")):
+            with nt_rules(), patch("ledger.locations.run_cygpath", return_value=r"C:\r"):
+                with patch.object(stop, "load_profiles", return_value=profiles):
+                    with patch("ledger.flows.Repo.discover", side_effect=ValueError("stop here")) as discover:
+                        self.assertEqual(stop.main(), 0)
+        discover.assert_called_once_with(Path(r"C:\r"))
+
+    @windows_only
+    def test_registered_path_with_other_case_reuses_repo(self) -> None:
+        repo = self.tmp_path / "Work" / "R"
+        repo.mkdir(parents=True)
+        registered = str(repo.resolve()).upper()
+        current = Path(str(repo.resolve()).lower())
+        store = HubStore(self.state_dir)
+        repo_id = store.upsert_repo("o", "n", registered, "forge")
+        save_registry(self.state_dir, [registered])
+        self._record_run(store, repo_id, "forge", NOW)
+        env = {**self.state_env, "FORGE_LEDGER_PLANE_TOKEN": "tok"}
+        spawned: list[list[str]] = []
+
+        def refresh(now: datetime) -> bool:
+            return maybe_refresh(current, env, now, lambda argv, child: spawned.append(argv))
+
+        self.assertIsNotNone(hub_summary(current, env, NOW))
+        self.assertFalse(refresh(NOW))  # 같은 DB 행의 최근 대조를 본다
+        self.assertEqual(spawned, [])
+        self.assertTrue(refresh(NOW + timedelta(seconds=601)))  # 등록 목록에서도 찾았다
 
     def test_default_spawn_is_detached_and_silent(self) -> None:
         with patch.object(session_start.subprocess, "Popen") as popen:

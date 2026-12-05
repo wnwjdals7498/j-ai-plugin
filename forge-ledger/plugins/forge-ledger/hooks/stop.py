@@ -15,6 +15,7 @@ _PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
 if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
+from ledger.locations import native_path  # noqa: E402
 from ledger.ratelimit import default_state_dir  # noqa: E402
 from ledger.profiles import load_profiles  # noqa: E402
 from ledger.worklog import LocalLog  # noqa: E402
@@ -77,7 +78,7 @@ def main() -> int:
                 from ledger.flows import Repo
                 from ledger.settings import select_profile
 
-                repo = Repo.discover(Path(project_dir))
+                repo = Repo.discover(Path(native_path(project_dir)))
                 selection = select_profile(repo, profiles, env)
                 profile = profiles.profiles[selection.name]
                 if profile.worklog != "plane" or not profile.hooks.stop_worklog:

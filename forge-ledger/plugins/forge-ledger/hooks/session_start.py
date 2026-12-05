@@ -26,6 +26,7 @@ from ledger.history import parse_history  # noqa: E402
 from ledger.hubstore import DB_NAME, HubStore, load_registry  # noqa: E402
 from ledger.hubsync import project_root  # noqa: E402
 from ledger.hubview import render_session, repo_summary  # noqa: E402
+from ledger.locations import native_path, path_key  # noqa: E402
 from ledger.ratelimit import default_state_dir  # noqa: E402
 from ledger.worklog import LocalLog  # noqa: E402
 
@@ -178,7 +179,7 @@ def _refresh_prepared(
     state_dir = default_state_dir(child_env)
     path = str(repo_root.resolve())
     # 등록 목록은 DB 밖에 있어, DB를 다시 만든 뒤에도 대조가 다시 돈다.
-    if path not in load_registry(state_dir):
+    if path_key(path) not in map(path_key, load_registry(state_dir)):
         return False
     started = _last_sync_start(state_dir, path)
     if started is not None and now - started <= _REFRESH_AFTER:
@@ -224,7 +225,7 @@ def main() -> int:
         project_dir = env.get("CLAUDE_PROJECT_DIR", "")
         if project_dir:
             now = datetime.now(timezone.utc)
-            repo_root = project_root(Path(project_dir))
+            repo_root = project_root(Path(native_path(project_dir)))
             child_env = child_env_with_options(env)
             try:
                 settings = resolve_settings(repo_root, child_env, exact_root=True, defer_default_config_errors=True)

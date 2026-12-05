@@ -35,9 +35,12 @@ from ledger.hubsync import (
     sync_lock,
     sync_paths,
     sync_repo,
+    _remote_name_candidate,
+    _repo_tracker_workspace,
 )
 from ledger.hubview import health, render_session, repo_summary
 from ledger.plane import PlaneAuthError, PlaneUnavailable
+from tests.platform_support import nt_rules, posix_only
 
 FORGE_URL = "http://forge.invalid"
 PM_URL = "http://pm.invalid"
@@ -1608,6 +1611,51 @@ class LogTest(_SyncCase):
             self.assertNotIn(forbidden, text)
         for path in self.state_dir.iterdir():
             self.assertNotIn(token.encode(), path.read_bytes(), path.name)
+
+
+class WindowsPathComparisonTest(_SyncCase):
+    """`nt` 규칙에서 저장 경로와 대소문자만 다른 경로를 같은 저장소로 본다."""
+
+    def _stored(self) -> tuple[Path, str]:
+        root = self.tmp / "Work"
+        root.mkdir()
+        self.store.upsert_repo("o", "n", str(root), "kept")
+        return root, str(root).swapcase()
+
+    def test_find_repo_by_path(self) -> None:
+        _, other = self._stored()
+        with nt_rules():
+            found = self.store.find_repo_by_path(other)
+        self.assertEqual(found.name if found else None, "n")
+
+    @posix_only
+    def test_find_repo_by_path_is_exact_on_posix(self) -> None:
+        _, other = self._stored()
+        self.assertIsNone(self.store.find_repo_by_path(other))
+
+    def test_workspace_lookup_skips_current_path(self) -> None:
+        _, other = self._stored()
+        with nt_rules(), patch("ledger.hubsync.resolve_settings", side_effect=AssertionError("current path")):
+            self.assertEqual(_repo_tracker_workspace(self.store, RepoRef(other, "o", "n", "", ()), {}), "")
+
+    def test_registration_sees_membership_of_path(self) -> None:
+        _, other = self._stored()
+        with nt_rules(), self.assertRaisesRegex(RepoResolveError, "경로의 소속"):
+            registration_ref(self.store, RepoRef(other, "o", "renamed", "", ()), {})
+
+    def test_drive_letter_remote_is_not_a_forge_remote_on_nt(self) -> None:
+        ref = RepoRef("p", "repos", "x", "", ())
+        with nt_rules():
+            for url in ("C:/repos/x.git", r"C:\repos\x"):
+                with self.subTest(url=url), self.assertRaisesRegex(RepoResolveError, "owner/name"):
+                    parse_remote(url)
+                self.assertFalse(_remote_name_candidate(url, ref))
+            self.assertTrue(_remote_name_candidate("git@h:repos/x.git", ref))
+
+    @posix_only
+    def test_drive_letter_remote_unchanged_on_posix(self) -> None:
+        self.assertEqual(parse_remote("C:/repos/x.git"), ("repos", "x"))
+        self.assertTrue(_remote_name_candidate("C:/repos/x.git", RepoRef("p", "repos", "x", "", ())))
 
 
 if __name__ == "__main__":

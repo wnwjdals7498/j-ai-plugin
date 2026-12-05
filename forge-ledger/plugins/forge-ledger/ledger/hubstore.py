@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
 from ledger import filelock
+from ledger.locations import path_key
 from ledger.oscompat import BINARY_FLAG
 
 WORKSPACE_REPO_ID = 0
@@ -302,7 +303,8 @@ class HubStore:
         ]
 
     def find_repo_by_path(self, local_path: str) -> Optional[RepoRow]:
-        return next((repo for repo in self.repos() if local_path in repo.local_paths), None)
+        key = path_key(local_path)
+        return next((repo for repo in self.repos() if key in map(path_key, repo.local_paths)), None)
 
     def start_run(self, source_id: int, repo_id: int, now: str) -> int:
         with self._write() as conn:
