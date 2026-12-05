@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
+import signal
 import sys
 import threading
 import urllib.parse
@@ -199,6 +200,23 @@ def _sync_loop(sync_once: Callable[[], None], wait_s: float, stop: threading.Eve
         stop.wait(wait_s)
 
 
+def _ctrl_break_as_interrupt() -> Callable[[], None]:
+    """Windows의 Ctrl+Break(`CTRL_BREAK_EVENT`)도 Ctrl+C처럼 `KeyboardInterrupt`로 받는다. 되돌리는 함수를 준다.
+
+    Python은 SIGINT 처리기만 설치해 SIGBREAK는 기본 처리(종료 코드 0xC000013A)로 끝난다.
+    `signal.signal`은 주 스레드에서만 부를 수 있어(그 밖에서는 `ValueError`) 다른 스레드에서는 건드리지 않는다.
+    """
+    if sys.platform == "win32":  # pragma: no cover - Windows 전용(GitHub Actions)
+        if threading.current_thread() is threading.main_thread():
+            previous = signal.signal(signal.SIGBREAK, signal.default_int_handler)
+
+            def restore() -> None:
+                signal.signal(signal.SIGBREAK, previous)
+
+            return restore
+    return lambda: None
+
+
 def serve(
     app: DashboardApp,
     bind: str,
@@ -212,6 +230,7 @@ def serve(
     """`stop`이 켜지거나 Ctrl+C가 올 때까지 서버를 돌린다. `wait_s`는 시험에서만 대조 주기를 줄인다."""
     server = make_server(app, bind, port)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    restore_ctrl_break = _ctrl_break_as_interrupt()
     try:
         address = f"http://{bind}:{server.server_address[1]}/"
         print(f"대시보드: {address}?token=" + app.token, file=out)
@@ -225,6 +244,7 @@ def serve(
     except KeyboardInterrupt:
         stop.set()
     finally:
+        restore_ctrl_break()
         server.shutdown()
         server.server_close()
     return 0
