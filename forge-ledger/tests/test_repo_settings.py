@@ -285,6 +285,18 @@ rules:
                 with self.assertRaisesRegex(ValueError, "cannot inspect repository config"):
                     _config_exists(config)
 
+    def test_nt_parent_lookup_error_cannot_be_inspected(self):
+        # 상위 경로 조회가 거부되어도 같은 검사 실패로 알린다
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / ".ledger" / "ledger.yml"
+            with (
+                nt_rules(),
+                patch.object(Path, "lstat", autospec=True, side_effect=FileNotFoundError),
+                patch.object(Path, "stat", autospec=True, side_effect=PermissionError),
+                self.assertRaisesRegex(ValueError, "cannot inspect repository config"),
+            ):
+                _config_exists(config)
+
     def test_named_profile_conflicts_with_ledger_kinds(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

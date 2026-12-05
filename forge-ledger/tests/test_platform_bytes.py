@@ -116,8 +116,9 @@ class PlatformBytesTests(unittest.TestCase):
         self.assertEqual(oscompat.text_encoding(), "utf-8" if oscompat.IS_NT else None)
 
     @windows_only
-    def test_binary_flag_prevents_crlf_on_fd(self) -> None:
-        # 플래그 없는 대조군(CRLF 기대)은 뺐다: GitHub Actions의 CPython 3.9~3.13 모두 플래그 없이도 LF를 썼다.
+    def test_binary_flag_fd_keeps_lf(self) -> None:
+        # BINARY_FLAG로 연 fd는 LF를 그대로 쓴다. 플래그가 CRLF를 막는다는 것은 보이지 않는다:
+        # 플래그 없는 대조군(CRLF 기대)은 GitHub Actions의 CPython 3.9~3.13 모두에서 LF라 뺐다.
         path = self.tmp / "fd"
         fd = os.open(path, os.O_CREAT | os.O_WRONLY | oscompat.BINARY_FLAG, 0o600)
         with os.fdopen(fd, "wb") as stream:

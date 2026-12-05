@@ -255,9 +255,9 @@ class BranchAndGateTest(_ApplyCase):
 
         self.ledger("facts.md").unlink(missing_ok=True)
         self.ledger("facts.md").symlink_to(self.tmp / "outside" / "new-facts.md")
-        with patch.object(Path, "resolve", autospec=True, side_effect=stop_at_links):
+        with patch.object(Path, "resolve", autospec=True, side_effect=stop_at_links), nt_rules():
             _require_plain_path(self.repo, ".ledger/project.md")  # 링크가 없는 경로는 그대로 통과
-            with nt_rules(), self.assertRaisesRegex(FlowError, "심볼릭 링크"):
+            with self.assertRaisesRegex(FlowError, "심볼릭 링크"):
                 _require_plain_path(self.repo, ".ledger/facts.md")
 
 

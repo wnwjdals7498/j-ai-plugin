@@ -265,8 +265,26 @@ def _copy_into(repo: Path, rel: str) -> None:
 
 
 def _bash() -> str:
-    """PATH의 bash. Windows의 CreateProcess는 PATH보다 System32를 먼저 찾아 WSL용 bash.exe를 띄운다."""
-    return shutil.which("bash") or "bash"
+    """Git Bash의 bash. Windows의 CreateProcess는 PATH보다 System32를 먼저 찾아 WSL용 bash.exe를 띄운다.
+
+    Windows에서 PATH로 찾은 bash가 System32 아래면 버리고 `git --exec-path` 기준 Git 설치에서 찾는다.
+    못 찾으면 "bash"를 그대로 써 시험 실패로 드러낸다.
+    """
+    found = shutil.which("bash")
+    if os.name != "nt":
+        return found or "bash"
+    system_root = os.environ.get("SYSTEMROOT", r"C:\Windows")
+    if found and not os.path.normcase(os.path.abspath(found)).startswith(
+        os.path.normcase(os.path.join(system_root, "System32")) + os.sep
+    ):
+        return found
+    proc = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, encoding="utf-8", check=False)
+    exec_path = Path(proc.stdout.strip()) if proc.returncode == 0 else None
+    for base in exec_path.parents if exec_path else ():
+        for candidate in (base / "usr" / "bin" / "bash.exe", base / "bin" / "bash.exe"):
+            if candidate.is_file():
+                return str(candidate)
+    return "bash"
 
 
 class TestPreCommitHook(unittest.TestCase):
