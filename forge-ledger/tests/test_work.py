@@ -21,7 +21,7 @@ from ledger.plane import PlaneUnavailable
 from ledger.plane_tracker import PlaneTracker
 from tests.fakes import FakePlane, FakePlaneServer
 from tests.fixtures_replay import ReplayPlane, require_fixture, require_synthetic_fixture
-from tests.platform_support import posix_only
+from tests.platform_support import posix_only, state_env
 
 NOW = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
 HEAD = "a" * 40
@@ -686,7 +686,7 @@ class WorkCliTest(unittest.TestCase):
         for args in (["work", "note", "FL-1", "--did", "a", "--next", "b"], ["next"]):
             out, err = io.StringIO(), io.StringIO()
             with patch("ledger.cli.make_tracker") as client, redirect_stdout(out), redirect_stderr(err):
-                code = main(args + ["--repo", str(self.repo)], env={})
+                code = main(args + ["--repo", str(self.repo)], env=state_env(self.repo.parent))
             self.assertEqual((code, out.getvalue(), self.server.requests, path.read_bytes()), (5, "", [], before))
             client.assert_not_called()
 
@@ -783,7 +783,7 @@ class WorkCliTest(unittest.TestCase):
         path.write_text("invalid yaml\n", encoding="utf-8")
         err = io.StringIO()
         with redirect_stderr(err):
-            code = main(["next", "--repo", str(self.repo)], env={})
+            code = main(["next", "--repo", str(self.repo)], env=state_env(self.repo.parent))
         self.assertEqual(code, 2)
         self.assertIn("설정 없음: FORGE_LEDGER_PLANE_URL", err.getvalue())
         self.assertEqual(self.server.requests, [])
@@ -1051,7 +1051,7 @@ class NextTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = io.StringIO()
             with redirect_stdout(out):
-                code = main(["fact", "add", "사실", "--ref", "출처", "--repo", tmp], env={})
+                code = main(["fact", "add", "사실", "--ref", "출처", "--repo", tmp], env=state_env(Path(tmp)))
             self.assertEqual(code, 0)
             self.assertEqual(out.getvalue(), "F1\n")
 
@@ -1066,7 +1066,7 @@ class NextTest(unittest.TestCase):
                 work.fact_add(repo, "", "", NOW.date())
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
-                rc = main(["fact", "add", "", "--ref", "", "--repo", str(repo.root)], env={})
+                rc = main(["fact", "add", "", "--ref", "", "--repo", str(repo.root)], env=state_env(root))
             self.assertEqual((rc, out.getvalue(), err.getvalue()), (1, "", "값이 필요함: 내용\n"))
             self.assertEqual(work.fact_add(repo, "첫째\n둘째", "근거1\n근거2", NOW.date()), "F1")
             legacy = root / "legacy" / ".ledger" / "facts.md"

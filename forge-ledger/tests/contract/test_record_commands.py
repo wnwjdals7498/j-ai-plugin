@@ -15,7 +15,7 @@ from tests.platform_support import home_env, posix_only
 class SelectionContractTest(unittest.TestCase):
     def test_remote_query_only_when_required(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()  # Windows 8.3 짧은 이름 대신 Repo.at이 돌려줄 긴 이름
             repo = root / "repo"
             repo.mkdir()
             subprocess.run(["git", "init", "-q", str(repo)], check=True)

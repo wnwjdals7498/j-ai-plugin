@@ -36,6 +36,14 @@ def make_executable(path: Path) -> None:
     os.chmod(path, path.stat().st_mode | 0o755)
 
 
+def state_env(tmp: Path) -> dict[str, str]:
+    """설정 변수 없이 부르는 시험이 더할 상태 폴더 변수. POSIX는 비어 있다(계정 홈으로 정한다).
+
+    Windows는 `LOCALAPPDATA`·`USERPROFILE`이 둘 다 없으면 상태 폴더를 정하지 못해 오류다(D90).
+    """
+    return {"LOCALAPPDATA": str(tmp / "AppData" / "Local")} if IS_NT else {}
+
+
 def home_env(tmp: Path) -> dict[str, str]:
     return {
         "HOME": str(tmp),

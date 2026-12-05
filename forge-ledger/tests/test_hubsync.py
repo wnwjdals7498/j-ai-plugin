@@ -41,7 +41,7 @@ from ledger.hubsync import (
 )
 from ledger.hubview import health, render_session, repo_summary
 from ledger.plane import PlaneAuthError, PlaneUnavailable
-from tests.platform_support import home_env, nt_rules, posix_only
+from tests.platform_support import home_env, nt_rules, posix_only, state_env
 
 FORGE_URL = "http://forge.invalid"
 PM_URL = "http://pm.invalid"
@@ -141,7 +141,8 @@ class _SyncCase(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        # Windows 임시 폴더는 8.3 짧은 이름일 수 있다. 저장소 경로는 git이 돌려준 긴 이름으로 기록된다
+        self.tmp = Path(tmp.name).resolve()
         self.state_dir = self.tmp / "state"
         self.store = HubStore(self.state_dir)
         self.forge = FakeForge()
@@ -267,7 +268,7 @@ class ResolveRepoTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         profile_dir = tempfile.TemporaryDirectory()
         self.addCleanup(profile_dir.cleanup)
         self.env = {
@@ -1123,7 +1124,7 @@ class SyncPathsTest(_SyncCase):
             make_pm,
             _now,
             self.events.append,
-            env={"FORGE_LEDGER_GITEA_URL": FORGE_URL, "FORGE_LEDGER_PLANE_URL": PM_URL},
+            env={**state_env(self.tmp), "FORGE_LEDGER_GITEA_URL": FORGE_URL, "FORGE_LEDGER_PLANE_URL": PM_URL},
         )
 
     def _synced_then_removed(self, name: str, keys: tuple[str, ...]) -> str:
@@ -1157,7 +1158,7 @@ class SyncPathsTest(_SyncCase):
                 lambda ws: (missing_path_requests.append("tracker"), ""),
                 _now,
                 self.events.append,
-                env={},
+                env=state_env(self.tmp),
             )
         self.assertEqual(outcomes, [SyncOutcome(str(root), "", "failed", 0, "error")])
         registered = _git_repo(self.tmp / "registered", "git@host:o/other.git")
@@ -1178,7 +1179,7 @@ class SyncPathsTest(_SyncCase):
             lambda ws: (missing_path_requests.append("tracker"), ""),
             _now,
             self.events.append,
-            env={},
+            env=state_env(self.tmp),
         )
         same_path_rows = [r for r in self.store.repos() if str(root) in r.local_paths]
         self.assertEqual((collision_writes, missing_path_requests), ([], []))
@@ -1240,6 +1241,7 @@ class SyncPathsTest(_SyncCase):
                         encoding="utf-8",
                     )
                 env = {
+                    **state_env(self.tmp),
                     "FORGE_LEDGER_PROFILES_FILE": str(profile),
                     "FORGE_LEDGER_GITEA_URL": "http://new-forge.invalid",
                     "FORGE_LEDGER_PLANE_URL": "http://new-pm.invalid",
@@ -1291,6 +1293,7 @@ class SyncPathsTest(_SyncCase):
             encoding="utf-8",
         )
         env = {
+            **state_env(self.tmp),
             "FORGE_LEDGER_PROFILES_FILE": str(profile),
             "FORGE_LEDGER_GITEA_URL": "http://new-forge.invalid",
             "FORGE_LEDGER_PLANE_URL": "http://new-pm.invalid",
@@ -1332,7 +1335,7 @@ class SyncPathsTest(_SyncCase):
                 lambda ws: (requests.append("tracker"), ""),
                 _now,
                 self.events.append,
-                env={"FORGE_LEDGER_GITEA_URL": "http://other.invalid"},
+                env={**state_env(self.tmp), "FORGE_LEDGER_GITEA_URL": "http://other.invalid"},
             )
         with closing(sqlite3.connect(self.store.path)) as conn:
             after = conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
@@ -1363,7 +1366,7 @@ class SyncPathsTest(_SyncCase):
             lambda ws: (missing_requests.append("tracker"), ""),
             _now,
             self.events.append,
-            env={"FORGE_LEDGER_PROFILES_FILE": str(profile)},
+            env={**state_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(profile)},
             adapters_for=lambda settings: (None, "", None, ""),
         )
         with closing(sqlite3.connect(self.store.path)) as conn:
@@ -1477,7 +1480,7 @@ class SyncPathsTest(_SyncCase):
             lambda _: (self.pm, PM_URL),
             _now,
             json_logger(stream),
-            env={},
+            env=state_env(self.tmp),
         )
         self.assertEqual(len(outcomes), 2)
         self.assertTrue(stream.getvalue())
@@ -1507,7 +1510,7 @@ class MonorepoPathsTest(_SyncCase):
             lambda _: (self.pm, PM_URL),
             _now,
             self.events.append,
-            env={},
+            env=state_env(self.tmp),
         )
 
     def _assert_plane_kept(self, label: object, result: str = "ok") -> None:
