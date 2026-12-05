@@ -151,7 +151,7 @@ class SkillTest(unittest.TestCase):
             folder_warning.replace(str(Path(tmp)), "<폴더>"),
             proc._NO_SH,
             hubstore._IN_USE_TEXT,
-            session_start._SECRET_HOOK_WARNING.format(cause="<원인>"),
+            session_start._HOOK_SELF_CHECK_WARNING.format(cause="<원인>"),
             pre_tool_use._UNDECODABLE_MESSAGE,
         ):
             self.assertIn(f"`{message}`", guide)

@@ -35,7 +35,7 @@ from ledger.worklog import LocalLog  # noqa: E402
 
 _REFRESH_AFTER = timedelta(seconds=600)
 _CHECK_COUNTER = itertools.count()
-_SECRET_HOOK_WARNING = "경고: 비밀값 검사 훅(PreToolUse)이 동작하지 않습니다: {cause}. docs/windows.md 확인"
+_HOOK_SELF_CHECK_WARNING = "경고: 비밀값 검사 훅(PreToolUse)이 동작하지 않습니다: {cause}. docs/windows.md 확인"
 
 _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
     ("CLAUDE_PLUGIN_OPTION_PLANE_URL", "FORGE_LEDGER_PLANE_URL"),
@@ -259,7 +259,7 @@ def _secret_hook_failure(plugin_root: Path) -> Optional[str]:
 def check_secret_hook(plugin_root: Path) -> Optional[str]:
     """Return a one-line warning when the PreToolUse secret check cannot work, else None."""
     cause = _secret_hook_failure(plugin_root)
-    return None if cause is None else _SECRET_HOOK_WARNING.format(cause=cause)
+    return None if cause is None else _HOOK_SELF_CHECK_WARNING.format(cause=cause)
 
 
 def main() -> int:
@@ -273,7 +273,7 @@ def main() -> int:
         try:
             hook_warning = check_secret_hook(Path(_PLUGIN_ROOT))
         except Exception as exc:  # 점검 자체의 실패도 경고로 바꾸고 훅은 계속 fail open
-            hook_warning = _SECRET_HOOK_WARNING.format(cause=f"점검 실패({type(exc).__name__})")
+            hook_warning = _HOOK_SELF_CHECK_WARNING.format(cause=f"점검 실패({type(exc).__name__})")
         if hook_warning:
             print(hook_warning)
         env_file = env.get("CLAUDE_ENV_FILE", "")
