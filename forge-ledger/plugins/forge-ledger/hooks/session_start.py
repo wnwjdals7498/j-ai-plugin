@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import importlib.util
+import itertools
+import json
 import os
 import shlex
 import sys
@@ -31,6 +34,8 @@ from ledger.ratelimit import default_state_dir  # noqa: E402
 from ledger.worklog import LocalLog  # noqa: E402
 
 _REFRESH_AFTER = timedelta(seconds=600)
+_CHECK_COUNTER = itertools.count()
+_SECRET_HOOK_WARNING = "경고: 비밀값 검사 훅(PreToolUse)이 동작하지 않습니다: {cause}. docs/windows.md 확인"
 
 _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
     ("CLAUDE_PLUGIN_OPTION_PLANE_URL", "FORGE_LEDGER_PLANE_URL"),
@@ -205,6 +210,58 @@ def _append_exports(env_file: Path, lines: list[str]) -> None:
         handle.write(f"{prefix}" + "\n".join(lines) + "\n")
 
 
+def _pre_tool_use_commands(hooks_json: Path) -> list[str]:
+    data = json.loads(hooks_json.read_text(encoding="utf-8"))
+    return [
+        str(hook.get("command", ""))
+        for entry in data["hooks"]["PreToolUse"]
+        for hook in entry["hooks"]
+        if isinstance(hook, dict)
+    ]
+
+
+def _secret_hook_failure(plugin_root: Path) -> Optional[str]:
+    hooks_dir = plugin_root / "hooks"
+    try:
+        commands = _pre_tool_use_commands(hooks_dir / "hooks.json")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return f"hooks.json을 읽지 못함({type(exc).__name__})"
+    if not any("/scripts/py.sh" in c and "/hooks/pre_tool_use.py" in c for c in commands):
+        return "hooks.json의 PreToolUse 명령이 래퍼와 pre_tool_use.py를 가리키지 않음"
+    for path in (plugin_root / "scripts" / "py.sh", hooks_dir / "pre_tool_use.py"):
+        if not path.is_file():
+            return f"{path.name} 파일이 없음"
+    # 모듈 이름으로 가져오면 이미 올라온 모듈이 잡혀 파일 이상을 놓치므로 호출마다 고유한 이름으로 파일을 읽는다.
+    name = f"_forge_ledger_pre_tool_use_check_{next(_CHECK_COUNTER)}"
+    saved_path = list(sys.path)
+    try:
+        spec = importlib.util.spec_from_file_location(name, hooks_dir / "pre_tool_use.py")
+        if spec is None or spec.loader is None:
+            return "pre_tool_use.py를 읽지 못함"
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        sample = {
+            "tool_name": "Write",
+            "tool_input": {"file_path": ".ledger/x.md", "content": "주소 " + "10." + "1.2.3"},
+        }
+        reason = module.should_block(sample)
+    except Exception as exc:  # 문법 오류·가져오기 오류 모두 원인으로 보고한다
+        return f"pre_tool_use.py를 불러오지 못함({type(exc).__name__})"
+    finally:
+        sys.modules.pop(name, None)
+        sys.path[:] = saved_path
+    if not isinstance(reason, str) or not reason:
+        return "표본 비밀값을 차단하지 못함"
+    return None
+
+
+def check_secret_hook(plugin_root: Path) -> Optional[str]:
+    """Return a one-line warning when the PreToolUse secret check cannot work, else None."""
+    cause = _secret_hook_failure(plugin_root)
+    return None if cause is None else _SECRET_HOOK_WARNING.format(cause=cause)
+
+
 def main() -> int:
     """Run SessionStart hook; fail open on any error."""
     stdio.configure()
@@ -213,6 +270,12 @@ def main() -> int:
         env = os.environ
         if _incomplete_gitlab_options(env):
             print("경고: GitLab 설치 옵션의 주소와 토큰을 함께 지정해야 기본 연결을 사용할 수 있습니다")
+        try:
+            hook_warning = check_secret_hook(Path(_PLUGIN_ROOT))
+        except Exception as exc:  # 점검 자체의 실패도 경고로 바꾸고 훅은 계속 fail open
+            hook_warning = _SECRET_HOOK_WARNING.format(cause=f"점검 실패({type(exc).__name__})")
+        if hook_warning:
+            print(hook_warning)
         env_file = env.get("CLAUDE_ENV_FILE", "")
         if env_file:
             _append_exports(Path(env_file), build_exports(env))

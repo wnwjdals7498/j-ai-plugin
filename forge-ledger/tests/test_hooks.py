@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,7 @@ from unittest.mock import Mock, patch
 from hooks import pre_tool_use, session_start, stop
 from ledger import proc
 from hooks.pre_tool_use import should_block
-from hooks.session_start import build_exports, hub_summary, maybe_refresh, summary
+from hooks.session_start import build_exports, check_secret_hook, hub_summary, maybe_refresh, summary
 from ledger.adapters import ProjectInfo
 from ledger.cli import main as cli_main
 from ledger.config import LedgerConfig, PlaneProject, save_config
@@ -1259,6 +1260,93 @@ class HooksTest(unittest.TestCase):
                 }
             )
         )
+
+    def _plugin_copy(self) -> Path:
+        root = self.tmp_path / "plugin-copy"
+        shutil.copytree(PLUGIN_ROOT, root, ignore=shutil.ignore_patterns("__pycache__"))
+        return root
+
+    def test_secret_hook_check_silent_when_healthy(self) -> None:
+        self.assertIsNone(check_secret_hook(PLUGIN_ROOT))
+
+    def test_secret_hook_check_reports_missing_file(self) -> None:
+        root = self._plugin_copy()
+        (root / "hooks" / "pre_tool_use.py").unlink()
+        message = check_secret_hook(root)
+        assert message is not None
+        self.assertTrue(message.startswith("경고: 비밀값 검사 훅(PreToolUse)이 동작하지 않습니다: "))
+        self.assertTrue(message.endswith(". docs/windows.md 확인"))
+        self.assertEqual(len(message.splitlines()), 1)
+
+    def test_secret_hook_check_reports_import_error(self) -> None:
+        root = self._plugin_copy()
+        (root / "hooks" / "pre_tool_use.py").write_text("def broken(:\n", encoding="utf-8")
+        message = check_secret_hook(root)
+        assert message is not None
+        self.assertIn("비밀값 검사 훅(PreToolUse)이 동작하지 않습니다", message)
+
+    def test_secret_hook_check_reports_broken_hooks_json(self) -> None:
+        root = self._plugin_copy()
+        (root / "hooks" / "hooks.json").write_text("{", encoding="utf-8")
+        self.assertIsNotNone(check_secret_hook(root))
+
+    def test_secret_hook_check_reports_command_without_wrapper(self) -> None:
+        root = self._plugin_copy()
+        path = root / "hooks" / "hooks.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "python3 x.py"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIsNotNone(check_secret_hook(root))
+
+    def test_secret_hook_check_reports_sample_not_blocked(self) -> None:
+        root = self._plugin_copy()
+        path = root / "hooks" / "pre_tool_use.py"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "\n\ndef should_block(payload, extra_servers=()):\n    return None\n",
+            encoding="utf-8",
+        )
+        message = check_secret_hook(root)
+        assert message is not None
+        self.assertIn("표본", message)
+
+    def test_session_start_prints_secret_hook_warning_without_project(self) -> None:
+        out = io.StringIO()
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("ledger.stdio.configure"),
+            patch.object(session_start, "check_secret_hook", return_value="경고: 시험"),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(session_start.main(), 0)
+        self.assertEqual(out.getvalue(), "경고: 시험\n")
+
+    def test_session_start_secret_hook_check_exception_becomes_warning(self) -> None:
+        out = io.StringIO()
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("ledger.stdio.configure"),
+            patch.object(session_start, "check_secret_hook", side_effect=RuntimeError("x")),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(session_start.main(), 0)
+        self.assertIn("비밀값 검사 훅(PreToolUse)이 동작하지 않습니다", out.getvalue())
+
+    def test_session_start_output_unchanged_when_healthy(self) -> None:
+        env = {**self.state_env, **self.opts, "CLAUDE_PROJECT_DIR": str(self.repo)}
+
+        def run(check: object) -> str:
+            out = io.StringIO()
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch("ledger.stdio.configure"),
+                patch.object(session_start, "check_secret_hook", check),
+                patch.object(session_start, "render_next", side_effect=RuntimeError("x")),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(session_start.main(), 0)
+            return out.getvalue()
+
+        self.assertEqual(run(session_start.check_secret_hook), run(lambda _root: None))
 
 
 if __name__ == "__main__":
