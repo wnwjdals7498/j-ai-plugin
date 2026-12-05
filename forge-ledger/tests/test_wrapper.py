@@ -187,7 +187,8 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.argv(), ["C:\\p\\x.py", "--repo", "/c/p/x.py"])
 
-    @posix_only  # Git Bash의 진짜 uname·cygpath가 가짜를 가릴 수 있다.
+    # 가짜 sh 후보에는 MSYS 인자 변환이 일어나지 않아 Windows에서는 뜻이 없다. 그 위험은 아래 진짜 Python 시험이 본다.
+    @posix_only
     def test_wrapper_keeps_arguments_with_spaces(self) -> None:
         args = ["/p/l.py", "work", "note", "--did", "a /b c", "C:/Program Files/x"]
         self.candidate("python3", (3, 12))
@@ -199,6 +200,20 @@ class WrapperTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 argv = self.argv()
                 self.assertEqual(argv, ["/p/l.py", "work", "note", "--did", "a /b c", "C:/Program Files/x"])
+
+    @windows_only
+    def test_windows_native_python_keeps_arguments(self) -> None:
+        # MSYS 인자 변환은 네이티브 python.exe를 띄울 때만 일어난다. `/p/q`처럼 `/`로 시작하는 문장이 변환 대상이다.
+        script = self.tmp / "argv.py"
+        script.write_bytes(
+            b"import sys\nfrom pathlib import Path\n"
+            b'Path(__file__).with_name("argv").write_bytes("".join(a + "\\0" for a in sys.argv[1:]).encode("utf-8"))\n'
+        )
+        args = ["work", "note", "--did", "a /b c", "C:/Program Files/x", "--next", "/p/q"]
+        env = {"FORGE_LEDGER_PYTHON": Path(sys.executable).as_posix()}
+        proc = self.run_wrapper(script.as_posix(), *args, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.argv(), args)
 
 
 class WindowsHookTest(unittest.TestCase):
