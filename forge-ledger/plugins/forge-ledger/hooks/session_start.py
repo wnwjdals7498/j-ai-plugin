@@ -207,7 +207,7 @@ def _append_exports(env_file: Path, lines: list[str]) -> None:
         existing = env_file.read_text(encoding="utf-8")
         if existing and not existing.endswith("\n"):
             prefix = "\n"
-    with env_file.open("a", encoding="utf-8") as handle:
+    with env_file.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(f"{prefix}" + "\n".join(lines) + "\n")
 
 

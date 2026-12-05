@@ -20,6 +20,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, cast
 
+from ledger import oscompat
 from ledger.facts import Fact, format_row, normalize_fact, parse_facts, upsert_fact
 from ledger.documents import DocumentStore
 from ledger.flows import FlowError, Repo, SecretFound, append_decision, decision_item
@@ -112,7 +113,7 @@ class AppliedState:
         data = {"version": _STATE_VERSION, "entries": {key: asdict(entry) for key, entry in self._entries.items()}}
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f"{path.name}.tmp")
-        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        oscompat.write_text_lf(temporary, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         os.replace(temporary, path)  # 쓰다가 멈춰도 이전 기록이 남는다.
 
     def checkpoint(self) -> None:

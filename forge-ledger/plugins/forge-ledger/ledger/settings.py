@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from ledger.flows import Repo, resolve_path
 from ledger.config import LedgerConfig, UnknownAdapterKind, PlaneProject, load_settings_config_text
+from ledger.oscompat import BINARY_FLAG, NONBLOCK_FLAG
 from ledger.profiles import (
     Connection,
     HookPolicy,
@@ -187,7 +188,7 @@ def _read_config(path: Path) -> Optional[str]:
     if not _config_exists(path):
         return None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | NONBLOCK_FLAG | BINARY_FLAG)
         with os.fdopen(fd, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError("repository config is not a regular file")

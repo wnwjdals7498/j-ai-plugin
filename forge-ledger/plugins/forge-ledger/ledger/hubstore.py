@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
 from ledger import filelock
+from ledger.oscompat import BINARY_FLAG
 
 WORKSPACE_REPO_ID = 0
 SCHEMA_VERSION = 2
@@ -134,7 +135,7 @@ def _create_private_file(path: Path) -> None:
     있는 DB 파일을 열었다 닫으면 같은 프로세스의 SQLite 연결이 잡은 POSIX 잠금이 모두 풀린다.
     """
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | BINARY_FLAG, 0o600)
     except FileExistsError:
         return
     os.close(fd)
@@ -469,9 +470,9 @@ def save_registry(state_dir: Path, paths: Sequence[str]) -> None:
     """임시 파일을 0600으로 만들어 쓴 뒤 바꿔치기한다(읽는 쪽이 쓰다 만 파일을 보지 않게)."""
     _make_state_dir(state_dir)
     tmp = state_dir / f".{REGISTRY_NAME}.{uuid.uuid4().hex}.tmp"
-    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
+    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_EXCL | BINARY_FLAG, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"version": _REGISTRY_VERSION, "paths": sorted(set(paths))}, fh, ensure_ascii=False)
         os.replace(tmp, state_dir / REGISTRY_NAME)
     finally:

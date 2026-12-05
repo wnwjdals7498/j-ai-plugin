@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from ledger.oscompat import BINARY_FLAG, NONBLOCK_FLAG
+
 from . import miniyaml
 from .config import PlaneProject
 
@@ -58,7 +60,7 @@ def read_profile_mapping(env: Mapping[str, str]) -> Optional[dict[str, Any]]:
     except OSError:
         raise ValueError("cannot inspect profile file") from None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | NONBLOCK_FLAG | BINARY_FLAG)
         with os.fdopen(fd, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError("profile path is not a regular file")

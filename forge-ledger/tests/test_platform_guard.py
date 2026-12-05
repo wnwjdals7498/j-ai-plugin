@@ -8,29 +8,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN: dict[tuple[str, str], int] = {
-    # P2: 작업 3에서 줄인다.
-    ("plugins/forge-ledger/ledger/profiles.py", "P2"): 1,
-    ("plugins/forge-ledger/ledger/settings.py", "P2"): 1,
     # P3: 작업 9에서 줄인다.
     ("plugins/forge-ledger/hooks/session_start.py", "P3"): 1,
     ("plugins/forge-ledger/ledger/cli.py", "P3"): 1,
-    # P4: 작업 3에서 줄인다.
-    ("plugins/forge-ledger/ledger/hubstore.py", "P4"): 2,
-    ("plugins/forge-ledger/ledger/hubsync.py", "P4"): 1,
-    ("plugins/forge-ledger/ledger/profiles.py", "P4"): 1,
-    ("plugins/forge-ledger/ledger/ratelimit.py", "P4"): 1,
-    ("plugins/forge-ledger/ledger/settings.py", "P4"): 1,
-    ("plugins/forge-ledger/ledger/worklog.py", "P4"): 2,
-    # P5: 작업 3과 4에서 줄인다.
-    ("plugins/forge-ledger/hooks/session_start.py", "P5"): 1,
+    # P5: 작업 4에서 줄인다.
     ("plugins/forge-ledger/ledger/config.py", "P5"): 1,
     ("plugins/forge-ledger/ledger/history.py", "P5"): 3,
-    ("plugins/forge-ledger/ledger/hubstore.py", "P5"): 1,
-    ("plugins/forge-ledger/ledger/hubsync.py", "P5"): 1,
-    ("plugins/forge-ledger/ledger/migrate_apply.py", "P5"): 1,
-    ("plugins/forge-ledger/ledger/ratelimit.py", "P5"): 1,
-    ("plugins/forge-ledger/ledger/records.py", "P5"): 1,
-    ("plugins/forge-ledger/ledger/worklog.py", "P5"): 1,
     # P6: 작업 8에서 줄인다.
     ("ci/install_smoke.py", "P6"): 1,
     ("plugins/forge-ledger/ledger/cli.py", "P6"): 1,

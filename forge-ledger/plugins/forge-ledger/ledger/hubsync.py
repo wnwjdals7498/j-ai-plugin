@@ -25,6 +25,7 @@ from ledger.factory import connection_env, forge_credentials
 from ledger.flows import Repo
 from ledger.gitlab import InvalidGitLabUrl, parse_gitlab_url
 from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, load_registry, url_digest
+from ledger.oscompat import BINARY_FLAG
 from ledger.profiles import REPO_ENTRY_GUIDE, load_profiles
 from ledger.settings import (
     GitExecutionError,
@@ -831,8 +832,8 @@ def worklog_full_due(state_dir: Path, now: datetime, pm_url: str) -> bool:
 def mark_worklog_full(state_dir: Path, now: datetime, pm_url: str) -> None:
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = state_dir / "hub-worklog.json"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | BINARY_FLAG, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
         json.dump({"at": now.isoformat(), "source_digest": url_digest(pm_url), "schema": SCHEMA_VERSION}, stream)
 
 

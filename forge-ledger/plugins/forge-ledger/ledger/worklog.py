@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Iterator, Mapping, Optional, cast
 
 from ledger import filelock
+from ledger.oscompat import BINARY_FLAG
 
 from .secrets import find_exposures
 
@@ -119,7 +120,9 @@ class LocalLog:
     def append(self, entry: Entry) -> None:
         validate(entry.text, entry.host, entry.repo, entry.item)
         with self._lock():
-            fd = os.open(self._dir / f"{entry.month()}.jsonl", os.O_CREAT | os.O_RDWR | os.O_APPEND, 0o600)
+            fd = os.open(
+                self._dir / f"{entry.month()}.jsonl", os.O_CREAT | os.O_RDWR | os.O_APPEND | BINARY_FLAG, 0o600
+            )
             with os.fdopen(fd, "a+b") as stream:
                 stream.seek(0, os.SEEK_END)
                 if stream.tell():
@@ -168,9 +171,9 @@ class LocalLog:
             sent = self._sent()
             sent[entry_id] = comment_id
             temporary = self._dir / f".sent.{uuid.uuid4().hex}.tmp"
-            fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | BINARY_FLAG, 0o600)
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
                     json.dump(sent, stream, ensure_ascii=False)
                 os.replace(temporary, self._sent_path)
             finally:

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional, Protocol
 
 from ledger import filelock
+from ledger.oscompat import BINARY_FLAG
 
 _WINDOW_SECONDS = 60.0
 _MIN_SLEEP_SECONDS = 0.05
@@ -82,7 +83,7 @@ class SharedRateLimiter:
         self._state_path = state_dir / f"plane-rate-{bucket}.json"
         self._lock_path = state_dir / f"plane-rate-{bucket}.lock"
         state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT | BINARY_FLAG, 0o600)
         os.close(fd)
         self._check_can_create_files()
 
@@ -109,7 +110,7 @@ class SharedRateLimiter:
     def _write(self, timestamps: list[float]) -> None:
         fd, tmp_name = tempfile.mkstemp(dir=self._dir, prefix=".plane-rate-", suffix=".tmp")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(timestamps, fh)
             os.chmod(tmp_name, 0o600)
             os.replace(tmp_name, self._state_path)
