@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Mapping, NoReturn, Optional
 
-from ledger import flows, oscompat, proc, work
+from ledger import flows, oscompat, privacy, proc, work
 from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
 from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
@@ -316,6 +316,9 @@ def main(
             print(f"추가 검사 목록: {', '.join(settings.secret_check_mcp) or '없음'}")
             print(f"설정 파일: {settings.config_path if settings.config_path is not None else '미지정'}")
             print(f"상태 폴더: {settings.state_dir}")
+            notice = privacy.warning(settings.state_dir)
+            if notice:
+                print(notice)
             return 0
         start = Path(args.repo) if args.repo else Path.cwd()
         settings = resolve_settings(

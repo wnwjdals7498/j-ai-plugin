@@ -19,6 +19,7 @@ from ledger.ratelimit import (
     make_shared_limiter,
 )
 from tests.fakes import FakePlaneServer
+from tests.platform_support import posix_only
 
 TEST_TOKEN = "plane_api_" + "0" * 32
 _PLUGIN_ROOT = str(Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger")
@@ -91,6 +92,7 @@ class TestSharedRateLimiter(unittest.TestCase):
         limiter.acquire()
         self.assertEqual(self.clock.slept, [])
 
+    @posix_only
     def test_state_file_has_no_token_and_mode_0600(self) -> None:
         bucket = bucket_name("http://plane.example", TEST_TOKEN)
         limiter = self._limiter(bucket=bucket)
@@ -103,6 +105,7 @@ class TestSharedRateLimiter(unittest.TestCase):
         self.assertTrue(lock.exists())
         self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
 
+    @posix_only
     def test_recreated_lock_file_keeps_mode_0600(self) -> None:
         limiter = self._limiter()
         lock = self.dir / "plane-rate-abc.lock"

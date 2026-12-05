@@ -1565,6 +1565,7 @@ class MonorepoPathsTest(_SyncCase):
 
 
 class LockTest(unittest.TestCase):
+    @posix_only
     def test_lock_busy_returns_false(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp) / "state"

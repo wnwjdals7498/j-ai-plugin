@@ -8,20 +8,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN: dict[tuple[str, str], int] = {
-    # P7: 작업 11에서 줄인다.
-    ("plugins/forge-ledger/ledger/hubstore.py", "P7"): 3,
-    ("plugins/forge-ledger/ledger/hubsync.py", "P7"): 3,
-    ("plugins/forge-ledger/ledger/ratelimit.py", "P7"): 6,
-    ("plugins/forge-ledger/ledger/worklog.py", "P7"): 3,
-    # T1: 작업 11, 13에서 줄인다.
+    # T1: 작업 13에서 줄인다.
     ("tests/test_dashboard.py", "T1"): 3,
-    ("tests/test_hubstore.py", "T1"): 1,
-    ("tests/test_hubsync.py", "T1"): 2,
     ("tests/test_migrate_apply_plane.py", "T1"): 2,
     ("tests/test_profiles.py", "T1"): 1,
-    ("tests/test_ratelimit.py", "T1"): 7,
+    ("tests/test_ratelimit.py", "T1"): 3,
     ("tests/test_work.py", "T1"): 3,
-    ("tests/test_worklog.py", "T1"): 2,
 }
 PLATFORM = {
     "oscompat.py",

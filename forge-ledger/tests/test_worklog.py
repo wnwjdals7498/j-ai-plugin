@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ledger.worklog import Entry, LocalLog, RemoteEntry, WorklogError, host_label, new_entry, validate
+from tests.platform_support import posix_only
 
 
 def entry(identifier: str, at: str = "2026-11-26T12:00:00+09:00", **kwargs: str) -> Entry:
@@ -82,6 +83,7 @@ class WorklogTest(unittest.TestCase):
         self.assertEqual(self.log.pending_other("current"), 1)
         self.assertEqual(json.loads((self.state / "worklog/sent.json").read_text()), {"sent": "comment"})
 
+    @posix_only
     def test_permissions(self) -> None:
         self.log.append(entry("one"))
         self.log.mark_sent("one", "comment")

@@ -47,6 +47,7 @@ conn.close()
 """
 
 
+@posix_only
 def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
@@ -108,6 +109,7 @@ class SchemaTest(_StoreCase):
                 HubStore(self.state_dir)
                 self.assertTrue(worklog_full_due(self.state_dir, now, url))
 
+    @posix_only
     def test_creates_files_with_private_modes(self) -> None:
         store = HubStore(self.state_dir)
         self.assertEqual(store.path, self.state_dir / DB_NAME)
@@ -140,6 +142,7 @@ class SchemaTest(_StoreCase):
         self._seed(HubStore(self.state_dir))
         self.assertEqual([r.name for r in HubStore(self.state_dir).repos()], ["repo"])
 
+    @posix_only
     def test_corrupt_db_is_rebuilt(self) -> None:
         self.state_dir.mkdir(mode=0o700)
         (self.state_dir / DB_NAME).write_bytes(b"not sqlite")
@@ -148,6 +151,7 @@ class SchemaTest(_StoreCase):
         self.assertEqual(_user_version(store.path), 2)
         self.assertEqual(_mode(store.path), 0o600)
 
+    @posix_only
     def test_schema_mismatch_rebuilds(self) -> None:
         self.state_dir.mkdir(mode=0o700)
         path = self.state_dir / DB_NAME
@@ -224,10 +228,12 @@ class ConcurrentCreateTest(_StoreCase):
         self.assertEqual(_user_version(path), 2)
         self.assertEqual(_mode(path), 0o600)
 
+    @posix_only
     def test_four_processes_create_new_store(self) -> None:
         for index in range(_CONCURRENT_ROUNDS):
             self._create_in_four_processes(self.state_dir / str(index))
 
+    @posix_only
     def test_four_processes_rebuild_corrupt_db(self) -> None:
         for index in range(_CONCURRENT_ROUNDS):
             state_dir = self.state_dir / str(index)
@@ -421,6 +427,7 @@ class RunTest(_StoreCase):
 
 
 class RegistryTest(_StoreCase):
+    @posix_only
     def test_registry_roundtrip_and_mode(self) -> None:
         self.assertEqual(load_registry(self.state_dir), [])
         save_registry(self.state_dir, ["/b", "/a", "/b"])

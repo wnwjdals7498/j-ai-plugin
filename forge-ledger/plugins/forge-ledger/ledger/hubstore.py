@@ -12,9 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
-from ledger import filelock, oscompat
+from ledger import filelock, oscompat, privacy
 from ledger.locations import path_key
-from ledger.oscompat import BINARY_FLAG
 
 WORKSPACE_REPO_ID = 0
 SCHEMA_VERSION = 2
@@ -128,7 +127,7 @@ def url_digest(base_url: str) -> str:
 
 
 def _make_state_dir(state_dir: Path) -> None:
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    privacy.make_dir(state_dir)
 
 
 @contextmanager
@@ -144,7 +143,7 @@ def _create_private_file(path: Path) -> None:
     있는 DB 파일을 열었다 닫으면 같은 프로세스의 SQLite 연결이 잡은 POSIX 잠금이 모두 풀린다.
     """
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | BINARY_FLAG, 0o600)
+        fd = privacy.open_file(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return
     os.close(fd)
@@ -158,9 +157,23 @@ def _open(path: Path) -> Iterator[sqlite3.Connection]:
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_SECONDS * 1000}")
         conn.execute("PRAGMA journal_mode=WAL")
+        if oscompat.IS_NT:
+            _protect_db_files(path)
         yield conn
     finally:
         conn.close()
+
+
+def _protect_db_files(path: Path) -> None:
+    """Windows: 본체와 `-wal`·`-shm` 중 있는 것을 좁힌다.
+
+    SQLite는 마지막 연결을 닫을 때 `-wal`·`-shm`을 지우고 다음 연결에서 다시 만들므로 연결마다 적용한다.
+    본체는 `O_EXCL`로 만들 때만 좁혀지므로, 이전 버전이 만든 파일도 여기서 좁힌다(6.8).
+    """
+    for suffix in ("", "-wal", "-shm"):
+        target = Path(f"{path}{suffix}")
+        if target.exists():
+            privacy.protect(target, is_dir=False)
 
 
 class HubStore:
@@ -493,7 +506,7 @@ def save_registry(state_dir: Path, paths: Sequence[str]) -> None:
     """임시 파일을 0600으로 만들어 쓴 뒤 바꿔치기한다(읽는 쪽이 쓰다 만 파일을 보지 않게)."""
     _make_state_dir(state_dir)
     tmp = state_dir / f".{REGISTRY_NAME}.{uuid.uuid4().hex}.tmp"
-    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_EXCL | BINARY_FLAG, 0o600)
+    fd = privacy.open_file(tmp, os.O_CREAT | os.O_WRONLY | os.O_EXCL)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"version": _REGISTRY_VERSION, "paths": sorted(set(paths))}, fh, ensure_ascii=False)

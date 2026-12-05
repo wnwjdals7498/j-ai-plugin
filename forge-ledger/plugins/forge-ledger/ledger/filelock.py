@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from ledger import oscompat
+from ledger import privacy
 
 POLL_SECONDS = 0.05  # Windows 대기 반복 간격
 
@@ -59,7 +59,7 @@ def locked(path: Path, *, blocking: bool) -> Iterator[bool]:
 
     blocking=True면 잡을 때까지 기다리고 늘 True, False면 이미 잠겨 있을 때 False를 낸다.
     """
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | oscompat.BINARY_FLAG, 0o600)
+    fd = privacy.open_file(path, os.O_CREAT | os.O_RDWR)
     try:
         acquired = _acquire(fd, blocking)
         try:

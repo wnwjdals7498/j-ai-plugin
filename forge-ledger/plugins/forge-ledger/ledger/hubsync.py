@@ -17,7 +17,7 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Protocol, Sequence, TextIO, TypeVar
 
-from ledger import filelock
+from ledger import filelock, privacy
 from ledger.adapters import ForgeAdapter, PmAdapter, WorklogStore
 from ledger.config import PlaneProject, load_settings_config_text
 from ledger.errors import AuthError, ServiceError, UnavailableError, UnsupportedError
@@ -26,7 +26,6 @@ from ledger.flows import Repo
 from ledger.gitlab import InvalidGitLabUrl, parse_gitlab_url
 from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, load_registry, url_digest
 from ledger.locations import is_local_path_remote, path_key
-from ledger.oscompat import BINARY_FLAG
 from ledger.profiles import REPO_ENTRY_GUIDE, load_profiles
 from ledger.settings import (
     GitExecutionError,
@@ -806,7 +805,7 @@ def sync_paths(
 @contextmanager
 def sync_lock(state_dir: Path) -> Iterator[bool]:
     """대조를 한 번에 하나만 돌리는 잠금. 이미 잠겨 있으면 기다리지 않고 False를 낸다."""
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    privacy.make_dir(state_dir)
     with filelock.locked(state_dir / LOCK_NAME, blocking=False) as acquired:
         yield acquired
 
@@ -835,9 +834,9 @@ def worklog_full_due(state_dir: Path, now: datetime, pm_url: str) -> bool:
 
 
 def mark_worklog_full(state_dir: Path, now: datetime, pm_url: str) -> None:
-    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    privacy.make_dir(state_dir)
     path = state_dir / "hub-worklog.json"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | BINARY_FLAG, 0o600)
+    fd = privacy.open_file(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
         json.dump({"at": now.isoformat(), "source_digest": url_digest(pm_url), "schema": SCHEMA_VERSION}, stream)
 

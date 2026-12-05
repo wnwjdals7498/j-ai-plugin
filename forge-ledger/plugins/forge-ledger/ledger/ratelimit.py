@@ -4,14 +4,12 @@ import hashlib
 import json
 import os
 import sys
-import tempfile
 import time
 from collections import deque
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Protocol
 
-from ledger import filelock, locations, oscompat
-from ledger.oscompat import BINARY_FLAG
+from ledger import filelock, locations, oscompat, privacy
 
 _WINDOW_SECONDS = 60.0
 _MIN_SLEEP_SECONDS = 0.05
@@ -82,14 +80,13 @@ class SharedRateLimiter:
         self._dir = state_dir
         self._state_path = state_dir / f"plane-rate-{bucket}.json"
         self._lock_path = state_dir / f"plane-rate-{bucket}.lock"
-        state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT | BINARY_FLAG, 0o600)
-        os.close(fd)
+        privacy.make_dir(state_dir)
+        os.close(privacy.open_file(self._lock_path, os.O_RDWR | os.O_CREAT))
         self._check_can_create_files()
 
     def _check_can_create_files(self) -> None:
         """폴더에 새 파일을 만들 수 있는지 미리 확인한다(읽기 전용 폴더에 .lock만 남은 경우 포함)."""
-        fd, tmp_name = tempfile.mkstemp(dir=self._dir, prefix=".plane-rate-", suffix=".tmp")
+        fd, tmp_name = privacy.make_temp(self._dir, ".plane-rate-", ".tmp")
         os.close(fd)
         os.unlink(tmp_name)
 
@@ -108,11 +105,10 @@ class SharedRateLimiter:
         return values
 
     def _write(self, timestamps: list[float]) -> None:
-        fd, tmp_name = tempfile.mkstemp(dir=self._dir, prefix=".plane-rate-", suffix=".tmp")
+        fd, tmp_name = privacy.make_temp(self._dir, ".plane-rate-", ".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(timestamps, fh)
-            os.chmod(tmp_name, 0o600)
             oscompat.replace_file(tmp_name, self._state_path)
         except BaseException:
             try:
