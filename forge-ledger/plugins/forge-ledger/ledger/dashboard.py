@@ -244,7 +244,7 @@ def serve(
     except KeyboardInterrupt:
         stop.set()
     finally:
-        restore_ctrl_break()
         server.shutdown()
         server.server_close()
+        restore_ctrl_break()
     return 0

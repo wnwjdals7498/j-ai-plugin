@@ -44,6 +44,17 @@ class TestInstallSmoke(unittest.TestCase):
                 self.assertEqual(run.call_args.kwargs["env"], expected)
                 self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
 
+    def test_wrapper_uses_given_python_and_names_posix_python3(self) -> None:
+        # Windows 래퍼는 FORGE_LEDGER_PYTHON을 먼저 쓰고, Linux·macOS 래퍼는 PATH의 python3를 쓴다.
+        done = subprocess.CompletedProcess([], 0, "", "")
+        for system, detail in (("posix", install_smoke.POSIX_WRAPPER_NOTE), ("nt", "")):
+            with self.subTest(system=system):
+                with patch.object(install_smoke, "os", SimpleNamespace(name=system)):
+                    with patch.object(install_smoke, "_run", return_value=done) as run:
+                        result = install_smoke._check_wrapper(PLUGIN, "py-matrix")
+                self.assertEqual(run.call_args.kwargs["extra_env"], {"FORGE_LEDGER_PYTHON": "py-matrix"})
+                self.assertEqual(result, install_smoke.SmokeResult("wrapper", True, detail))
+
     def test_main_prints_korean_on_cp1252_strict_stdout(self) -> None:
         # Windows 러너의 파이프 stdout은 cp1252 strict다. 한국어 결과 줄에서 예외가 나지 않아야 한다.
         out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")

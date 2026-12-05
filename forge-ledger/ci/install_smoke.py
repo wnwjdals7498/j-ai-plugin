@@ -17,6 +17,7 @@ WINDOWS_ENV_KEYS: tuple[str, ...] = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PAT
 TIMEOUT_SECONDS = 30
 BLOCK_MESSAGE = "forge-ledger: 비밀값(ipv4)이 있어 쓰기를 막았습니다"
 _ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}"
+POSIX_WRAPPER_NOTE = "(Linux·macOS 래퍼는 --python 대신 PATH의 python3로 실행)"
 
 
 class SmokeResult(NamedTuple):
@@ -96,11 +97,15 @@ def _check_hooks_json(root: Path, python: str) -> SmokeResult:
     return SmokeResult("hooks_json", True, "")
 
 
-def _check_wrapper(root: Path) -> SmokeResult:
-    proc = _run(["sh", str(root / "scripts" / "py.sh"), str(root / "scripts" / "ledger.py"), "--help"])
+def _check_wrapper(root: Path, python: str) -> SmokeResult:
+    # FORGE_LEDGER_PYTHON은 Windows 래퍼만 읽는다. Linux·macOS 래퍼는 python3를 바로 실행한다.
+    proc = _run(
+        ["sh", str(root / "scripts" / "py.sh"), str(root / "scripts" / "ledger.py"), "--help"],
+        extra_env={"FORGE_LEDGER_PYTHON": python},
+    )
     if proc.returncode != 0:
         return SmokeResult("wrapper", False, f"종료 {proc.returncode}")
-    return SmokeResult("wrapper", True, "")
+    return SmokeResult("wrapper", True, "" if os.name == "nt" else POSIX_WRAPPER_NOTE)
 
 
 def _check_session_start(root: Path, python: str) -> SmokeResult:
@@ -146,7 +151,7 @@ def _check_pre_tool_use_allow(root: Path, python: str) -> SmokeResult:
 _CHECKS: list[tuple[str, Callable[[Path, str], SmokeResult]]] = [
     ("cli_help", _check_cli_help),
     ("hooks_json", _check_hooks_json),
-    ("wrapper", lambda root, _python: _check_wrapper(root)),
+    ("wrapper", _check_wrapper),
     ("session_start", _check_session_start),
     ("pre_tool_use_block", _check_pre_tool_use_block),
     ("pre_tool_use_allow", _check_pre_tool_use_allow),
