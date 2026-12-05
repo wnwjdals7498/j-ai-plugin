@@ -44,6 +44,21 @@ class TestInstallSmoke(unittest.TestCase):
                 self.assertEqual(run.call_args.kwargs["env"], expected)
                 self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
 
+    def test_main_prints_korean_on_cp1252_strict_stdout(self) -> None:
+        # Windows 러너의 파이프 stdout은 cp1252 strict다. 한국어 결과 줄에서 예외가 나지 않아야 한다.
+        out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+        err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+        results = [
+            install_smoke.SmokeResult("cli_help", True, ""),
+            install_smoke.SmokeResult("wrapper", False, "종료 1"),
+        ]
+        with patch.object(install_smoke, "run_smoke", return_value=results), patch.object(sys, "stdout", out):
+            with patch.object(sys, "stderr", err):
+                code = install_smoke.main(["--root", "r", "--python", "p"])
+        out.flush()
+        self.assertEqual(code, 1)
+        self.assertEqual(out.buffer.getvalue().decode("utf-8"), "cli_help: 통과\nwrapper: 실패 종료 1\n")
+
     def test_repo_plugin_passes_all_checks(self) -> None:
         results = install_smoke.run_smoke(PLUGIN, sys.executable)
         self.assertEqual([r.name for r in results], EXPECTED_NAMES)

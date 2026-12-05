@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import subprocess  # nosec B404 # 설치된 플러그인 확인용(shell=False)
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple, Optional
@@ -165,8 +166,17 @@ def run_smoke(plugin_root: Path, python: str) -> list[SmokeResult]:
     return results
 
 
+def _utf8_output() -> None:
+    """Windows 러너의 파이프 출력(cp1252 strict)에서도 한국어 결과 줄을 쓸 수 있게 UTF-8로 바꾼다."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI entry: print one line per check; exit 1 if any check failed."""
+    _utf8_output()
     parser = argparse.ArgumentParser(description="설치된 forge-ledger 플러그인 확인")
     parser.add_argument("--root", required=True, type=Path, help="플러그인 폴더(plugins/forge-ledger)")
     parser.add_argument("--python", required=True, help="확인에 쓸 Python 해석기")

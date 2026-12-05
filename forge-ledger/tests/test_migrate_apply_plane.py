@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from ledger.cli import main
 from ledger.flows import FlowError
+from ledger.locations import tilde_home
 from ledger.migrate import ApplyPlan, load_manifest
 from ledger.migrate_apply import AppliedState, Outcome, apply_git, apply_plane, plan_apply, run_apply
 from ledger.plane import PlaneClient, PlaneSettings, PlaneUnavailable
@@ -1208,7 +1209,8 @@ class CliTest(_PlaneCase):
         source = self.tmp / "other-home" / "src" / "resources" / "derived" / "a.txt"
         source.parent.mkdir(parents=True)
         source.write_text("다른 홈의 파일\n", encoding="utf-8")
-        self.assertNotEqual(os.environ["HOME"], env["HOME"])
+        # 매니페스트의 `~`를 푸는 규칙(locations.tilde_home)으로 비교한다. 실행 환경에 HOME이 없어도 KeyError가 없다.
+        self.assertNotEqual(tilde_home(os.environ), tilde_home(env))
         with redirect_stdout(io.StringIO()):
             self.assertEqual(
                 run_apply(
