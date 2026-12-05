@@ -133,9 +133,11 @@ class WrapperTest(unittest.TestCase):
         self.uname(WINDOWS_UNAME)
         self.candidate("python3", None)
         self.candidate("py", (3, 9))
-        proc = self.run_wrapper("l.py", "x")
+        self.script("cygpath", "#!/bin/sh\nprintf '%s\\n' 'C:\\p\\x.py'\n")
+        proc = self.run_wrapper("/c/p/x.py", "x")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual((self.read("chosen"), self.argv()), ("py -3", ["l.py", "x"]))
+        # 경로 변환 뒤에 -3이 붙는다.
+        self.assertEqual((self.read("chosen"), self.argv()), ("py -3", ["C:\\p\\x.py", "x"]))
 
     def test_forge_ledger_python_first(self) -> None:
         self.uname(WINDOWS_UNAME)

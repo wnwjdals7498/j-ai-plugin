@@ -11,14 +11,14 @@ usable() {
     "$@" -c 'import sys; sys.exit(sys.version_info < (3, 9))' </dev/null >/dev/null 2>&1
 }
 
-version=
+launcher=
 if [ -n "${FORGE_LEDGER_PYTHON:-}" ] && usable "$FORGE_LEDGER_PYTHON"; then
     python=$FORGE_LEDGER_PYTHON
 elif usable python3; then
     python=python3
 elif usable py -3; then
     python=py
-    version=-3
+    launcher=py
 elif usable python; then
     python=python
 else
@@ -45,4 +45,7 @@ if [ -n "${MSYS_NO_PATHCONV+set}" ]; then
 fi
 export MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1 FORGE_LEDGER_WRAPPED=1
 
-exec "$python" ${version:+"$version"} "$@"
+if [ -n "$launcher" ]; then
+    set -- -3 "$@"
+fi
+exec "$python" "$@"
