@@ -13,11 +13,6 @@ KNOWN: dict[tuple[str, str], int] = {
     ("plugins/forge-ledger/ledger/hubsync.py", "P7"): 3,
     ("plugins/forge-ledger/ledger/ratelimit.py", "P7"): 6,
     ("plugins/forge-ledger/ledger/worklog.py", "P7"): 3,
-    # P8: 작업 10에서 줄인다.
-    ("plugins/forge-ledger/ledger/hubstore.py", "P8"): 1,
-    ("plugins/forge-ledger/ledger/migrate_apply.py", "P8"): 1,
-    ("plugins/forge-ledger/ledger/ratelimit.py", "P8"): 1,
-    ("plugins/forge-ledger/ledger/worklog.py", "P8"): 1,
     # T1: 작업 11, 13에서 줄인다.
     ("tests/test_dashboard.py", "T1"): 3,
     ("tests/test_hubstore.py", "T1"): 1,

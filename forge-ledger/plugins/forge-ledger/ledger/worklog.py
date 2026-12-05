@@ -14,7 +14,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Iterator, Mapping, Optional, cast
 
-from ledger import filelock
+from ledger import filelock, oscompat
 from ledger.oscompat import BINARY_FLAG
 
 from .secrets import find_exposures
@@ -175,9 +175,9 @@ class LocalLog:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
                     json.dump(sent, stream, ensure_ascii=False)
-                os.replace(temporary, self._sent_path)
+                oscompat.replace_file(temporary, self._sent_path)
             finally:
-                temporary.unlink(missing_ok=True)
+                oscompat.discard_temp(temporary)
 
     def last_for_session(self, session: str) -> Optional[Entry]:
         with self._lock():

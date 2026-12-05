@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
-from ledger import filelock
+from ledger import filelock, oscompat
 from ledger.locations import path_key
 from ledger.oscompat import BINARY_FLAG
 
@@ -25,6 +25,7 @@ DB_LOCK_NAME = "hub-db.lock"  # 스키마 확인·재생성 전용. 대조 잠�
 
 _REGISTRY_VERSION = 1
 _BUSY_TIMEOUT_SECONDS = 10
+_IN_USE_TEXT = "허브 DB를 다른 프로세스(대시보드 등)가 쓰는 중. 종료 뒤 다시 실행"
 
 _SCHEMA = (
     """CREATE TABLE source (
@@ -114,6 +115,13 @@ class RunRow:
     error_kind: str
 
 
+class HubInUseError(sqlite3.OperationalError):
+    """다시 만들 허브 DB를 다른 프로세스가 열고 있어 지우지 못했다(Windows). 문구는 고정이다."""
+
+    def __init__(self, message: str = _IN_USE_TEXT) -> None:  # 인자를 받아야 복사·피클이 된다
+        super().__init__(message)
+
+
 def url_digest(base_url: str) -> str:
     """주소 원문을 저장하지 않기 위한 소스 구분자(sha256 앞 16자)."""
     return hashlib.sha256(base_url.rstrip("/").encode("utf-8")).hexdigest()[:16]
@@ -170,9 +178,20 @@ class HubStore:
             raise  # 잠김·권한·디스크 오류는 파일이 깨진 것이 아니므로 지우지 않는다
         except sqlite3.DatabaseError:
             pass
-        for suffix in ("", "-wal", "-shm"):
-            Path(f"{self.path}{suffix}").unlink(missing_ok=True)
+        if oscompat.IS_NT:
+            self._remove_files_or_fail()
+        else:
+            for suffix in ("", "-wal", "-shm"):
+                Path(f"{self.path}{suffix}").unlink(missing_ok=True)
         self._init_schema()
+
+    def _remove_files_or_fail(self) -> None:
+        """Windows: 본체를 마지막에 지운다. 하나라도 못 지우면 반쯤 지운 채 계속하지 않는다(6.6)."""
+        for suffix in ("-wal", "-shm", ""):
+            try:
+                Path(f"{self.path}{suffix}").unlink(missing_ok=True)
+            except PermissionError as exc:
+                raise HubInUseError() from exc
 
     def _init_schema(self) -> bool:
         """스키마를 맞춘다. 다른 버전의 파일이면 False를 돌려준다."""
@@ -478,6 +497,6 @@ def save_registry(state_dir: Path, paths: Sequence[str]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"version": _REGISTRY_VERSION, "paths": sorted(set(paths))}, fh, ensure_ascii=False)
-        os.replace(tmp, state_dir / REGISTRY_NAME)
+        oscompat.replace_file(tmp, state_dir / REGISTRY_NAME)
     finally:
-        tmp.unlink(missing_ok=True)
+        oscompat.discard_temp(tmp)

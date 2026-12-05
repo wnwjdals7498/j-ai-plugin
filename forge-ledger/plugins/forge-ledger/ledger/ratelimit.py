@@ -10,7 +10,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Protocol
 
-from ledger import filelock, locations
+from ledger import filelock, locations, oscompat
 from ledger.oscompat import BINARY_FLAG
 
 _WINDOW_SECONDS = 60.0
@@ -113,7 +113,7 @@ class SharedRateLimiter:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(timestamps, fh)
             os.chmod(tmp_name, 0o600)
-            os.replace(tmp_name, self._state_path)
+            oscompat.replace_file(tmp_name, self._state_path)
         except BaseException:
             try:
                 os.unlink(tmp_name)

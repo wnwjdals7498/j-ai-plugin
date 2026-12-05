@@ -17,7 +17,7 @@ from ledger.flows import git_toplevel
 from ledger.errors import ServiceError, UnsupportedError, redact_connection_error
 from ledger.factory import connection_env, forge_credentials, make_forge, make_pm
 from ledger.gitlab import InvalidGitLabUrl
-from ledger.hubstore import HubStore, load_registry, save_registry
+from ledger.hubstore import HubInUseError, HubStore, load_registry, save_registry
 from ledger.hubsync import (
     RepoResolveError,
     MissingForgeUrl,
@@ -265,6 +265,8 @@ def run_hub(
         return 5
     except (RepoResolveError, ServiceError) as exc:  # 문구에 주소·토큰이 없는 예외
         print(_redact_hub_error(str(exc), env), file=err)
+    except HubInUseError as exc:  # 고정 문구라 주소·토큰이 섞이지 않는다
+        print(str(exc), file=err)
     except (OSError, ValueError, sqlite3.Error) as exc:  # 문구에 무엇이 섞일지 모르므로 종류만 남긴다
         print(f"허브 명령 실패: {type(exc).__name__}", file=err)
     return 0 if args.command == "status" else 1

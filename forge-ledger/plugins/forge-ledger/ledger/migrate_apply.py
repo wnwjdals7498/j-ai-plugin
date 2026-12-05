@@ -115,7 +115,7 @@ class AppliedState:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f"{path.name}.tmp")
         oscompat.write_text_lf(temporary, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-        os.replace(temporary, path)  # 쓰다가 멈춰도 이전 기록이 남는다.
+        oscompat.replace_file(temporary, path)  # 쓰다가 멈춰도 이전 기록이 남는다.
 
     def checkpoint(self) -> None:
         """`load`한 자리에 저장한다. 레코드 하나가 끝날 때마다 부른다."""
