@@ -37,6 +37,8 @@ def native_path(value: str, *, cygpath: Optional[Callable[[str], Optional[str]]]
     converted = (cygpath or run_cygpath)(value)
     if converted is not None:
         return converted
+    if value.startswith("//"):  # `//서버/공유`는 이미 Windows 절대 경로다
+        return value
     match = _MSYS_DRIVE_RE.match(value)
     if match is None:
         raise ValueError("경로를 Windows 형식으로 바꿀 수 없음: Git Bash의 cygpath가 필요 (예: C:/Users/<사용자>/…)")

@@ -11,6 +11,7 @@ import unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import patch
 
@@ -1642,6 +1643,69 @@ class WindowsPathComparisonTest(_SyncCase):
         _, other = self._stored()
         with nt_rules(), self.assertRaisesRegex(RepoResolveError, "경로의 소속"):
             registration_ref(self.store, RepoRef(other, "o", "renamed", "", ()), {})
+
+    def _case_pair(self, name: str = "Work") -> tuple[str, str]:
+        """`nt` 규칙에서만 같은 두 폴더. Linux에서는 둘 다 있어야 `isdir` 뒤 코드까지 간다."""
+        pair = self.tmp / name, self.tmp / name.swapcase()
+        for root in pair:
+            root.mkdir(exist_ok=True)
+        return str(pair[0]), str(pair[1])
+
+    def _no_remote_lookup(self) -> Any:
+        return patch("ledger.hubsync._git_remote_url", side_effect=AssertionError("same folder"))
+
+    def _switch(self, path: str, registry: tuple[str, ...] = ()) -> RepoRef:
+        """gitea로 저장한 경로를 forge를 명시한 gitlab 설정으로 다시 확인한다."""
+        settings: Any = SimpleNamespace(forge_explicit=True, reason="default")
+        ref = RepoRef(path, "o", "n", "ws", (), forge="gitlab")
+        return registration_ref(self.store, ref, {}, settings=settings, registry=registry)
+
+    def test_forge_switch_accepts_other_case(self) -> None:
+        stored, other = self._case_pair()
+        self.store.upsert_repo("o", "n", stored, "")
+        with nt_rules():
+            self.assertEqual(self._switch(other).forge, "gitlab")
+
+    def test_forge_switch_skips_current_path_in_registry(self) -> None:
+        stored, other = self._case_pair()
+        self.store.upsert_repo("o", "n", stored, "")
+        with nt_rules(), self._no_remote_lookup():
+            self._switch(stored, (other,))
+
+    def test_forge_switch_finds_known_row_of_registry_path(self) -> None:
+        stored, _ = self._case_pair()
+        known, variant = self._case_pair("Else")
+        self.store.upsert_repo("o", "n", stored, "")
+        self.store.upsert_repo("x", "y", known, "")
+        with nt_rules(), self._no_remote_lookup():
+            self._switch(stored, (variant,))
+
+    def test_registration_does_not_compare_stored_current_path(self) -> None:
+        stored, other = self._case_pair()
+        self.store.upsert_repo("o", "n", stored, "")
+        with nt_rules(), self._no_remote_lookup():
+            registration_ref(self.store, RepoRef(other, "o", "n", "", ()), {})
+
+    def test_registration_does_not_compare_current_path_in_registry(self) -> None:
+        current, other = self._case_pair()
+        with nt_rules(), self._no_remote_lookup():
+            registration_ref(self.store, RepoRef(current, "o", "n", "", ()), {}, registry=(other,))
+
+    def test_registration_treats_registry_variant_as_known(self) -> None:
+        current, _ = self._case_pair()
+        known, variant = self._case_pair("Else")
+        self.store.upsert_repo("x", "y", known, "")
+        with nt_rules(), self._no_remote_lookup():
+            registration_ref(self.store, RepoRef(current, "o", "n", "", ()), {}, registry=(variant,))
+
+    def test_register_repo_switches_forge_for_other_case(self) -> None:
+        stored, other = self._case_pair()
+        self.store.upsert_repo("o", "n", stored, "")
+        settings: Any = SimpleNamespace(forge_explicit=True, reason="default")
+        with nt_rules():
+            register_repo(self.store, RepoRef(other, "o", "n", "ws", (), forge="gitlab"), {}, settings=settings)
+        [repo] = self.store.repos()
+        self.assertEqual((repo.forge, repo.local_paths), ("gitlab", (stored,)))
 
     def test_drive_letter_remote_is_not_a_forge_remote_on_nt(self) -> None:
         ref = RepoRef("p", "repos", "x", "", ())

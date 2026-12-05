@@ -21,6 +21,7 @@ from ledger.hubstore import (
     save_registry,
     url_digest,
 )
+from tests.platform_support import nt_rules, posix_only
 
 T1 = "2026-11-25T00:00:00Z"
 T2 = "2026-11-25T00:10:00Z"
@@ -351,6 +352,34 @@ class RepoTest(_StoreCase):
         )
         self.assertEqual(store.find_repo_by_path("/b/repo"), row)
         self.assertIsNone(store.find_repo_by_path("/b"))
+
+
+class NtRepoPathTest(_StoreCase):
+    """`nt` 규칙에서 대소문자만 다른 경로는 같은 폴더다. 저장한 문자열은 처음 것 그대로다."""
+
+    def test_upsert_repo_keeps_one_path_per_folder(self) -> None:
+        store = HubStore(self.state_dir)
+        first = store.upsert_repo("o", "n", "/Work/Repo", "")
+        with nt_rules():
+            self.assertEqual(store.upsert_repo("o", "n", "/work/repo", ""), first)
+        [repo] = store.repos()
+        self.assertEqual(repo.local_paths, ("/Work/Repo",))
+
+    @posix_only
+    def test_upsert_repo_keeps_both_paths_on_posix(self) -> None:
+        store = HubStore(self.state_dir)
+        store.upsert_repo("o", "n", "/Work/Repo", "")
+        store.upsert_repo("o", "n", "/work/repo", "")
+        [repo] = store.repos()
+        self.assertEqual(repo.local_paths, ("/Work/Repo", "/work/repo"))
+
+    def test_change_repo_forge_accepts_other_case(self) -> None:
+        store = HubStore(self.state_dir)
+        repo_id = store.upsert_repo("o", "n", "/Work/Repo", "")
+        with nt_rules():
+            store.change_repo_forge(repo_id, "/work/repo", "gitea", "o", "n", "gitlab")
+        [repo] = store.repos()
+        self.assertEqual((repo.forge, repo.local_paths), ("gitlab", ("/Work/Repo",)))
 
 
 class RunTest(_StoreCase):

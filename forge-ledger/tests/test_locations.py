@@ -160,6 +160,11 @@ class NativePathTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cygpath가 필요"):
                 native_path("/tmp/x", cygpath=lambda v: None)
 
+    def test_native_path_unc_without_cygpath(self) -> None:
+        with nt_rules():
+            self.assertEqual(native_path("//s/h/x", cygpath=lambda v: None), "//s/h/x")
+            self.assertEqual(native_path("//s/h/x", cygpath=lambda v: r"\\s\h\x"), r"\\s\h\x")
+
     def test_native_path_looks_up_cygpath_at_call_time(self) -> None:
         with nt_rules(), patch("ledger.locations.run_cygpath", return_value=r"C:\y") as cygpath:
             self.assertEqual(native_path("/c/y"), r"C:\y")

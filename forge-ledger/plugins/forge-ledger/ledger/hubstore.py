@@ -237,7 +237,8 @@ class HubStore:
                 "SELECT id, local_paths FROM repo WHERE forge = ? AND owner = ? AND name = ?", (forge, owner, name)
             ).fetchone()
             paths = set(json.loads(row["local_paths"])) if row is not None else set()
-            paths.add(local_path)
+            if path_key(local_path) not in map(path_key, paths):
+                paths.add(local_path)
             encoded = json.dumps(sorted(paths), ensure_ascii=False)
             if row is None:
                 cursor = conn.execute(
@@ -269,7 +270,8 @@ class HubStore:
                 "SELECT 1 FROM repo WHERE forge = ? AND owner = ? AND name = ? AND id != ?",
                 (new_forge, ref_owner, ref_name, repo_id),
             ).fetchone()
-            if row is None or row["forge"] != old_forge or json.loads(row["local_paths"]) != [path] or occupied:
+            stored = [] if row is None else [path_key(item) for item in json.loads(row["local_paths"])]
+            if row is None or row["forge"] != old_forge or stored != [path_key(path)] or occupied:
                 raise ValueError("저장소 등록 충돌")
             conn.execute(
                 "DELETE FROM entity WHERE repo_id = ? AND source_id IN (SELECT id FROM source WHERE kind = 'forge')",
