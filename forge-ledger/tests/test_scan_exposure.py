@@ -18,7 +18,7 @@ if _CI_DIR not in sys.path:
     sys.path.insert(0, _CI_DIR)
 
 import scan_exposure  # noqa: E402
-from tests.platform_support import home_env, nt_rules, posix_only  # noqa: E402
+from tests.platform_support import home_env, nt_rules  # noqa: E402
 
 _TOKEN = "plane_api_" + "a" * 32
 
@@ -440,28 +440,33 @@ class TestStdinMode(_RepoCase):
         proc = self._run_bytes()
         self.assertEqual((proc.returncode, proc.stdout.splitlines()), (1, [b"stdin:1:ipv4"]), proc.stderr)
 
-    @posix_only  # Windows의 문자 모드 stdout은 줄 끝을 CRLF로 쓴다
     def test_non_utf8_finding_line_ends_with_lf(self) -> None:
+        # 진입점의 stdio.configure()가 Windows stdout도 LF로 바꾸므로 모든 플랫폼에서 LF다(D91).
         proc = self._run_bytes()
         self.assertEqual((proc.returncode, proc.stdout), (1, b"stdin:1:ipv4\n"), proc.stderr)
 
 
 class TestEntryPoint(_RepoCase):
     def test_nt_entry_prints_korean_on_cp1252_strict_stdout(self) -> None:
-        # Windows에서 훅이 파이프로 띄우면 stdout은 cp1252 strict다. "노출 없음"에서 예외가 나지 않아야 한다.
-        _write(self.repo / "a.md", "normal text\n")
-        _git(self.repo, "add", "-A")
+        # Windows에서 훅이 파이프로 띄우면 stdout은 cp1252 strict이고 줄 끝은 CRLF다.
+        # 진입점이 "노출 없음"을 예외 없이 UTF-8·LF로 써야 한다.
         streams = {
-            name: io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict", newline="\n")
-            for name in ("stdin", "stdout", "stderr")
+            name: io.TextIOWrapper(io.BytesIO(data), encoding="cp1252", errors="strict", newline="\r\n")
+            for name, data in (("stdin", b"normal text\n"), ("stdout", b""), ("stderr", b""))
         }
-        argv = [str(ROOT / "ci" / "scan_exposure.py"), "--staged"]
-        with nt_rules(), _inside(self.repo), mock.patch.object(sys, "argv", argv):
-            with mock.patch.multiple(sys, **streams), self.assertRaises(SystemExit) as caught:
-                runpy.run_path(argv[0], run_name="__main__")
-        streams["stdout"].flush()
+        # nt_rules() 안에서는 진짜 프로세스를 띄우지 않는다: 저장소 밖처럼 git이 실패한 것으로 한다.
+        not_a_repo = subprocess.CompletedProcess(["git"], 128, b"", b"fatal: not a git repository")
+        argv = [str(ROOT / "ci" / "scan_exposure.py"), "--stdin"]
+        with nt_rules(), mock.patch.object(sys, "argv", argv), mock.patch.multiple(sys, **streams):
+            with mock.patch("subprocess.run", return_value=not_a_repo) as run:
+                with self.assertRaises(SystemExit) as caught:
+                    runpy.run_path(argv[0], run_name="__main__")
+        for stream in streams.values():
+            stream.flush()
         self.assertEqual(caught.exception.code, 0)
-        self.assertEqual(streams["stdout"].buffer.getvalue().decode("utf-8"), "노출 없음\n")
+        self.assertEqual(run.call_args.args[0][0], "git")
+        self.assertEqual(streams["stdout"].buffer.getvalue(), "노출 없음\n".encode("utf-8"))
+        self.assertEqual(streams["stderr"].buffer.getvalue(), b"")
 
 
 class TestUsage(_RepoCase):
