@@ -55,7 +55,7 @@ class ProfilesTests(unittest.TestCase):
                 for value in ("relative/path", "../outside", "~user/path", "~"):
                     with self.subTest(section=section, value=value):
                         file.write_text(
-                            profile + f'{section}:\n  - path: "{value}"\n    profile: sample\n', encoding="utf-8"
+                            profile + f"{section}:\n  - path: '{value}'\n    profile: sample\n", encoding="utf-8"
                         )
                         with self.assertRaises(ValueError) as caught:
                             load_profiles(env)

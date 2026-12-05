@@ -28,7 +28,8 @@ class SelectionContractTest(unittest.TestCase):
             missing = select_profile(Repo.at(repo), load_profiles(env), env)
             self.assertEqual((missing.name, missing.reason), ("default", "default"))
             for include_remote in (False, True):
-                rules = f'  - path: "{root / "other"}"\n    profile: other\n'
+                other = root / "other"
+                rules = f"  - path: '{other}'\n    profile: other\n"
                 if include_remote:
                     rules += '  - remote: "host.invalid/*"\n    profile: other\n'
                 path.write_text(
@@ -238,7 +239,7 @@ class RecordCommandsTest(unittest.TestCase):
       record: ["저장 {{kind}}"]
       search: "찾기 {{repo}}"
 repos:
-  - path: "{memory}"
+  - path: '{memory}'
     profile: memory
     tracker: plane
     forge: gitea

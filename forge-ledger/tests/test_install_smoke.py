@@ -47,7 +47,7 @@ class TestInstallSmoke(unittest.TestCase):
     def test_main_prints_korean_on_cp1252_strict_stdout(self) -> None:
         # Windows 러너의 파이프 stdout은 cp1252 strict다. 한국어 결과 줄에서 예외가 나지 않아야 한다.
         out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
-        err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+        err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="backslashreplace")
         results = [
             install_smoke.SmokeResult("cli_help", True, ""),
             install_smoke.SmokeResult("wrapper", False, "종료 1"),
@@ -58,6 +58,9 @@ class TestInstallSmoke(unittest.TestCase):
         out.flush()
         self.assertEqual(code, 1)
         self.assertEqual(out.buffer.getvalue().decode("utf-8"), "cli_help: 통과\nwrapper: 실패 종료 1\n")
+        # 인코딩만 바꾸고 원래 오류 처리 방식은 지킨다.
+        self.assertEqual((out.encoding, out.errors), ("utf-8", "strict"))
+        self.assertEqual((err.encoding, err.errors), ("utf-8", "backslashreplace"))
 
     def test_repo_plugin_passes_all_checks(self) -> None:
         results = install_smoke.run_smoke(PLUGIN, sys.executable)
@@ -98,7 +101,7 @@ class TestInstallSmoke(unittest.TestCase):
 
     def test_main_exit_codes_and_output(self) -> None:
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             code = install_smoke.main(["--root", str(PLUGIN), "--python", sys.executable])
         self.assertEqual(code, 0)
         self.assertIn("pre_tool_use_block: 통과", out.getvalue())
@@ -107,14 +110,14 @@ class TestInstallSmoke(unittest.TestCase):
             root = _copy_plugin(Path(tmp))
             (root / "hooks" / "pre_tool_use.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
             out = io.StringIO()
-            with contextlib.redirect_stdout(out):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 code = install_smoke.main(["--root", str(root), "--python", sys.executable])
         self.assertEqual(code, 1)
         self.assertIn("실패", out.getvalue())
 
     def test_output_has_no_fake_secret(self) -> None:
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             install_smoke.main(["--root", str(PLUGIN), "--python", sys.executable])
         self.assertNotIn(FAKE_IP, out.getvalue())
         with tempfile.TemporaryDirectory() as tmp:
@@ -125,7 +128,7 @@ class TestInstallSmoke(unittest.TestCase):
             )
             results = install_smoke.run_smoke(root, sys.executable)
             out = io.StringIO()
-            with contextlib.redirect_stdout(out):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 install_smoke.main(["--root", str(root), "--python", sys.executable])
         for result in results:
             self.assertNotIn(FAKE_IP, result.detail)

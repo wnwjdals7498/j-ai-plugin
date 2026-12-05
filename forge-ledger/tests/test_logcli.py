@@ -327,7 +327,7 @@ class LogCliTest(unittest.TestCase):
         - "{{repo}} {{kind}} 저장"
       search: "{{repo}} 기록 찾기"
 rules:
-  - path: "{root}"
+  - path: '{root}'
     profile: memory
 """,
             encoding="utf-8",
@@ -384,7 +384,7 @@ rules:
         - "{{repo}} {{kind}} 저장"
       search: "{{repo}} 검색"
 rules:
-  - path: "{root}"
+  - path: '{root}'
     profile: example
 """,
                         encoding="utf-8",
@@ -454,7 +454,7 @@ rules:
         - "저장"
       search: "찾기"
 rules:
-  - path: "{root}"
+  - path: '{root}'
     profile: example
 """,
             encoding="utf-8",
@@ -495,7 +495,7 @@ rules:
         - "저장"
       search: "{search}"
 rules:
-  - path: "{self.tmp.name}"
+  - path: '{self.tmp.name}'
     profile: example
 """,
                 encoding="utf-8",
@@ -558,7 +558,7 @@ rules:
         - "{{repo}} {{kind}} 저장"
       search: "{{repo}} 찾기"
 rules:
-  - path: "{repo}"
+  - path: '{repo}'
     profile: memory
 """,
                         encoding="utf-8",
@@ -652,7 +652,7 @@ rules:
     forge:
       kind: gitea
 rules:
-  - path: "{root}"
+  - path: '{root}'
     profile: named
 """,
             encoding="utf-8",

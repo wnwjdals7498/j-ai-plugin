@@ -167,11 +167,14 @@ def run_smoke(plugin_root: Path, python: str) -> list[SmokeResult]:
 
 
 def _utf8_output() -> None:
-    """Windows 러너의 파이프 출력(cp1252 strict)에서도 한국어 결과 줄을 쓸 수 있게 UTF-8로 바꾼다."""
+    """Windows 러너의 파이프 출력(cp1252 strict)에서도 한국어 결과 줄을 쓸 수 있게 UTF-8로 바꾼다.
+
+    인코딩만 바꾸고 오류 처리 방식(stdout `strict`, stderr `backslashreplace`)은 그대로 둔다.
+    """
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
-            reconfigure(encoding="utf-8")
+            reconfigure(encoding="utf-8", errors=stream.errors)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
