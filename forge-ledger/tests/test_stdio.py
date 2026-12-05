@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import io
 import json
 import os
@@ -56,7 +57,7 @@ class ConfigureTests(unittest.TestCase):
         fake = FakeStreams()
         with nt_rules():
             configure(streams=fake)
-        self.assertEqual(fake.stdin.calls, [{"encoding": "utf-8", "errors": "strict"}])
+        self.assertEqual(fake.stdin.calls, [{"encoding": "utf-8-sig", "errors": "strict"}])
         self.assertEqual(fake.stdout.calls, [{"encoding": "utf-8", "errors": "replace", "newline": "\n"}])
         self.assertEqual(fake.stderr.calls, fake.stdout.calls)
 
@@ -127,6 +128,26 @@ class UndecodableInputTests(unittest.TestCase):
     def test_pre_tool_use_undecodable_input_silent_on_posix(self) -> None:
         with patch("ledger.oscompat.IS_NT", False):
             self.assertEqual(self._run_hook(), (0, ""))
+
+
+class BomInputTests(unittest.TestCase):
+    def test_pre_tool_use_blocks_secret_after_bom_on_nt(self) -> None:
+        payload = {
+            "tool_name": "Write",
+            "tool_input": {"file_path": "C:/r/.ledger/design/data.md", "content": f"서버 주소 {FAKE_IP}"},
+        }
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        for name, raw in (("BOM", codecs.BOM_UTF8 + body), ("BOM 없음", body)):
+            with self.subTest(input=name):
+                # 콘솔 코드 페이지가 UTF-8이 아닌 PC의 stdin. configure가 이 가짜를 utf-8-sig로 바꾼다.
+                # stdout·stderr는 reconfigure가 없는 StringIO라 시험 실행기의 진짜 스트림은 바뀌지 않는다.
+                stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="cp949")
+                err = io.StringIO()
+                with nt_rules(), patch.dict(os.environ), patch("sys.stdin", stdin):
+                    with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                        code = pre_tool_use.main()
+                self.assertEqual(code, 2, err.getvalue())
+                self.assertIn("forge-ledger: 비밀값(ipv4)이 있어 쓰기를 막았습니다", err.getvalue())
 
 
 class GitEncodingTests(unittest.TestCase):

@@ -14,6 +14,7 @@ _MSYS_SWITCHES = ("MSYS2_ARG_CONV_EXCL", "MSYS_NO_PATHCONV")
 def configure(*, streams: Optional[Any] = None) -> None:
     """Windows에서 표준 입출력을 UTF-8·LF로 바꾼다. 첫 읽기·쓰기 전에 부른다.
 
+    입력은 `utf-8-sig`라 앞에 붙은 BOM을 떼고 읽는다(BOM이 없으면 `utf-8`과 같다).
     `reconfigure`가 없는 스트림(없거나 `StringIO`로 바꾼 경우)은 그대로 둔다.
     """
     if not oscompat.IS_NT:
@@ -21,7 +22,7 @@ def configure(*, streams: Optional[Any] = None) -> None:
     target = sys if streams is None else streams
     output: dict[str, str] = {"encoding": "utf-8", "errors": "replace", "newline": "\n"}
     for name, options in (
-        ("stdin", {"encoding": "utf-8", "errors": "strict"}),
+        ("stdin", {"encoding": "utf-8-sig", "errors": "strict"}),
         ("stdout", output),
         ("stderr", output),
     ):
