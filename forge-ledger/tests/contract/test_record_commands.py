@@ -9,7 +9,7 @@ from unittest.mock import patch
 from ledger.flows import Repo
 from ledger.profiles import load_profiles, profiles_path
 from ledger.settings import select_profile, selected_remote
-from tests.platform_support import home_env
+from tests.platform_support import home_env, posix_only
 
 
 class SelectionContractTest(unittest.TestCase):
@@ -117,6 +117,7 @@ def snapshot(root):
     }
 
 
+@posix_only  # 동결 기준값 BaselineTest.setUp을 재사용한다(time.tzset, 좁힌 환경)
 class RecordCommandsTest(unittest.TestCase):
     def setUp(self):
         from tests import test_baseline
