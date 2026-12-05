@@ -176,6 +176,9 @@ def _git_head(path: Path) -> str:
 def _run_shell(command: str, cwd: Path) -> int:
     """사용자가 준 검증 명령을 그대로 실행한다. 출력은 터미널로 보낸다. 신호로 끝나면 셸처럼 128+번호다."""
     shell = [proc.find_sh(os.environ), "-c", command]
+    # work verify --run은 사용자가 준 검증 명령을 일부러 `sh -c`로 실행한다. 셸 경로는 사용자 자신의 환경 변수
+    # CLAUDE_CODE_GIT_BASH_PATH(Git for Windows 위치)에서 온다. 환경을 바꿀 수 있는 사람은 이미 실행을 통제한다.
+    # nosemgrep: opt.semgrep-rules.python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- 의도된 사용자 명령 실행
     done = subprocess.run(shell, cwd=cwd, check=False)  # nosec B603 B607 # 사용자가 입력한 명령
     return done.returncode if done.returncode >= 0 else 128 - done.returncode
 
