@@ -8,24 +8,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN: dict[tuple[str, str], int] = {
-    # P1: 작업 2에서 줄인다.
-    ("plugins/forge-ledger/ledger/hubstore.py", "P1"): 1,
-    ("plugins/forge-ledger/ledger/hubsync.py", "P1"): 1,
-    ("plugins/forge-ledger/ledger/ratelimit.py", "P1"): 1,
-    ("plugins/forge-ledger/ledger/worklog.py", "P1"): 1,
     # P2: 작업 3에서 줄인다.
     ("plugins/forge-ledger/ledger/profiles.py", "P2"): 1,
     ("plugins/forge-ledger/ledger/settings.py", "P2"): 1,
     # P3: 작업 9에서 줄인다.
     ("plugins/forge-ledger/hooks/session_start.py", "P3"): 1,
     ("plugins/forge-ledger/ledger/cli.py", "P3"): 1,
-    # P4: 작업 2와 3에서 줄인다.
-    ("plugins/forge-ledger/ledger/hubstore.py", "P4"): 3,
-    ("plugins/forge-ledger/ledger/hubsync.py", "P4"): 2,
+    # P4: 작업 3에서 줄인다.
+    ("plugins/forge-ledger/ledger/hubstore.py", "P4"): 2,
+    ("plugins/forge-ledger/ledger/hubsync.py", "P4"): 1,
     ("plugins/forge-ledger/ledger/profiles.py", "P4"): 1,
-    ("plugins/forge-ledger/ledger/ratelimit.py", "P4"): 2,
+    ("plugins/forge-ledger/ledger/ratelimit.py", "P4"): 1,
     ("plugins/forge-ledger/ledger/settings.py", "P4"): 1,
-    ("plugins/forge-ledger/ledger/worklog.py", "P4"): 4,
+    ("plugins/forge-ledger/ledger/worklog.py", "P4"): 2,
     # P5: 작업 3과 4에서 줄인다.
     ("plugins/forge-ledger/hooks/session_start.py", "P5"): 1,
     ("plugins/forge-ledger/ledger/config.py", "P5"): 1,
@@ -42,11 +37,11 @@ KNOWN: dict[tuple[str, str], int] = {
     ("plugins/forge-ledger/ledger/flows.py", "P6"): 1,
     ("plugins/forge-ledger/ledger/migrate_apply.py", "P6"): 1,
     ("plugins/forge-ledger/ledger/settings.py", "P6"): 1,
-    # P7: 작업 2와 11에서 줄인다.
-    ("plugins/forge-ledger/ledger/hubstore.py", "P7"): 4,
-    ("plugins/forge-ledger/ledger/hubsync.py", "P7"): 4,
-    ("plugins/forge-ledger/ledger/ratelimit.py", "P7"): 7,
-    ("plugins/forge-ledger/ledger/worklog.py", "P7"): 5,
+    # P7: 작업 11에서 줄인다.
+    ("plugins/forge-ledger/ledger/hubstore.py", "P7"): 3,
+    ("plugins/forge-ledger/ledger/hubsync.py", "P7"): 3,
+    ("plugins/forge-ledger/ledger/ratelimit.py", "P7"): 6,
+    ("plugins/forge-ledger/ledger/worklog.py", "P7"): 3,
     # P8: 작업 10에서 줄인다.
     ("plugins/forge-ledger/ledger/hubstore.py", "P8"): 1,
     ("plugins/forge-ledger/ledger/migrate_apply.py", "P8"): 1,
@@ -66,11 +61,10 @@ KNOWN: dict[tuple[str, str], int] = {
     ("plugins/forge-ledger/hooks/stop.py", "P9"): 1,
     ("plugins/forge-ledger/skills/ledger-migrate/SKILL.md", "P9"): 4,
     ("plugins/forge-ledger/skills/ledger-plan/SKILL.md", "P9"): 7,
-    # T1: 작업 2, 11, 13에서 줄인다.
+    # T1: 작업 11, 13에서 줄인다.
     ("tests/test_dashboard.py", "T1"): 3,
     ("tests/test_hubstore.py", "T1"): 1,
     ("tests/test_hubsync.py", "T1"): 2,
-    ("tests/test_logcli.py", "T1"): 8,
     ("tests/test_migrate_apply_plane.py", "T1"): 2,
     ("tests/test_profiles.py", "T1"): 1,
     ("tests/test_ratelimit.py", "T1"): 7,

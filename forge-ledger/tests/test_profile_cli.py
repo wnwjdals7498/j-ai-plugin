@@ -188,7 +188,7 @@ class ProfileCliTests(unittest.TestCase):
                     with (
                         patch("ledger.cli.make_tracker") as client,
                         patch("urllib.request.urlopen") as requests,
-                        patch("fcntl.flock") as lock,
+                        patch("ledger.filelock.locked") as lock,
                         redirect_stdout(out),
                         redirect_stderr(err),
                     ):
@@ -280,7 +280,7 @@ class ProfileCliTests(unittest.TestCase):
                     with (
                         patch("ledger.cli.make_tracker") as client,
                         patch("urllib.request.urlopen") as requests,
-                        patch("fcntl.flock") as lock,
+                        patch("ledger.filelock.locked") as lock,
                         redirect_stdout(out),
                         redirect_stderr(err),
                     ):
@@ -303,7 +303,7 @@ class ProfileCliTests(unittest.TestCase):
             with (
                 patch("ledger.cli.make_tracker") as client,
                 patch("urllib.request.urlopen") as requests,
-                patch("fcntl.flock") as lock,
+                patch("ledger.filelock.locked") as lock,
                 redirect_stdout(out),
                 redirect_stderr(err),
             ):
@@ -312,6 +312,27 @@ class ProfileCliTests(unittest.TestCase):
             client.assert_not_called()
             requests.assert_not_called()
             lock.assert_not_called()
+
+    def test_lock_patch_is_effective(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {
+                "FORGE_LEDGER_PROFILES_FILE": str(root / "absent.yml"),
+                "FORGE_LEDGER_STATE_DIR": str(root / "state"),
+                "FORGE_LEDGER_WORKLOG_HOST": "machine",
+            }
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("urllib.request.urlopen") as requests,
+                patch("ledger.filelock.locked") as lock,
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                rc = cli.main(["log", "add", "작업"], env)
+            self.assertEqual(rc, 0, err.getvalue())
+            self.assertIn("미전송", out.getvalue())
+            requests.assert_not_called()
+            self.assertGreaterEqual(lock.call_count, 1)
 
     def test_linear_commands_reject_before_inputs_or_connections(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -347,7 +368,7 @@ class ProfileCliTests(unittest.TestCase):
                 with (
                     patch("ledger.cli.make_tracker") as client,
                     patch("urllib.request.urlopen") as requests,
-                    patch("fcntl.flock") as lock,
+                    patch("ledger.filelock.locked") as lock,
                 ):
                     with redirect_stdout(out), redirect_stderr(err):
                         rc = cli.main(args + ["--repo", str(repo)], env)
@@ -401,7 +422,7 @@ rules:
                 out, err = io.StringIO(), io.StringIO()
                 with (
                     patch("ledger.cli.make_tracker") as client,
-                    patch("fcntl.flock") as lock,
+                    patch("ledger.filelock.locked") as lock,
                     patch("urllib.request.urlopen") as requests,
                     redirect_stdout(out),
                     redirect_stderr(err),

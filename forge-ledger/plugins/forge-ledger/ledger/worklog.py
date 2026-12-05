@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -14,6 +13,8 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Iterator, Mapping, Optional, cast
+
+from ledger import filelock
 
 from .secrets import find_exposures
 
@@ -105,24 +106,15 @@ class LocalLog:
 
     @contextmanager
     def _lock(self) -> Iterator[None]:
-        fd = os.open(self._lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+        with filelock.locked(self._lock_path, blocking=True):
             yield
-        finally:
-            os.close(fd)
 
     @contextmanager
     def sync_lock(self) -> Iterator[None]:
-        fd = os.open(self._dir / "sync.lock", os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise SyncBusy from exc
+        with filelock.locked(self._dir / "sync.lock", blocking=False) as acquired:
+            if not acquired:
+                raise SyncBusy
             yield
-        finally:
-            os.close(fd)
 
     def append(self, entry: Entry) -> None:
         validate(entry.text, entry.host, entry.repo, entry.item)

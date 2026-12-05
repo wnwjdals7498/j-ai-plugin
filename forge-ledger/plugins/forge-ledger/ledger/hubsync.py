@@ -17,6 +17,7 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Protocol, Sequence, TextIO, TypeVar
 
+from ledger import filelock
 from ledger.adapters import ForgeAdapter, PmAdapter, WorklogStore
 from ledger.config import PlaneProject, load_settings_config_text
 from ledger.errors import AuthError, ServiceError, UnavailableError, UnsupportedError
@@ -798,21 +799,10 @@ def sync_paths(
 
 @contextmanager
 def sync_lock(state_dir: Path) -> Iterator[bool]:
-    """대조를 한 번에 하나만 돌리는 잠금. 이미 잠겨 있으면 기다리지 않고 False를 낸다(POSIX 전용)."""
-    import fcntl
-
+    """대조를 한 번에 하나만 돌리는 잠금. 이미 잠겨 있으면 기다리지 않고 False를 낸다."""
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(state_dir / LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            acquired = False
-        else:
-            acquired = True
+    with filelock.locked(state_dir / LOCK_NAME, blocking=False) as acquired:
         yield acquired
-    finally:
-        os.close(fd)  # 닫으면 잠금도 풀린다
 
 
 def json_logger(stream: TextIO) -> Callable[[dict[str, Any]], None]:
