@@ -63,13 +63,16 @@ def open_file(path: Path, flags: int) -> int:
 
 
 def protect(path: Path, *, is_dir: bool) -> bool:
-    """본인 전용 DACL을 적용하고 다시 읽어 확인한 결과. POSIX는 아무것도 하지 않고 True."""
+    """본인 전용 DACL을 적용하고 다시 읽어 확인한 결과. POSIX는 아무것도 하지 않고 True.
+
+    어떤 예외든 실패(False)로 본다. 적용 실패가 쓰기를 막으면 안 된다(D93).
+    """
     if not oscompat.IS_NT:
         return True
     try:
         _windacl.set_private(str(path), is_dir=is_dir)
         return _windacl.is_private(str(path))
-    except OSError:
+    except Exception:  # ctypes.ArgumentError 등 OSError가 아닌 실패도 쓰기를 막지 않는다
         return False
 
 
@@ -93,8 +96,9 @@ def warning(path: Path) -> Optional[str]:
     if not oscompat.IS_NT or not path.exists():
         return None
     try:
-        if _windacl.is_private(str(path)):
-            return None
-    except OSError:
-        pass
+        private = _windacl.is_private(str(path))
+    except Exception:  # 확인하지 못하면 보호되지 않은 것으로 보고 경고한다
+        private = False
+    if private:
+        return None
     return f"경고: 이 폴더는 본인 전용으로 보호되지 않음: {path} (docs/windows.md)"

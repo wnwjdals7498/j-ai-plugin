@@ -9,7 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from ledger import _windacl, cli, hubstore, locations, privacy
+from ledger import _windacl, cli, filelock, hubstore, locations, privacy
 from ledger.hubstore import DB_NAME, HubStore
 from tests.platform_support import nt_rules, posix_only, windows_only
 
@@ -23,6 +23,8 @@ class FakeDacl:
         self.calls: list[tuple[str, bool]] = []
         self.private: set[str] = set()
         self.fail = fail
+        self.check_fails = False
+        self.error: type[Exception] = OSError
 
     def current_user_sid(self) -> str:
         return "S-1-5-21-1-2-3-1001"
@@ -30,10 +32,12 @@ class FakeDacl:
     def set_private(self, path: str, *, is_dir: bool) -> None:
         self.calls.append((path, is_dir))
         if self.fail:
-            raise OSError("적용 실패")
+            raise self.error("적용 실패")
         self.private.add(path)
 
     def is_private(self, path: str) -> bool:
+        if self.check_fails:
+            raise self.error("확인 실패")
         return path in self.private
 
     def count(self, path: Path) -> int:
@@ -137,9 +141,30 @@ class PrivacyTests(unittest.TestCase):
         self.assertEqual([repo.name for repo in HubStore(folder / "hub").repos()], ["n"])
         self.assertIn((str(folder / "f.json"), False), self.fake.calls)
 
+    def test_nt_unexpected_error_keeps_writing(self) -> None:
+        self.fake.fail = self.fake.check_fails = True
+        self.fake.error = TypeError  # 실행된 적 없는 ctypes 코드의 인자 오류 같은 것
+        folder = self.root / "new"
+        with nt_rules():
+            privacy.make_dir(folder, env={})
+            fd = privacy.open_file(folder / "f.json", os.O_CREAT | os.O_WRONLY)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(b"ok")
+            fd, name = privacy.make_temp(folder, ".t-", ".tmp")
+            os.close(fd)
+            with filelock.locked(folder / "x.lock", blocking=True) as acquired:
+                self.assertTrue(acquired)
+            HubStore(folder / "hub").upsert_repo("o", "n", "/work/repo", "")
+            self.assertFalse(privacy.protect(folder, is_dir=True))
+            self.assertEqual(privacy.warning(folder), _WARNING.format(folder))
+        self.assertEqual((folder / "f.json").read_bytes(), b"ok")
+        self.assertTrue(Path(name).is_file())
+        self.assertEqual([repo.name for repo in HubStore(folder / "hub").repos()], ["n"])
+
     def test_wal_and_shm_protected_on_each_open(self) -> None:
         state = self.root / "state"
         HubStore(state)  # 스키마를 먼저 만든다. 새 DB의 첫 연결에서는 PRAGMA 직후 -wal·-shm이 아직 없다
+        self.fake.calls.clear()  # Windows에서는 준비 단계도 nt라 호출이 남는다
         db = state / DB_NAME
         with nt_rules():
             HubStore(state)
@@ -160,11 +185,13 @@ class PrivacyTests(unittest.TestCase):
     def test_existing_db_narrowed_on_open(self) -> None:
         state = self.root / "state"
         HubStore(state)  # 0.3.0 이하가 넓은 권한으로 만든 DB를 흉내 낸다
+        self.fake.calls.clear()  # Windows에서는 준비 단계에서 이미 좁혀지므로 기록을 지운다
         db = state / DB_NAME
         with nt_rules():
             HubStore(state)
         self.assertGreaterEqual(self.fake.count(db), 1)
 
+    @posix_only
     def test_no_dacl_calls_on_posix_store_open(self) -> None:
         HubStore(self.root / "state").repos()
         self.assertEqual(self.fake.calls, [])
