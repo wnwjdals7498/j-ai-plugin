@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import ast
-import io
-import tokenize
+import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -99,7 +98,7 @@ def dotted(node: ast.AST) -> str:
     return ""
 
 
-def scan_source(source: str, scope: str) -> dict[str, int]:
+def scan_source(source: str, scope: str, *, check_p9: bool = True) -> dict[str, int]:
     tree = ast.parse(source)
     counts: Counter[str] = Counter()
 
@@ -118,6 +117,15 @@ def scan_source(source: str, scope: str) -> dict[str, int]:
         def _scope(self, node: ast.AST) -> None:
             previous = self.guarded
             decorators = node.decorator_list  # type: ignore[attr-defined]
+            for field, value in ast.iter_fields(node):
+                if field == "body":
+                    continue
+                if isinstance(value, ast.AST):
+                    self.visit(value)
+                elif isinstance(value, list):
+                    for child in value:
+                        if isinstance(child, ast.AST):
+                            self.visit(child)
             self.guarded = previous or any(
                 dotted(d) in {"posix_only", "windows_only"}
                 or (
@@ -131,7 +139,8 @@ def scan_source(source: str, scope: str) -> dict[str, int]:
                 )
                 for d in decorators
             )
-            self.generic_visit(node)
+            for statement in node.body:  # type: ignore[attr-defined]
+                self.visit(statement)
             self.guarded = previous
 
         def visit_Import(self, node: ast.Import) -> None:
@@ -189,6 +198,8 @@ def scan_source(source: str, scope: str) -> dict[str, int]:
         def visit_Constant(self, node: ast.Constant) -> None:
             if scope == "P" and type(node.value) is int and node.value in {384, 448}:
                 counts["P7"] += 1
+            if scope == "P" and check_p9 and isinstance(node.value, str):
+                counts["P9"] += node.value.count("python3 ")
 
         def visit_BinOp(self, node: ast.BinOp) -> None:
             if scope == "T" and not self.guarded and isinstance(node.op, ast.BitAnd):
@@ -262,9 +273,6 @@ def scan_source(source: str, scope: str) -> dict[str, int]:
             self.generic_visit(node)
 
     Visitor().visit(tree)
-    if scope == "P":
-        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
-        counts["P9"] += sum(tok.string.count("python3 ") for tok in tokens if tok.type == tokenize.STRING)
     return {key: value for key, value in counts.items() if value}
 
 
@@ -281,7 +289,7 @@ def scan(root: Path) -> dict[tuple[str, str], int]:
         ):
             continue
         scope = "T" if path.is_relative_to(root / "tests") else "P"
-        result = scan_source(path.read_text(encoding="utf-8"), scope)
+        result = scan_source(path.read_text(encoding="utf-8"), scope, check_p9=path.is_relative_to(plugin))
         if path.parent == plugin / "ledger" and path.name in PLATFORM:
             result = {k: v for k, v in result.items() if k == "P10"}
         found.update({(rel, k): v for k, v in result.items()})
@@ -315,12 +323,29 @@ class PlatformGuardTests(unittest.TestCase):
             ("os.replace(a, b)\n", "P", {"P8": 1}),
             ("os.rename(a, b)\n", "P", {}),
             ('x = "python3 foo"\n', "P", {"P9": 1}),
+            ('x = f"python3 {name}"\n', "P", {"P9": 1}),
             ("# python3 foo\n", "P", {}),
             ("from .oscompat import IS_NT\n", "P", {"P10": 1}),
             ("from ledger import oscompat\n", "P", {}),
             ("os.mkfifo(p)\n", "T", {"T1": 1}),
+            ("@posix_only\n@skipIf(os.geteuid() == 0, 'x')\ndef test_x(): pass\n", "T", {"T1": 1}),
+            ("@posix_only\ndef test_x(x=os.geteuid()): pass\n", "T", {"T1": 1}),
             ("@posix_only\ndef test_x():\n    os.mkfifo(p)\n", "T", {}),
         ]
         for source, scope, expected in cases:
             with self.subTest(source=source):
                 self.assertEqual(scan_source(source, scope), expected)
+
+    def test_ci_python3_is_not_p9(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plugin = root / "plugins" / "forge-ledger"
+            (plugin / "hooks").mkdir(parents=True)
+            (plugin / "hooks" / "hooks.json").write_text("{}", encoding="utf-8")
+            (plugin / "example.py").write_text('x = "python3 command"\n', encoding="utf-8")
+            (root / "ci").mkdir()
+            (root / "ci" / "example.py").write_text('x = "python3 command"\nimport fcntl\n', encoding="utf-8")
+            self.assertEqual(
+                scan(root),
+                {("plugins/forge-ledger/example.py", "P9"): 1, ("ci/example.py", "P1"): 1},
+            )
