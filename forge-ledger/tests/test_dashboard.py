@@ -3,8 +3,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import queue
 import re
-import select
 import socket
 import subprocess
 import sys
@@ -23,6 +23,7 @@ from ledger import dashboard, hubcli
 from ledger.cli import main
 from ledger.dashboard import DashboardApp, make_server, serve
 from ledger.hubstore import HubStore, save_registry
+from tests.platform_support import child_env, posix_only
 
 _PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger"
 _STATIC = _PLUGIN / "dashboard"
@@ -230,6 +231,7 @@ class DashboardServerTest(unittest.TestCase):
         for query in ("from=2026-09-24&to=2026-11-25", "from=bad", "from=2026-11-26&to=2026-11-25"):
             self.assertEqual(self._request("/api/v1/worklog?" + query, _bearer())[0], 400)
 
+    @posix_only
     def test_worklog_default_uses_local_midnight_date(self) -> None:
         import time
 
@@ -451,14 +453,20 @@ class DashboardCliTest(unittest.TestCase):
             [sys.executable, str(_PLUGIN / "scripts" / "ledger.py"), "dashboard"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env={"PATH": os.environ.get("PATH", ""), **self.env},
+            env=child_env(self.env),
         )
         assert proc.stdout is not None
-        self.addCleanup(proc.stdout.close)
+        stdout = proc.stdout
+        self.addCleanup(stdout.close)
         self.addCleanup(proc.wait, 5)
         self.addCleanup(proc.kill)
-        self.assertTrue(select.select([proc.stdout], [], [], 10)[0], "접속 주소가 나오지 않았다")
-        line = os.read(proc.stdout.fileno(), 4096).decode("utf-8")
+        # Windows의 select는 소켓만 받는다. 한 줄 읽기를 스레드에 맡기고 시간 제한으로 기다린다.
+        lines: queue.Queue[bytes] = queue.Queue()
+        threading.Thread(target=lambda: lines.put(stdout.readline()), daemon=True).start()
+        try:
+            line = lines.get(timeout=10).decode("utf-8")
+        except queue.Empty:
+            self.fail("접속 주소가 나오지 않았다")
         match = re.match(r"대시보드: (http://127\.0\.0\.1:\d+)/\?token=(\S+)\n", line)
         assert match is not None, line
         request = urllib.request.Request(f"{match[1]}/api/v1/summary", headers=_bearer(match[2]))

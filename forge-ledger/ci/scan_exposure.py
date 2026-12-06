@@ -18,6 +18,7 @@ _PLUGIN_ROOT = str(Path(__file__).resolve().parent.parent / "plugins" / "forge-l
 if _PLUGIN_ROOT not in sys.path:
     sys.path.insert(0, _PLUGIN_ROOT)
 
+from ledger import stdio  # noqa: E402
 from ledger.secrets import PATTERN_NAMES, find_exposures  # noqa: E402
 
 ALLOW_FILE = ".exposure-allow"
@@ -311,4 +312,5 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    stdio.configure()  # Windows 훅의 파이프 stdout(cp1252)에서도 한국어를 쓴다(D91)
     raise SystemExit(main())

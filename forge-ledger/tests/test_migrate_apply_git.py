@@ -18,10 +18,11 @@ from ledger.plane_documents import PlaneDocuments
 from ledger.plane_migration import PlaneDecisionCodec
 from ledger.history import HistoryEntry, parse_history
 from ledger.migrate import load_manifest
-from ledger.migrate_apply import AppliedEntry, AppliedState, Outcome, apply_git
+from ledger.migrate_apply import AppliedEntry, AppliedState, Outcome, _require_plain_path, apply_git
 from ledger.plane import PlaneUnavailable
 from ledger.sections import split_html_sections
 from tests.fakes import FakePlane
+from tests.platform_support import home_env, nt_rules
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = ROOT / "plugins" / "forge-ledger" / "skills" / "ledger-plan" / "templates"
@@ -82,7 +83,7 @@ class _ApplyCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update(HOME=str(self.tmp), XDG_CONFIG_HOME=str(self.tmp / ".config"), GIT_CONFIG_NOSYSTEM="1")
+        env.update(home_env(self.tmp), XDG_CONFIG_HOME=str(self.tmp / ".config"), GIT_CONFIG_NOSYSTEM="1")
         patcher = patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -246,6 +247,18 @@ class BranchAndGateTest(_ApplyCase):
                 link.unlink()
         self.assertEqual(sorted(p.name for p in outside.iterdir()), ["victim.md"])
         self.assertEqual((outside / "victim.md").read_text(encoding="utf-8"), "keep\n")
+
+    def test_nt_dangling_symlink_rejected_when_resolve_stops_at_it(self) -> None:
+        # Python 3.9 Windows의 Path.resolve는 대상이 없는 링크를 따라가지 않고 그 경로를 그대로 돌려준다
+        def stop_at_links(path: Path, strict: bool = False) -> Path:
+            return Path(os.path.abspath(path))
+
+        self.ledger("facts.md").unlink(missing_ok=True)
+        self.ledger("facts.md").symlink_to(self.tmp / "outside" / "new-facts.md")
+        with patch.object(Path, "resolve", autospec=True, side_effect=stop_at_links), nt_rules():
+            _require_plain_path(self.repo, ".ledger/project.md")  # 링크가 없는 경로는 그대로 통과
+            with self.assertRaisesRegex(FlowError, "심볼릭 링크"):
+                _require_plain_path(self.repo, ".ledger/facts.md")
 
 
 class ConflictAndUpdateTest(_ApplyCase):

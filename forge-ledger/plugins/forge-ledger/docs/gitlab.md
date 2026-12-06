@@ -2,7 +2,7 @@
 
 GitLab 연결은 저장소·이슈·병합 요청(MR)·파이프라인을 읽어 Plane과 함께 로컬 허브에 대조합니다. GitLab에는 쓰지 않습니다. Plane 프로젝트를 만드는 `init`은 별도의 쓰기 작업입니다.
 
-GitLab 설정을 기록하기 전에 **그 저장소를 쓰는 모든 컴퓨터**의 설치 플러그인을 GitLab 읽기를 지원하는 0.3.0 이상으로 갱신하고 각 설치본의 버전을 확인하세요. 같은 상태 폴더를 공유하는 설치본도 맞추세요.
+GitLab 설정을 기록하기 전에 **그 저장소를 쓰는 모든 컴퓨터**의 설치 플러그인을 GitLab 읽기를 지원하는 0.3.0 이상(Windows 컴퓨터는 0.4.0 이상)으로 갱신하고 각 설치본의 버전을 확인하세요. 같은 상태 폴더를 공유하는 설치본도 맞추세요.
 
 ## 읽기 토큰 발급
 
@@ -24,7 +24,7 @@ GitLab 설정을 기록하기 전에 **그 저장소를 쓰는 모든 컴퓨터*
 새 저장소에서 아래 실행기의 `init --forge gitlab`을 실행하면 로컬 설정을 만들고 Plane에 유지보수 프로젝트를 생성합니다. GitLab 프로젝트를 생성하지는 않습니다.
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" init --forge gitlab
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" init --forge gitlab
 ```
 
 이미 초기화한 저장소는 다시 `init`하지 말고 기존 `.ledger/ledger.yml`의 최상위에 `forge: gitlab`을 설정하세요. 기존 Plane 작업 공간과 프로젝트 항목은 유지합니다. 저장소의 Git 원격 경로는 실제 GitLab 프로젝트와 일치해야 합니다.
@@ -58,9 +58,9 @@ rules:
 저장소에서 다음 순서로 실행합니다. 일반 셸에서는 `${CLAUDE_PLUGIN_ROOT}`를 설치된 플러그인 폴더의 실제 경로로 바꾸세요.
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" sync
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" status
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" sync
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" status
 ```
 
 `ledger profile show`는 선택한 프로필·저장 방식·도구·상태 폴더를 보여주며 인증을 시험하지 않습니다. `ledger sync`는 등록된 저장소들을 대조하고, `ledger status`는 로컬 허브의 결과를 보여줍니다. 특정 저장소는 `sync --repo <경로>`로 등록하고 대조할 수 있습니다. SessionStart 자동 대조는 해당 세션의 설정과 환경을 사용합니다. 토큰이 없으면 해당 소스는 `skipped (no_token)`입니다.

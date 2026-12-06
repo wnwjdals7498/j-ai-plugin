@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
+import signal
 import sys
 import threading
 import urllib.parse
@@ -16,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Optional, TextIO
 
+from ledger import oscompat
 from ledger.hubstore import HubStore
 from ledger.hubsync import json_logger
 from ledger.hubview import health, repo_summary, summary, worklog_view
@@ -169,8 +171,15 @@ class _Handler(BaseHTTPRequestHandler):
         return _error_reply(HTTPStatus.NOT_FOUND)
 
 
+class _ExclusiveServer(ThreadingHTTPServer):
+    """Windows의 `SO_REUSEADDR`은 다른 프로세스가 같은 포트를 함께 잡게 하므로 끈다(설계 6.7)."""
+
+    allow_reuse_address = False
+
+
 def make_server(app: DashboardApp, bind: str, port: int) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((bind, port), partial(_Handler, app))
+    server_class = _ExclusiveServer if oscompat.IS_NT else ThreadingHTTPServer
+    return server_class((bind, port), partial(_Handler, app))
 
 
 def _is_loopback(bind: str) -> bool:
@@ -191,6 +200,23 @@ def _sync_loop(sync_once: Callable[[], None], wait_s: float, stop: threading.Eve
         stop.wait(wait_s)
 
 
+def _ctrl_break_as_interrupt() -> Callable[[], None]:
+    """Windows의 Ctrl+Break(`CTRL_BREAK_EVENT`)도 Ctrl+C처럼 `KeyboardInterrupt`로 받는다. 되돌리는 함수를 준다.
+
+    Python은 SIGINT 처리기만 설치해 SIGBREAK는 기본 처리(종료 코드 0xC000013A)로 끝난다.
+    `signal.signal`은 주 스레드에서만 부를 수 있어(그 밖에서는 `ValueError`) 다른 스레드에서는 건드리지 않는다.
+    """
+    if sys.platform == "win32":  # pragma: no cover - Windows 전용(GitHub Actions)
+        if threading.current_thread() is threading.main_thread():
+            previous = signal.signal(signal.SIGBREAK, signal.default_int_handler)
+
+            def restore() -> None:
+                signal.signal(signal.SIGBREAK, previous)
+
+            return restore
+    return lambda: None
+
+
 def serve(
     app: DashboardApp,
     bind: str,
@@ -204,6 +230,7 @@ def serve(
     """`stop`이 켜지거나 Ctrl+C가 올 때까지 서버를 돌린다. `wait_s`는 시험에서만 대조 주기를 줄인다."""
     server = make_server(app, bind, port)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    restore_ctrl_break = _ctrl_break_as_interrupt()
     try:
         address = f"http://{bind}:{server.server_address[1]}/"
         print(f"대시보드: {address}?token=" + app.token, file=out)
@@ -212,10 +239,12 @@ def serve(
         out.flush()  # 파이프로 받는 쪽(백그라운드 실행)도 바로 주소를 본다
         period = app.interval_s if wait_s is None else wait_s
         threading.Thread(target=_sync_loop, args=(sync_once, period, stop), daemon=True).start()
-        stop.wait()
+        while not stop.wait(1.0):  # 시간 제한 없는 대기는 Windows에서 Ctrl+C로 깨지 않는다
+            pass
     except KeyboardInterrupt:
         stop.set()
     finally:
         server.shutdown()
         server.server_close()
+        restore_ctrl_break()
     return 0

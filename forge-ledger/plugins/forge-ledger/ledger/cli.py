@@ -8,11 +8,12 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Mapping, NoReturn, Optional
 
-from ledger import flows, work
+from ledger import flows, oscompat, privacy, proc, work
 from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
 from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
 from ledger.hubcli import HUB_COMMANDS, add_hub_parsers, run_hub
+from ledger.locations import native_path
 from ledger.logcli import add_log_parser, run_log
 from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
@@ -24,6 +25,8 @@ from ledger.secrets import find_secrets
 from ledger.settings import guard_command, resolve_settings
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "skills" / "ledger-plan" / "templates"
+# 파일·경로를 받는 인자의 dest. 자유 문장과 날짜(`log show --from`)는 넣지 않는다.
+_PATH_ARGS = ("repo", "from_file", "body_file", "file")
 
 
 class _CliInputError(Exception):
@@ -145,10 +148,23 @@ def _add_work_parsers(sub: argparse._SubParsersAction[_ArgumentParser], repo_par
     w_end.add_argument("--reason", help="--skip의 사유")
 
 
+def _native_args(args: argparse.Namespace) -> None:
+    """경로 인자를 한 번만 Windows 형식으로 바꾼다(D98). `log add --repo`는 경로가 아니라 저장소 이름표다."""
+    for name in _PATH_ARGS:
+        value = getattr(args, name, None)
+        if value and not (name == "repo" and args.command == "log"):
+            setattr(args, name, native_path(value))
+
+
 def _git_head(path: Path) -> str:
     try:
         proc = subprocess.run(  # nosec B603 B607 # 고정 git rev-parse 명령(shell=False)
-            ["git", "rev-parse", "--verify", "HEAD"], cwd=path, capture_output=True, text=True, check=False
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            encoding=oscompat.text_encoding(),
+            check=False,
         )
     except OSError:
         proc = None
@@ -159,8 +175,12 @@ def _git_head(path: Path) -> str:
 
 def _run_shell(command: str, cwd: Path) -> int:
     """사용자가 준 검증 명령을 그대로 실행한다. 출력은 터미널로 보낸다. 신호로 끝나면 셸처럼 128+번호다."""
-    proc = subprocess.run(["sh", "-c", command], cwd=cwd, check=False)  # nosec B603 B607 # 사용자가 입력한 명령
-    return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+    shell = [proc.find_sh(os.environ), "-c", command]
+    # work verify --run은 사용자가 준 검증 명령을 일부러 `sh -c`로 실행한다. 셸 경로는 사용자 자신의 환경 변수
+    # CLAUDE_CODE_GIT_BASH_PATH(Git for Windows 위치)에서 온다. 환경을 바꿀 수 있는 사람은 이미 실행을 통제한다.
+    # nosemgrep: opt.semgrep-rules.python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- 의도된 사용자 명령 실행
+    done = subprocess.run(shell, cwd=cwd, check=False)  # nosec B603 B607 # 사용자가 입력한 명령
+    return done.returncode if done.returncode >= 0 else 128 - done.returncode
 
 
 def _run_work(args: argparse.Namespace, client: WorkTracker) -> int:
@@ -261,6 +281,12 @@ def main(
         _emit_error("명령 인자가 잘못되었습니다. --help로 사용법을 확인하세요", token)
         return 1
 
+    try:
+        _native_args(args)
+    except ValueError as exc:
+        _emit_error(str(exc), token)
+        return 1
+
     if args.command == "log":
         return run_log(args, effective_env, out=sys.stdout, err=sys.stderr)
 
@@ -293,6 +319,9 @@ def main(
             print(f"추가 검사 목록: {', '.join(settings.secret_check_mcp) or '없음'}")
             print(f"설정 파일: {settings.config_path if settings.config_path is not None else '미지정'}")
             print(f"상태 폴더: {settings.state_dir}")
+            notice = privacy.warning(settings.state_dir)
+            if notice:
+                print(notice)
             return 0
         start = Path(args.repo) if args.repo else Path.cwd()
         settings = resolve_settings(

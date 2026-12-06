@@ -19,10 +19,11 @@ from ledger import factory
 from ledger.cli import main
 from ledger.config import LedgerConfig, PlaneProject, save_config
 from ledger.hubstore import load_registry
-from ledger.hubsync import sync_lock
+from ledger.hubsync import MissingForgeUrl, sync_lock
 from ledger.ratelimit import RateLimiter, make_shared_limiter
 from tests.fakes import FakePlaneServer
 from tests.hub_fakes import FakeGiteaServer
+from tests.platform_support import child_env, home_env, nt_rules
 
 _SCRIPT = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger" / "scripts" / "ledger.py"
 _EMPTY_TEXT = "등록된 저장소 없음 — ledger sync로 등록하세요"
@@ -186,7 +187,10 @@ class HubCliTest(unittest.TestCase):
                 self._profiles([(good, "memory")], rule=bad)
                 if kind == "conflict":
                     profile.write_text(
-                        profile.read_text().replace("repos:\n", f"  - path: {bad}\n    profile: future\nrepos:\n")
+                        profile.read_text(encoding="utf-8").replace(
+                            "repos:\n", f"  - path: {bad}\n    profile: future\nrepos:\n"
+                        ),
+                        encoding="utf-8",
                     )
             self.gitea.requests.clear()
             self.plane.requests.clear()
@@ -344,7 +348,7 @@ repos:
 
         other = self._git_repo("broken", "ssh://forge.invalid/parent/o/r.git")
         self._write_ledger(other)
-        (other / ".ledger" / "ledger.yml").write_text("plane: [broken")
+        (other / ".ledger" / "ledger.yml").write_text("plane: [broken", encoding="utf-8")
         save_registry(self.state_dir, [str(other)])
         target = self._git_repo("target", "ssh://forge.invalid/o/r.git")
         rc, out, err = self._cli("sync", "--repo", str(target))
@@ -389,7 +393,7 @@ repos:
         save_registry(self.state_dir, [str(bad), str(self.repo)])
         env = {
             **self.env,
-            "HOME": str(self.tmp),
+            **home_env(self.tmp),
             "FORGE_LEDGER_GITLAB_URL": "private-marker",
             "FORGE_LEDGER_GITLAB_TOKEN": secrets.token_hex(),
         }
@@ -401,7 +405,8 @@ repos:
             "profiles:\n  named:\n    storage: repo-ledger\n    worklog: off\n"
             "    tracker:\n      kind: plane\n    forge:\n      kind: gitlab\n"
             "      url: private-marker\n      token_env: SAMPLE_READ\n"
-            f"rules:\n  - path: {bad}\n    profile: named\n"
+            f"rules:\n  - path: {bad}\n    profile: named\n",
+            encoding="utf-8",
         )
         env.update({"FORGE_LEDGER_PROFILES_FILE": str(profile), "SAMPLE_READ": secrets.token_hex()})
         del env["FORGE_LEDGER_GITLAB_URL"]
@@ -423,7 +428,7 @@ repos:
         save_registry(self.state_dir, [str(bad), str(self.repo)])
         env = {
             **self.env,
-            "HOME": str(self.tmp),
+            **home_env(self.tmp),
             "FORGE_LEDGER_GITLAB_URL": "private-marker",
             "FORGE_LEDGER_GITLAB_TOKEN": secrets.token_hex(),
         }
@@ -442,7 +447,7 @@ repos:
             method_version=1, workspace="ws", forge="gitlab", projects=[PlaneProject("APP", "Project", True)]
         )
         save_config(config, repo / ".ledger" / "ledger.yml")
-        env = {**self.env, "HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+        env = {**self.env, **home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
         for registered in (False, True):
             if registered:
                 store = HubStore(self.state_dir)
@@ -483,7 +488,7 @@ repos:
             ),
             bad / ".ledger" / "ledger.yml",
         )
-        env = {**self.env, "HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
+        env = {**self.env, **home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "profiles.yml")}
         self.assertEqual(self._cli("sync", "--repo", str(self.repo), env=env)[0], 0)
         store = HubStore(self.state_dir)
         store.upsert_repo("group", "repo", str(bad), "ws", forge="gitlab")
@@ -668,9 +673,10 @@ repos:
             self.assertEqual(self._cli("sync", "--repo", str(repo))[0], 0)
         profile = self._profiles([(bad, "memory")])
         profile.write_text(
-            profile.read_text().replace(
+            profile.read_text(encoding="utf-8").replace(
                 "      kind: gitea", "      kind: gitea\n      url: invalid\n      token_env: FORGE_LEDGER_GITEA_TOKEN"
-            )
+            ),
+            encoding="utf-8",
         )
         env = {**self.env, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
         self.assertEqual(self._cli("sync", "--repo", str(bad), env=env)[0], 1)
@@ -685,7 +691,7 @@ repos:
         repo = self._git_repo("stored", "git@host:o/stored.git")
         store = HubStore(self.state_dir)
         store.upsert_repo("o", "stored", str(repo), "", forge="gitlab", tracker="linear")
-        env = {**self.env, "HOME": str(self.tmp)}
+        env = {**self.env, **home_env(self.tmp)}
         for path in (self.tmp / "absent.yml", self._profiles([])):
             with self.subTest(path=path):
                 rc, _, err = self._cli(
@@ -701,7 +707,7 @@ repos:
         store.upsert_repo("o", "stored-forge", str(repo), "", forge="gitlab", tracker="plane")
         save_registry(self.state_dir, [str(repo)])
         before_rows, before_registry = store.repos(), load_registry(self.state_dir)
-        env = {**self.env, "HOME": str(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "absent.yml")}
+        env = {**self.env, **home_env(self.tmp), "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "absent.yml")}
         with patch("ledger.hubcli.make_forge") as forge, patch("ledger.hubcli.make_pm") as pm:
             mismatch_rc, _, mismatch_err = self._cli("sync", "--repo", str(repo), env=env)
         adapters_created = forge.mock_calls + pm.mock_calls
@@ -740,7 +746,7 @@ repos:
             fake.respond(base + "/" + suffix, 200, [])
         env = {
             **self.env,
-            "HOME": str(self.tmp),
+            **home_env(self.tmp),
             "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "absent.yml"),
             "FORGE_LEDGER_GITLAB_URL": fake.base_url,
             "FORGE_LEDGER_GITLAB_TOKEN": fake.token,
@@ -814,7 +820,7 @@ repos:
                 save_registry(state_dir, [str(repo) for repo in repos])
                 env = {
                     **self.env,
-                    "HOME": str(self.tmp),
+                    **home_env(self.tmp),
                     "FORGE_LEDGER_PROFILES_FILE": str(profile),
                     "FORGE_LEDGER_STATE_DIR": str(state_dir),
                     "TOKEN_0": tokens[0],
@@ -861,7 +867,7 @@ repos:
                 state = self.tmp / ("partial-state-" + failure)
                 env = {
                     **self.env,
-                    "HOME": str(self.tmp),
+                    **home_env(self.tmp),
                     "FORGE_LEDGER_STATE_DIR": str(state),
                     "FORGE_LEDGER_PROFILES_FILE": str(self.tmp / "absent.yml"),
                     "FORGE_LEDGER_GITLAB_URL": fake.base_url,
@@ -1020,7 +1026,7 @@ repos:
         profile = gitlab_profiles([(bad, "memory"), (good, "memory")])
         env = {
             **self.env,
-            "HOME": str(self.tmp),
+            **home_env(self.tmp),
             "FORGE_LEDGER_PROFILES_FILE": str(profile),
             "FORGE_LEDGER_GITLAB_URL": gitlab.base_url,
             "FORGE_LEDGER_GITLAB_TOKEN": gitlab.token,
@@ -1454,6 +1460,26 @@ repos:
         self.assertEqual(self._cli("sync", "--repo", str(mono), env=env)[0], 1)
         self.assertEqual(list(self._status()["o/n"]["sources"]), ["gitea", "plane"])
 
+    def test_registration_ignores_case_on_nt(self) -> None:
+        from ledger.hubstore import save_registry
+
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
+        other = str(self.repo).swapcase()
+        save_registry(self.state_dir, [other])
+        with nt_rules(), patch("ledger.locations.run_cygpath", side_effect=lambda value: value):
+            code, _, err = self._cli("sync", "--repo", str(self.repo))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(load_registry(self.state_dir), [other])
+
+    def test_unresolved_target_is_not_synced_twice_on_nt(self) -> None:
+        from ledger.hubstore import save_registry
+
+        save_registry(self.state_dir, [str(self.repo).swapcase()])
+        with nt_rules(), patch("ledger.hubcli.hub_repo_ref", side_effect=MissingForgeUrl("x")):
+            with patch("ledger.hubcli._sync", return_value=[]) as sync:
+                self._cli("sync", cwd=self.repo)
+        self.assertEqual(sync.call_args.args[1], [])
+
     def test_sync_outside_git_syncs_registered_only(self) -> None:
         code, out, _ = self._cli("sync")
         self.assertEqual((code, out), (0, _EMPTY_TEXT + "\n"))
@@ -1539,7 +1565,8 @@ repos:
             [sys.executable, str(_SCRIPT), "status"],
             capture_output=True,
             text=True,
-            env={"PATH": os.environ.get("PATH", ""), "FORGE_LEDGER_STATE_DIR": str(self.state_dir)},
+            encoding="utf-8",
+            env=child_env({"FORGE_LEDGER_STATE_DIR": str(self.state_dir)}),
             check=False,
         )
         self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, _EMPTY_TEXT + "\n", ""))

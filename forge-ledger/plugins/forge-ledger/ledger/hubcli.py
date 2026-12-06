@@ -17,7 +17,7 @@ from ledger.flows import git_toplevel
 from ledger.errors import ServiceError, UnsupportedError, redact_connection_error
 from ledger.factory import connection_env, forge_credentials, make_forge, make_pm
 from ledger.gitlab import InvalidGitLabUrl
-from ledger.hubstore import HubStore, load_registry, save_registry
+from ledger.hubstore import HubInUseError, HubStore, load_registry, save_registry
 from ledger.hubsync import (
     RepoResolveError,
     MissingForgeUrl,
@@ -40,6 +40,7 @@ from ledger.hubsync import (
     sync_paths,
 )
 from ledger.hubview import render_text, summary
+from ledger.locations import path_key
 from ledger.logcli import make_worklog_store
 from ledger.ratelimit import bucket_name, default_state_dir
 from ledger.profiles import load_profiles
@@ -192,11 +193,12 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
                     raise
                 ref = None
             else:
-                save_registry(state_dir, [*registry, str(target)])
+                known = any(path_key(path) == path_key(str(target)) for path in registry)
+                save_registry(state_dir, registry if known else [*registry, str(target)])
         paths = [str(target)] if args.repo else load_registry(state_dir)
         outcomes = []
         if target is not None and ref is None:
-            paths = [path for path in paths if path != str(target)]
+            paths = [path for path in paths if path_key(path) != path_key(str(target))]
             outcomes.append(missing_outcome or path_failure(str(target), now, json_logger(err)))
         outcomes.extend(_sync(store, paths, env, now, err, explicit=bool(args.repo)))
     say("\n".join(map(_outcome_line, outcomes)) if outcomes else render_text({"repos": []}))
@@ -263,6 +265,8 @@ def run_hub(
         return 5
     except (RepoResolveError, ServiceError) as exc:  # 문구에 주소·토큰이 없는 예외
         print(_redact_hub_error(str(exc), env), file=err)
+    except HubInUseError as exc:  # 고정 문구라 주소·토큰이 섞이지 않는다
+        print(str(exc), file=err)
     except (OSError, ValueError, sqlite3.Error) as exc:  # 문구에 무엇이 섞일지 모르므로 종류만 남긴다
         print(f"허브 명령 실패: {type(exc).__name__}", file=err)
     return 0 if args.command == "status" else 1

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import fcntl
 import io
 import os
 import stat
@@ -14,6 +13,7 @@ from http.client import IncompleteRead
 from unittest.mock import patch
 from pathlib import Path
 
+from ledger import filelock
 from ledger.cli import _build_parser, main
 from ledger.logcli import make_worklog_store, run_log
 from ledger.plane import PlaneAuthError, PlaneError, PlaneUnavailable
@@ -21,6 +21,7 @@ from ledger.worklog import LocalLog, RemoteEntry, new_entry
 from ledger.worklog_plane import PlaneWorklog, PlaneWorklogMissing
 from tests.fakes import FakePlane as SharedFakePlane
 from tests.fakes import FakePlaneServer
+from tests.platform_support import posix_only
 
 NOW = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
 
@@ -109,21 +110,24 @@ class LogCliTest(unittest.TestCase):
     def test_sync_lock_busy_skips_and_add_remains_pending(self):
         local = LocalLog(Path(self.tmp.name))
         lock_path = Path(self.tmp.name) / "worklog" / "sync.lock"
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        self.addCleanup(os.close, fd)
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.assertEqual(self.run_cmd("add", "작업"), 0)
-        self.assertIn("(미전송)", self.out.getvalue())
-        self.assertEqual(self.err.getvalue(), "전송 건너뜀: 다른 전송 진행 중\n")
-        self.assertEqual(len(local.pending("forge")), 1)
-        with patch.object(self.store, "post_entry") as post:
-            self.assertEqual(self.run_cmd("sync"), 0)
-            post.assert_not_called()
-        self.assertIn("다른 전송 진행 중", self.out.getvalue())
-        self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        with filelock.locked(lock_path, blocking=True):
+            self.assertEqual(self.run_cmd("add", "작업"), 0)
+            self.assertIn("(미전송)", self.out.getvalue())
+            self.assertEqual(self.err.getvalue(), "전송 건너뜀: 다른 전송 진행 중\n")
+            self.assertEqual(len(local.pending("forge")), 1)
+            with patch.object(self.store, "post_entry") as post:
+                self.assertEqual(self.run_cmd("sync"), 0)
+                post.assert_not_called()
+            self.assertIn("다른 전송 진행 중", self.out.getvalue())
         self.assertEqual(self.run_cmd("sync"), 0)
         self.assertEqual(len(local.pending("forge")), 0)
+
+    @posix_only
+    def test_sync_lock_file_is_private(self):
+        lock_path = Path(self.tmp.name) / "worklog" / "sync.lock"
+        self.assertEqual(self.run_cmd("add", "작업"), 0)
+        self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
+        self.assertEqual(self.run_cmd("sync"), 0)
         self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
 
     def test_add_offline(self):
@@ -151,7 +155,7 @@ class LogCliTest(unittest.TestCase):
         )
         self.assertEqual(self.run_cmd("sync"), 0)
         self.assertEqual(len(fake.list_comments(project, item)), 1)
-        sent = json.loads((Path(self.tmp.name) / "worklog" / "sent.json").read_text())
+        sent = json.loads((Path(self.tmp.name) / "worklog" / "sent.json").read_text(encoding="utf-8"))
         self.assertEqual(sent[entry.id], comment["id"])
 
     def test_add_rejects_exposure(self):
@@ -323,7 +327,7 @@ class LogCliTest(unittest.TestCase):
         - "{{repo}} {{kind}} 저장"
       search: "{{repo}} 기록 찾기"
 rules:
-  - path: "{root}"
+  - path: '{root}'
     profile: memory
 """,
             encoding="utf-8",
@@ -353,7 +357,7 @@ rules:
             self.assertNotIn("session-marker", out)
             self.assertEqual(self.run_cmd("sync"), 0)
             self.assertEqual(list(self.store.comments), [old.id])
-            marked = json.loads((Path(self.tmp.name) / "worklog" / "sent.json").read_text())
+            marked = json.loads((Path(self.tmp.name) / "worklog" / "sent.json").read_text(encoding="utf-8"))
             self.assertEqual(list(marked), [old.id])
             self.assertNotIn("새 기록", repr(self.store.comments))
 
@@ -380,7 +384,7 @@ rules:
         - "{{repo}} {{kind}} 저장"
       search: "{{repo}} 검색"
 rules:
-  - path: "{root}"
+  - path: '{root}'
     profile: example
 """,
                         encoding="utf-8",
@@ -450,7 +454,7 @@ rules:
         - "저장"
       search: "찾기"
 rules:
-  - path: "{root}"
+  - path: '{root}'
     profile: example
 """,
             encoding="utf-8",
@@ -469,12 +473,19 @@ rules:
             self.assertFalse((Path(self.tmp.name) / "worklog").exists())
             self.assertEqual(self.store.comments, {})
 
-    def test_memory_search_length_and_newline_validation(self):
+    def test_memory_search_length_validation(self):
+        self._check_memory_search((("x" * 512, 0), ("x" * 513, 1)))
+
+    @posix_only  # Windows는 폴더 이름에 줄바꿈을 받지 않는다(WinError 123)
+    def test_memory_search_newline_validation(self):
+        self._check_memory_search((("{repo}", 1),))
+
+    def _check_memory_search(self, cases: tuple[tuple[str, int], ...]) -> None:
         root = Path(self.tmp.name) / "repo"
         root.mkdir()
         path = Path(self.tmp.name) / "profiles.yml"
         self.env["FORGE_LEDGER_PROFILES_FILE"] = str(path)
-        for search, rc in (("x" * 512, 0), ("x" * 513, 1), ("{repo}", 1)):
+        for search, rc in cases:
             actual_root = root if search != "{repo}" else Path(self.tmp.name) / "newline\nname"
             actual_root.mkdir(exist_ok=True)
             path.write_text(
@@ -491,7 +502,7 @@ rules:
         - "저장"
       search: "{search}"
 rules:
-  - path: "{self.tmp.name}"
+  - path: '{self.tmp.name}'
     profile: example
 """,
                 encoding="utf-8",
@@ -554,7 +565,7 @@ rules:
         - "{{repo}} {{kind}} 저장"
       search: "{{repo}} 찾기"
 rules:
-  - path: "{repo}"
+  - path: '{repo}'
     profile: memory
 """,
                         encoding="utf-8",
@@ -648,7 +659,7 @@ rules:
     forge:
       kind: gitea
 rules:
-  - path: "{root}"
+  - path: '{root}'
     profile: named
 """,
             encoding="utf-8",

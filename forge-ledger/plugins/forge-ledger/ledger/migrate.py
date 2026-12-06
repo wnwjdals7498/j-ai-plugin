@@ -8,7 +8,6 @@ from __future__ import annotations
 import base64
 import html
 import json
-import os
 import re
 
 # nosemgrep: opt.semgrep-rules.python.lang.security.use-defused-xml.use-defused-xml -- 표준 라이브러리 제약(로컬 drawio)
@@ -21,6 +20,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Optional
 from urllib.parse import unquote
 
+from ledger import locations
 from ledger.secrets import PATTERN_NAMES, find_exposures
 
 _VERSION = 1
@@ -171,8 +171,7 @@ def load_manifest(path: Path) -> Manifest:
 
 
 def _home(env: Mapping[str, str]) -> Path:
-    home = env.get("HOME", "").strip()
-    return Path(home) if home else Path(os.path.expanduser("~"))
+    return Path(locations.tilde_home(env))
 
 
 def resolve_source_dir(m: Manifest, env: Mapping[str, str]) -> Path:
@@ -187,12 +186,10 @@ def _is_slug(slug: str) -> bool:
 
 
 def manifest_path(slug: str, env: Mapping[str, str]) -> Path:
-    """`${XDG_STATE_HOME:-~/.local/state}/forge-ledger/migrations/<slug>.json`."""
+    """`${XDG_STATE_HOME:-~/.local/state}/forge-ledger/migrations/<slug>.json`. Windows는 `LOCALAPPDATA` 아래."""
     if not _is_slug(slug):
         raise ValueError("slug 형식 오류")
-    xdg = env.get("XDG_STATE_HOME", "").strip()
-    state = Path(xdg) if xdg else _home(env) / ".local" / "state"
-    return state / "forge-ledger" / "migrations" / f"{slug}.json"
+    return Path(locations.migrations_dir(env)) / f"{slug}.json"
 
 
 def _exposures(*texts: str) -> list[str]:

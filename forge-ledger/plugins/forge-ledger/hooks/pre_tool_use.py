@@ -13,11 +13,13 @@ _PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
 if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
+from ledger import oscompat, stdio  # noqa: E402
 from ledger.secrets import find_secrets  # noqa: E402
 from ledger.profiles import load_profiles  # noqa: E402
 
 _FILE_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
 _DEFAULT_MCP_SERVERS = ("plane", "linear", "gitea", "gitlab")
+_UNDECODABLE_MESSAGE = "forge-ledger: 입력을 UTF-8로 읽지 못해 검사하지 못함"
 
 
 def _is_ledger_path(file_path: str) -> bool:
@@ -79,8 +81,16 @@ def _matches_extra_server(tool_name: str, extra_servers: Sequence[str]) -> bool:
 
 def main() -> int:
     """Run PreToolUse hook; exit 2 when blocked, fail open (0) on any other error."""
+    stdio.configure()
+    stdio.restore_wrapper_env(os.environ)
     try:
-        raw = sys.stdin.read()
+        try:
+            raw = sys.stdin.read()
+        except UnicodeDecodeError:
+            # Windows는 stdin을 UTF-8 strict로 읽는다. Linux는 지금처럼 말없이 통과한다.
+            if oscompat.IS_NT:
+                print(_UNDECODABLE_MESSAGE, file=sys.stderr)
+            return 0
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             return 0

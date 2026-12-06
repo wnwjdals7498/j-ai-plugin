@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -14,6 +13,8 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Iterator, Mapping, Optional, cast
+
+from ledger import filelock, oscompat, privacy
 
 from .secrets import find_exposures
 
@@ -99,35 +100,26 @@ class SyncBusy(Exception):
 class LocalLog:
     def __init__(self, state_dir: Path) -> None:
         self._dir = state_dir / "worklog"
-        self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        privacy.make_dir(self._dir)
         self._lock_path = self._dir / "worklog.lock"
         self._sent_path = self._dir / "sent.json"
 
     @contextmanager
     def _lock(self) -> Iterator[None]:
-        fd = os.open(self._lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+        with filelock.locked(self._lock_path, blocking=True):
             yield
-        finally:
-            os.close(fd)
 
     @contextmanager
     def sync_lock(self) -> Iterator[None]:
-        fd = os.open(self._dir / "sync.lock", os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise SyncBusy from exc
+        with filelock.locked(self._dir / "sync.lock", blocking=False) as acquired:
+            if not acquired:
+                raise SyncBusy
             yield
-        finally:
-            os.close(fd)
 
     def append(self, entry: Entry) -> None:
         validate(entry.text, entry.host, entry.repo, entry.item)
         with self._lock():
-            fd = os.open(self._dir / f"{entry.month()}.jsonl", os.O_CREAT | os.O_RDWR | os.O_APPEND, 0o600)
+            fd = privacy.open_file(self._dir / f"{entry.month()}.jsonl", os.O_CREAT | os.O_RDWR | os.O_APPEND)
             with os.fdopen(fd, "a+b") as stream:
                 stream.seek(0, os.SEEK_END)
                 if stream.tell():
@@ -176,13 +168,13 @@ class LocalLog:
             sent = self._sent()
             sent[entry_id] = comment_id
             temporary = self._dir / f".sent.{uuid.uuid4().hex}.tmp"
-            fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            fd = privacy.open_file(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
                     json.dump(sent, stream, ensure_ascii=False)
-                os.replace(temporary, self._sent_path)
+                oscompat.replace_file(temporary, self._sent_path)
             finally:
-                temporary.unlink(missing_ok=True)
+                oscompat.discard_temp(temporary)
 
     def last_for_session(self, session: str) -> Optional[Entry]:
         with self._lock():

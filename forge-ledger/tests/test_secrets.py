@@ -99,6 +99,13 @@ class TestSecrets(unittest.TestCase):
             ["~/docs", "/home", "/home/<이름>", "GET /users/42"],
         )
 
+    def test_home_path_drive_slash_form(self):  # PMT D36. 문자열을 이어 붙여 이 계획 문서가 검사에 걸리지 않게 한다
+        self.assert_each(
+            "home_path",
+            ["D:/" + "Users/", "c://" + "Users/", "C:/" + "Users/.a", "C:/" + "Users/a/x", '"C:/' + 'Users/a"'],
+            ["C:/Program Files/a", "XC:/" + "Users/", "C:/" + "Users/<사용자>/x", "C:/" + "Usersx/a"],
+        )
+
     def test_email(self):
         self.assert_each(
             "email",

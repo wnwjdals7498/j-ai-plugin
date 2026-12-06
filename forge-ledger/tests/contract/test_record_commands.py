@@ -9,25 +9,27 @@ from unittest.mock import patch
 from ledger.flows import Repo
 from ledger.profiles import load_profiles, profiles_path
 from ledger.settings import select_profile, selected_remote
+from tests.platform_support import home_env, posix_only
 
 
 class SelectionContractTest(unittest.TestCase):
     def test_remote_query_only_when_required(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()  # Windows 8.3 짧은 이름 대신 Repo.at이 돌려줄 긴 이름
             repo = root / "repo"
             repo.mkdir()
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             url = "https://example.invalid/group/repo.git"
             subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", url], check=True)
             path = root / "profiles.yml"
-            env = {"HOME": str(root), "FORGE_LEDGER_PROFILES_FILE": str(path)}
+            env = {**home_env(root), "FORGE_LEDGER_PROFILES_FILE": str(path)}
             self.assertFalse(path.exists())
             self.assertEqual(profiles_path(env), path)
             missing = select_profile(Repo.at(repo), load_profiles(env), env)
             self.assertEqual((missing.name, missing.reason), ("default", "default"))
             for include_remote in (False, True):
-                rules = f'  - path: "{root / "other"}"\n    profile: other\n'
+                other = root / "other"
+                rules = f"  - path: '{other}'\n    profile: other\n"
                 if include_remote:
                     rules += '  - remote: "host.invalid/*"\n    profile: other\n'
                 path.write_text(
@@ -71,7 +73,7 @@ class DocumentExampleTest(unittest.TestCase):
             path = root / "profiles.yml"
             path.write_text(yaml, encoding="utf-8")
             env = {
-                "HOME": str(root),
+                **home_env(root),
                 "FORGE_LEDGER_PROFILES_FILE": str(path),
                 "FORGE_LEDGER_STATE_DIR": str(root / "state"),
                 "FORGE_LEDGER_PLANE_URL": server.base_url,
@@ -115,6 +117,7 @@ def snapshot(root):
     }
 
 
+@posix_only  # 동결 기준값 BaselineTest.setUp을 재사용한다(time.tzset, 좁힌 환경)
 class RecordCommandsTest(unittest.TestCase):
     def setUp(self):
         from tests import test_baseline
@@ -237,7 +240,7 @@ class RecordCommandsTest(unittest.TestCase):
       record: ["저장 {{kind}}"]
       search: "찾기 {{repo}}"
 repos:
-  - path: "{memory}"
+  - path: '{memory}'
     profile: memory
     tracker: plane
     forge: gitea

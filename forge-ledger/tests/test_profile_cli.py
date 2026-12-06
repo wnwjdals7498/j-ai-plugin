@@ -14,6 +14,7 @@ from ledger import cli, flows
 from ledger.errors import UnavailableError
 from ledger.plane_documents import PlaneDocuments
 from tests.fakes import FakePlane, FakePlaneServer
+from tests.platform_support import home_env, posix_only
 
 
 class ProfileCliTests(unittest.TestCase):
@@ -44,7 +45,7 @@ class ProfileCliTests(unittest.TestCase):
                     return run
 
                 env = {
-                    "HOME": tmp,
+                    **home_env(root),
                     "FORGE_LEDGER_PROFILES_FILE": str(root / "absent"),
                     "FORGE_LEDGER_PLANE_WORKSPACE": "sample",
                     "FORGE_LEDGER_GITLAB_URL": gitlab.base_url,
@@ -74,6 +75,7 @@ class ProfileCliTests(unittest.TestCase):
             self.assertEqual((gitlab_requests, plane_request_shapes), ([], original_plane_request_shapes))
             self.assertEqual(writes, original_writes)
 
+    @posix_only
     def test_relative_home_fails_in_two_workdirs(self):
         with tempfile.TemporaryDirectory() as tmp, FakePlaneServer() as fake:
             root = Path(tmp)
@@ -188,7 +190,7 @@ class ProfileCliTests(unittest.TestCase):
                     with (
                         patch("ledger.cli.make_tracker") as client,
                         patch("urllib.request.urlopen") as requests,
-                        patch("fcntl.flock") as lock,
+                        patch("ledger.filelock.locked") as lock,
                         redirect_stdout(out),
                         redirect_stderr(err),
                     ):
@@ -280,7 +282,7 @@ class ProfileCliTests(unittest.TestCase):
                     with (
                         patch("ledger.cli.make_tracker") as client,
                         patch("urllib.request.urlopen") as requests,
-                        patch("fcntl.flock") as lock,
+                        patch("ledger.filelock.locked") as lock,
                         redirect_stdout(out),
                         redirect_stderr(err),
                     ):
@@ -303,7 +305,7 @@ class ProfileCliTests(unittest.TestCase):
             with (
                 patch("ledger.cli.make_tracker") as client,
                 patch("urllib.request.urlopen") as requests,
-                patch("fcntl.flock") as lock,
+                patch("ledger.filelock.locked") as lock,
                 redirect_stdout(out),
                 redirect_stderr(err),
             ):
@@ -312,6 +314,27 @@ class ProfileCliTests(unittest.TestCase):
             client.assert_not_called()
             requests.assert_not_called()
             lock.assert_not_called()
+
+    def test_lock_patch_is_effective(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {
+                "FORGE_LEDGER_PROFILES_FILE": str(root / "absent.yml"),
+                "FORGE_LEDGER_STATE_DIR": str(root / "state"),
+                "FORGE_LEDGER_WORKLOG_HOST": "machine",
+            }
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("urllib.request.urlopen") as requests,
+                patch("ledger.filelock.locked") as lock,
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                rc = cli.main(["log", "add", "작업"], env)
+            self.assertEqual(rc, 0, err.getvalue())
+            self.assertIn("미전송", out.getvalue())
+            requests.assert_not_called()
+            self.assertGreaterEqual(lock.call_count, 1)
 
     def test_linear_commands_reject_before_inputs_or_connections(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -347,7 +370,7 @@ class ProfileCliTests(unittest.TestCase):
                 with (
                     patch("ledger.cli.make_tracker") as client,
                     patch("urllib.request.urlopen") as requests,
-                    patch("fcntl.flock") as lock,
+                    patch("ledger.filelock.locked") as lock,
                 ):
                     with redirect_stdout(out), redirect_stderr(err):
                         rc = cli.main(args + ["--repo", str(repo)], env)
@@ -401,7 +424,7 @@ rules:
                 out, err = io.StringIO(), io.StringIO()
                 with (
                     patch("ledger.cli.make_tracker") as client,
-                    patch("fcntl.flock") as lock,
+                    patch("ledger.filelock.locked") as lock,
                     patch("urllib.request.urlopen") as requests,
                     redirect_stdout(out),
                     redirect_stderr(err),
@@ -532,6 +555,30 @@ rules:
                 self.assertEqual(rc, 0)
                 self.assertIn("미지정", out)
 
+    @posix_only
+    def test_profile_show_finds_default_posix_location(self):
+        # 위치 변수 없이 HOME/.config/forge-ledger/profiles.yml을 끝에서 끝까지 찾는다.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            config = root / ".config" / "forge-ledger" / "profiles.yml"
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                "profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n"
+                "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+                f"rules:\n  - path: {repo}\n    profile: sample\n",
+                encoding="utf-8",
+            )
+            env = {"HOME": tmp, "FORGE_LEDGER_STATE_DIR": str(root / "state")}
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                rc = cli.main(["profile", "show", "--repo", str(repo)], env)
+            self.assertEqual((rc, stderr.getvalue()), (0, ""))
+            lines = stdout.getvalue().splitlines()
+            self.assertIn("프로필: sample (규칙)", lines)
+            self.assertIn(f"설정 파일: {config}", lines)
+
 
 class RecordRoutingTests(unittest.TestCase):
     def setUp(self):
@@ -617,7 +664,7 @@ class RecordRoutingTests(unittest.TestCase):
 
         self.file_config()
         config = self.repo / ".ledger" / "ledger.yml"
-        config.write_text(config.read_text() + "forge: gitlab\n")
+        config.write_text(config.read_text(encoding="utf-8") + "forge: gitlab\n", encoding="utf-8")
         bundle = SimpleNamespace(tracker=PlaneTracker(self.plane), documents=self.docs)
         for args in (["next"], ["plan", "check", "--json"], ["plan", "new", "새 계획", "--key", "NEW"]):
             with self.subTest(args=args), patch("ledger.cli.make_tracker", return_value=bundle):
@@ -629,11 +676,14 @@ class RecordRoutingTests(unittest.TestCase):
                     self.assertIn("results", out.getvalue())
                 else:
                     self.assertEqual(rc, 0, err.getvalue())
-        self.assertIn("forge: gitlab", config.read_text())
+        self.assertIn("forge: gitlab", config.read_text(encoding="utf-8"))
 
     def test_named_gitlab_file_init_creates_project(self):
         self.memory_profile(entry=False)
-        self.profile.write_text(self.profile.read_text().replace("storage: agent-memory", "storage: repo-ledger"))
+        self.profile.write_text(
+            self.profile.read_text(encoding="utf-8").replace("storage: agent-memory", "storage: repo-ledger"),
+            encoding="utf-8",
+        )
         rc, out, err, factory = self.run_cli(["init"])
         self.assertEqual(rc, 0, err)
         self.assertIn("초기화 완료", out)
@@ -643,7 +693,10 @@ class RecordRoutingTests(unittest.TestCase):
 
     def test_named_init_forge_conflict_has_no_side_effects(self):
         self.memory_profile(entry=False)
-        self.profile.write_text(self.profile.read_text().replace("storage: agent-memory", "storage: repo-ledger"))
+        self.profile.write_text(
+            self.profile.read_text(encoding="utf-8").replace("storage: agent-memory", "storage: repo-ledger"),
+            encoding="utf-8",
+        )
         before = self.snapshot()
         rc, out, _, factory = self.run_cli(["init", "--forge", "gitea"])
         self.assertEqual((rc, out, self.snapshot(), self.plane.calls), (1, "", before, []))
@@ -651,12 +704,16 @@ class RecordRoutingTests(unittest.TestCase):
 
     def test_named_init_tracker_conflict_has_no_side_effects(self):
         self.memory_profile(entry=False)
-        self.profile.write_text(self.profile.read_text().replace("storage: agent-memory", "storage: repo-ledger"))
+        self.profile.write_text(
+            self.profile.read_text(encoding="utf-8").replace("storage: agent-memory", "storage: repo-ledger"),
+            encoding="utf-8",
+        )
         config = self.repo / ".ledger" / "ledger.yml"
         config.parent.mkdir()
         config.write_text(
             "method_version: 1\ntracker: linear\nforge: gitlab\nlinear:\n"
-            "  workspace: sample\n  team: APP\n  projects:\n    - key: id\n      title: App\n"
+            "  workspace: sample\n  team: APP\n  projects:\n    - key: id\n      title: App\n",
+            encoding="utf-8",
         )
         before = self.snapshot()
         rc, out, _, factory = self.run_cli(["init"])
@@ -681,9 +738,9 @@ class RecordRoutingTests(unittest.TestCase):
     def test_unknown_file_kinds_precede_auth_and_writes(self):
         self.file_config()
         config = self.repo / ".ledger" / "ledger.yml"
-        initial = config.read_text()
+        initial = config.read_text(encoding="utf-8")
         for field in ("tracker", "forge"):
-            config.write_text(initial + f"{field}: unknown\n")
+            config.write_text(initial + f"{field}: unknown\n", encoding="utf-8")
             for args in (["next"], ["fact", "add", "내용"]):
                 with (
                     self.subTest(field=field, args=args),
@@ -706,7 +763,7 @@ class RecordRoutingTests(unittest.TestCase):
         marker = secrets.token_hex(12)
         self.file_config()
         config = self.repo / ".ledger" / "ledger.yml"
-        config.write_text(config.read_text() + f"{marker}: ignored\n")
+        config.write_text(config.read_text(encoding="utf-8") + f"{marker}: ignored\n", encoding="utf-8")
         for args in ([marker], ["profile", "show"], ["work", "start", "APP-1"]):
             with self.subTest(args=args):
                 rc, _, err, _ = self.run_cli(args)

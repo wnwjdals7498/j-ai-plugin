@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import importlib.util
+import itertools
+import json
 import os
 import shlex
-import subprocess  # nosec B404 # 백그라운드 대조 실행용(shell=False)
 import sys
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
@@ -16,6 +18,7 @@ _PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
 if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
+from ledger import proc, stdio  # noqa: E402
 from ledger.flows import Repo, default_project, project_from_settings  # noqa: E402
 from ledger.factory import connection_env, forge_credentials, make_tracker  # noqa: E402
 from ledger.records import make_record_store  # noqa: E402
@@ -26,10 +29,13 @@ from ledger.history import parse_history  # noqa: E402
 from ledger.hubstore import DB_NAME, HubStore, load_registry  # noqa: E402
 from ledger.hubsync import project_root  # noqa: E402
 from ledger.hubview import render_session, repo_summary  # noqa: E402
+from ledger.locations import native_path, path_key  # noqa: E402
 from ledger.ratelimit import default_state_dir  # noqa: E402
 from ledger.worklog import LocalLog  # noqa: E402
 
 _REFRESH_AFTER = timedelta(seconds=600)
+_CHECK_COUNTER = itertools.count()
+_HOOK_SELF_CHECK_WARNING = "경고: 비밀값 검사 훅(PreToolUse)이 동작하지 않습니다: {cause}. docs/windows.md 확인"
 
 _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
     ("CLAUDE_PLUGIN_OPTION_PLANE_URL", "FORGE_LEDGER_PLANE_URL"),
@@ -178,7 +184,7 @@ def _refresh_prepared(
     state_dir = default_state_dir(child_env)
     path = str(repo_root.resolve())
     # 등록 목록은 DB 밖에 있어, DB를 다시 만든 뒤에도 대조가 다시 돈다.
-    if path not in load_registry(state_dir):
+    if path_key(path) not in map(path_key, load_registry(state_dir)):
         return False
     started = _last_sync_start(state_dir, path)
     if started is not None and now - started <= _REFRESH_AFTER:
@@ -189,14 +195,7 @@ def _refresh_prepared(
 
 
 def _spawn_detached(argv: list[str], env: dict[str, str]) -> None:
-    subprocess.Popen(  # nosec B603 # 인자 목록 실행, shell 미사용
-        argv,
-        env=env,
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    proc.spawn_detached(argv, env)
 
 
 def _append_exports(env_file: Path, lines: list[str]) -> None:
@@ -207,16 +206,76 @@ def _append_exports(env_file: Path, lines: list[str]) -> None:
         existing = env_file.read_text(encoding="utf-8")
         if existing and not existing.endswith("\n"):
             prefix = "\n"
-    with env_file.open("a", encoding="utf-8") as handle:
+    with env_file.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(f"{prefix}" + "\n".join(lines) + "\n")
+
+
+def _pre_tool_use_commands(hooks_json: Path) -> list[str]:
+    data = json.loads(hooks_json.read_text(encoding="utf-8"))
+    return [
+        str(hook.get("command", ""))
+        for entry in data["hooks"]["PreToolUse"]
+        for hook in entry["hooks"]
+        if isinstance(hook, dict)
+    ]
+
+
+def _secret_hook_failure(plugin_root: Path) -> Optional[str]:
+    hooks_dir = plugin_root / "hooks"
+    try:
+        commands = _pre_tool_use_commands(hooks_dir / "hooks.json")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return f"hooks.json을 읽지 못함({type(exc).__name__})"
+    if not any("/scripts/py.sh" in c and "/hooks/pre_tool_use.py" in c for c in commands):
+        return "hooks.json의 PreToolUse 명령이 래퍼와 pre_tool_use.py를 가리키지 않음"
+    for path in (plugin_root / "scripts" / "py.sh", hooks_dir / "pre_tool_use.py"):
+        if not path.is_file():
+            return f"{path.name} 파일이 없음"
+    # 모듈 이름으로 가져오면 이미 올라온 모듈이 잡혀 파일 이상을 놓치므로 호출마다 고유한 이름으로 파일을 읽는다.
+    name = f"_forge_ledger_pre_tool_use_check_{next(_CHECK_COUNTER)}"
+    saved_path = list(sys.path)
+    try:
+        spec = importlib.util.spec_from_file_location(name, hooks_dir / "pre_tool_use.py")
+        if spec is None or spec.loader is None:
+            return "pre_tool_use.py를 읽지 못함"
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        sample = {
+            "tool_name": "Write",
+            "tool_input": {"file_path": ".ledger/x.md", "content": "주소 " + "10." + "1.2.3"},
+        }
+        reason = module.should_block(sample)
+    except Exception as exc:  # 문법 오류·가져오기 오류 모두 원인으로 보고한다
+        return f"pre_tool_use.py를 불러오지 못함({type(exc).__name__})"
+    finally:
+        sys.modules.pop(name, None)
+        sys.path[:] = saved_path
+    if not isinstance(reason, str) or not reason:
+        return "표본 비밀값을 차단하지 못함"
+    return None
+
+
+def check_secret_hook(plugin_root: Path) -> Optional[str]:
+    """Return a one-line warning when the PreToolUse secret check cannot work, else None."""
+    cause = _secret_hook_failure(plugin_root)
+    return None if cause is None else _HOOK_SELF_CHECK_WARNING.format(cause=cause)
 
 
 def main() -> int:
     """Run SessionStart hook; fail open on any error."""
+    stdio.configure()
+    stdio.restore_wrapper_env(os.environ)
     try:
         env = os.environ
         if _incomplete_gitlab_options(env):
             print("경고: GitLab 설치 옵션의 주소와 토큰을 함께 지정해야 기본 연결을 사용할 수 있습니다")
+        try:
+            hook_warning = check_secret_hook(Path(_PLUGIN_ROOT))
+        except Exception as exc:  # 점검 자체의 실패도 경고로 바꾸고 훅은 계속 fail open
+            hook_warning = _HOOK_SELF_CHECK_WARNING.format(cause=f"점검 실패({type(exc).__name__})")
+        if hook_warning:
+            print(hook_warning)
         env_file = env.get("CLAUDE_ENV_FILE", "")
         if env_file:
             _append_exports(Path(env_file), build_exports(env))
@@ -224,7 +283,7 @@ def main() -> int:
         project_dir = env.get("CLAUDE_PROJECT_DIR", "")
         if project_dir:
             now = datetime.now(timezone.utc)
-            repo_root = project_root(Path(project_dir))
+            repo_root = project_root(Path(native_path(project_dir)))
             child_env = child_env_with_options(env)
             try:
                 settings = resolve_settings(repo_root, child_env, exact_root=True, defer_default_config_errors=True)

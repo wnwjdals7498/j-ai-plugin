@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from ledger.miniyaml import MiniYamlError, loads
+from ledger.newlines import write_like_existing
 
 _TOP_KEYS = {"method_version", "plane", "screens", "hub", "tracker", "forge"}
 _SETTINGS_TOP_KEYS = _TOP_KEYS | {"linear"}
@@ -247,4 +248,4 @@ def render_config(cfg: LedgerConfig) -> str:
 def save_config(cfg: LedgerConfig, path: Path) -> None:
     """Render and write `ledger.yml` to disk with UTF-8 encoding."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_config(cfg), encoding="utf-8")
+    write_like_existing(path, render_config(cfg))

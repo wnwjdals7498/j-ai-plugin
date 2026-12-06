@@ -24,6 +24,7 @@ from ledger.plane import PlaneAuthError, PlaneConflict, PlaneDuplicate, PlaneErr
 from ledger.profiles import Connection
 from ledger.worklog_plane import PlaneWorklogMissing
 from tests.test_logcli import FakePlane, NOW
+from tests.platform_support import state_env
 
 
 class ErrorTest(unittest.TestCase):
@@ -124,7 +125,9 @@ class ErrorTest(unittest.TestCase):
             (ValueError("x"), 1),
         ):
             with patch("ledger.records.RepoLedgerStore.add_fact", side_effect=exc), redirect_stderr(io.StringIO()):
-                self.assertEqual(main(["--repo", str(self.tmp), "fact", "add", "a"], env={}), code, exc)
+                self.assertEqual(
+                    main(["--repo", str(self.tmp), "fact", "add", "a"], env=state_env(self.tmp)), code, exc
+                )
 
     def test_show_missing_project_by_type(self):
         env = {"FORGE_LEDGER_STATE_DIR": str(self.tmp), "FORGE_LEDGER_PLANE_WORKSPACE": "forge"}

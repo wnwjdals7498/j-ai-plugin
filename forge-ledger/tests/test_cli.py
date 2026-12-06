@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import Optional
 from unittest.mock import patch
 
-from ledger.cli import main
+from ledger.cli import _build_parser, _native_args, main
 from ledger.plane import PlaneUnavailable
+from ledger.worklog import LocalLog
 from tests.fakes import FakePlaneServer
+from tests.platform_support import child_env, home_env, nt_rules, posix_only, windows_only
 
 _SCRIPT = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger" / "scripts" / "ledger.py"
 
@@ -50,7 +52,7 @@ class CliTest(unittest.TestCase):
         else:
             proc_env.update(env)
         cmd = [sys.executable, str(_SCRIPT), "--repo", str(self.repo), *args]
-        return subprocess.run(cmd, capture_output=True, text=True, env=proc_env, check=False)
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=proc_env, check=False)
 
     def test_cli_init_new_check(self) -> None:
         self.assertEqual(self.run_cli("init").returncode, 0)
@@ -268,3 +270,109 @@ class CliTest(unittest.TestCase):
                 )
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(stdout.getvalue())["error"], "unavailable")
+
+
+def _converted(value: str) -> str:
+    return "C:\\msys" + value.replace("/", "\\")
+
+
+class NativeArgumentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name) / "state"
+        self.env = {"FORGE_LEDGER_STATE_DIR": str(self.state)}
+
+    def _args(self, *argv: str) -> dict[str, object]:
+        args = _build_parser().parse_args(list(argv))
+        with nt_rules(), patch("ledger.locations.run_cygpath", side_effect=_converted):
+            _native_args(args)
+        return vars(args)
+
+    def test_path_arguments_are_converted_on_nt(self) -> None:
+        cases = (
+            (("--repo", "/c/r", "next"), "repo", "/c/r"),
+            (("sync", "--repo", "/c/r"), "repo", "/c/r"),
+            (("plan", "put", "APP", "PRD", "--from", "/tmp/b.html"), "from_file", "/tmp/b.html"),
+            (("decide", "제목", "--project", "*", "--body-file", "/tmp/d.html"), "body_file", "/tmp/d.html"),
+            (("migrate", "check", "/tmp/m.json"), "file", "/tmp/m.json"),
+            (("migrate", "preview", "/tmp/m.json"), "file", "/tmp/m.json"),
+            (("migrate", "apply", "/tmp/m.json"), "file", "/tmp/m.json"),
+        )
+        for argv, name, raw in cases:
+            with self.subTest(argv=argv):
+                self.assertEqual(self._args(*argv)[name], _converted(raw))
+
+    def test_free_text_and_dates_are_not_converted(self) -> None:
+        self.assertEqual(self._args("work", "note", "FL-1", "--did", "/a", "--next", "/b")["did"], "/a")
+        self.assertEqual(self._args("work", "verify", "FL-1", "--cmd", "/bin/x", "--run")["cmd"], "/bin/x")
+        self.assertEqual(self._args("decide", "/제목", "--project", "*", "--body-file", "b")["title"], "/제목")
+        self.assertEqual(self._args("log", "show", "--from", "/d", "--to", "/e")["from_"], "/d")
+
+    @posix_only
+    def test_posix_arguments_unchanged(self) -> None:
+        args = _build_parser().parse_args(["migrate", "check", "/tmp/m.json", "--repo", "/c/r"])
+        before = dict(vars(args))
+        _native_args(args)
+        self.assertEqual(vars(args), before)
+
+    def test_main_converts_before_dispatch(self) -> None:
+        seen: list[str] = []
+        with nt_rules(), patch("ledger.locations.run_cygpath", side_effect=_converted):
+            with patch("ledger.cli.run_hub", side_effect=lambda args, *a, **k: seen.append(args.repo) or 0):
+                self.assertEqual(main(["sync", "--repo", "/c/r"], env=self.env), 0)
+        self.assertEqual(seen, [_converted("/c/r")])
+
+    def test_unconvertible_path_is_one_line_error(self) -> None:
+        err = io.StringIO()
+        with nt_rules(), patch("ledger.locations.run_cygpath", return_value=None), redirect_stderr(err):
+            self.assertEqual(main(["migrate", "check", "/tmp/m.json"], env=self.env), 1)
+        self.assertIn("cygpath가 필요", err.getvalue())
+        self.assertEqual(len(err.getvalue().strip().splitlines()), 1)
+
+    def test_log_repo_label_not_converted(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        with nt_rules(), patch("ledger.locations.run_cygpath", side_effect=_converted):
+            with redirect_stdout(out), redirect_stderr(err):
+                main(["log", "add", "작업", "--repo", "/x/y"], env=self.env)
+        self.assertEqual(LocalLog(self.state).pending("")[0].repo, "/x/y")
+
+
+@windows_only
+class GitBashArgumentTests(unittest.TestCase):
+    def test_msys_repo_argument_from_git_bash(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            repo = root / "work"
+            repo.mkdir()
+            profiles = root / "profiles.yml"
+            profiles.write_bytes(
+                (
+                    "profiles:\n  work:\n    storage: repo-ledger\n    worklog: off\n"
+                    "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+                    f"rules:\n  - path: {repo.as_posix()}\n    profile: work\n"
+                ).encode("utf-8")
+            )
+            env = child_env(
+                {
+                    **home_env(root),
+                    "FORGE_LEDGER_PROFILES_FILE": str(profiles),
+                    "FORGE_LEDGER_STATE_DIR": str(root / "state"),
+                    "PYTHONIOENCODING": "utf-8",
+                    # 래퍼처럼 MSYS 인자 변환을 끈다(D98). 켜 두면 Python까지 `/c/…`가 오지 않는다.
+                    "MSYS2_ARG_CONV_EXCL": "*",
+                    "MSYS_NO_PATHCONV": "1",
+                }
+            )
+            msys = "/" + repo.drive[0].lower() + repo.as_posix()[2:]
+            script = ["sh", "-c", 'exec "$0" "$@"', Path(sys.executable).as_posix(), _SCRIPT.as_posix()]
+            proc = subprocess.run(
+                [*script, "--repo", msys, "profile", "show"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                check=False,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("프로필: work", proc.stdout)

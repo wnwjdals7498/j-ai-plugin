@@ -17,6 +17,7 @@ if _CI_DIR not in sys.path:
     sys.path.insert(0, _CI_DIR)
 
 import inputs_hash  # noqa: E402
+from tests.platform_support import home_env, posix_only  # noqa: E402
 
 
 def _write(path: Path, content: str) -> None:
@@ -30,6 +31,7 @@ def _git(repo: Path, *args: str) -> str:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     return proc.stdout.strip()
 
@@ -124,6 +126,7 @@ def _fake_command(bin_dir: Path, name: str, log: Path) -> None:
         handle.write(f'#!/bin/sh\nprintf \'%s\\n\' "$@" >> "{log}"\n')
 
 
+@posix_only  # shebang 가짜 실행 파일과 Linux CI 스크립트를 돈다
 class TestShellScripts(unittest.TestCase):
     """Run the CI shell scripts in a repo whose forge-ledger folder is a subfolder."""
 
@@ -152,7 +155,7 @@ class TestShellScripts(unittest.TestCase):
         dropped = {"BASE_SHA", "HEAD_SHA", "BASE_BRANCH"}
         self.env = {k: v for k, v in os.environ.items() if k not in dropped and not k.startswith("GIT_")}
         self.env.update(
-            HOME=str(home),
+            home_env(home),
             XDG_CONFIG_HOME=str(home / ".config"),
             GIT_CONFIG_NOSYSTEM="1",
             TMPDIR=str(self.tmp),
@@ -168,6 +171,7 @@ class TestShellScripts(unittest.TestCase):
             check=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
 
     def _calls(self) -> list[str]:
@@ -235,7 +239,9 @@ _FAKE_HOME = "/home/" + "alice/notes"
 _SCANNER_FILES = (
     "forge-ledger/ci/scan_exposure.py",
     "forge-ledger/plugins/forge-ledger/ledger/__init__.py",
+    "forge-ledger/plugins/forge-ledger/ledger/oscompat.py",
     "forge-ledger/plugins/forge-ledger/ledger/secrets.py",
+    "forge-ledger/plugins/forge-ledger/ledger/stdio.py",
 )
 
 
@@ -243,7 +249,7 @@ def _isolated_env(home: Path) -> dict[str, str]:
     """사용자의 git 설정을 읽거나 쓰지 않는 환경."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(
-        HOME=str(home),
+        home_env(home),
         XDG_CONFIG_HOME=str(home / ".config"),
         GIT_CONFIG_NOSYSTEM="1",
         GIT_AUTHOR_NAME="t",
@@ -258,6 +264,29 @@ def _isolated_env(home: Path) -> dict[str, str]:
 def _copy_into(repo: Path, rel: str) -> None:
     (repo / rel).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(REPO_TOP / rel, repo / rel)  # 실행 권한도 그대로 옮긴다
+
+
+def _bash() -> str:
+    """Git Bash의 bash. Windows의 CreateProcess는 PATH보다 System32를 먼저 찾아 WSL용 bash.exe를 띄운다.
+
+    Windows에서 PATH로 찾은 bash가 System32 아래면 버리고 `git --exec-path` 기준 Git 설치에서 찾는다.
+    못 찾으면 "bash"를 그대로 써 시험 실패로 드러낸다.
+    """
+    found = shutil.which("bash")
+    if os.name != "nt":
+        return found or "bash"
+    system_root = os.environ.get("SYSTEMROOT", r"C:\Windows")
+    if found and not os.path.normcase(os.path.abspath(found)).startswith(
+        os.path.normcase(os.path.join(system_root, "System32")) + os.sep
+    ):
+        return found
+    proc = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, encoding="utf-8", check=False)
+    exec_path = Path(proc.stdout.strip()) if proc.returncode == 0 else None
+    for base in exec_path.parents if exec_path else ():
+        for candidate in (base / "usr" / "bin" / "bash.exe", base / "bin" / "bash.exe"):
+            if candidate.is_file():
+                return str(candidate)
+    return "bash"
 
 
 class TestPreCommitHook(unittest.TestCase):
@@ -277,7 +306,13 @@ class TestPreCommitHook(unittest.TestCase):
 
     def _run(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            list(args), cwd=cwd or self.repo, env=self.env, check=False, capture_output=True, text=True
+            list(args),
+            cwd=cwd or self.repo,
+            env=self.env,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
         )
 
     def _must(self, *args: str, cwd: Path | None = None) -> str:
@@ -290,13 +325,13 @@ class TestPreCommitHook(unittest.TestCase):
 
     def test_install_only_sets_hooks_path(self) -> None:
         before = self._must("git", "config", "--local", "--list").splitlines()
-        self._must("bash", str(self.repo / "scripts" / "install-hooks.sh"), cwd=self.repo.parent)
+        self._must(_bash(), str(self.repo / "scripts" / "install-hooks.sh"), cwd=self.repo.parent)
         after = self._must("git", "config", "--local", "--list").splitlines()
         self.assertEqual(sorted(set(after) - set(before)), ["core.hookspath=.githooks"])
         self.assertFalse((Path(self.env["HOME"]) / ".gitconfig").exists())
 
     def test_commit_with_home_path_is_blocked_until_allowed(self) -> None:
-        self._must("bash", "scripts/install-hooks.sh")
+        self._must(_bash(), "scripts/install-hooks.sh")
         head = self._head()
         _write(self.repo / "docs" / "a.md", f"path {_FAKE_HOME}\n")
         self._must("git", "add", "docs/a.md")
@@ -314,7 +349,7 @@ class TestPreCommitHook(unittest.TestCase):
         self.assertNotEqual(self._head(), head)
 
     def test_hook_blocks_commit_started_in_subfolder(self) -> None:
-        self._must("bash", "scripts/install-hooks.sh")
+        self._must(_bash(), "scripts/install-hooks.sh")
         _write(self.repo / "sub" / "a.md", f"{_FAKE_HOME}\n")
         self._must("git", "add", "-A")
         proc = self._run("git", "commit", "-q", "-m", "leak", cwd=self.repo / "sub")
@@ -326,6 +361,7 @@ class TestPreCommitHook(unittest.TestCase):
         self.assertIn(".githooks/* text eol=lf", attrs)
 
 
+@posix_only  # shebang 가짜 실행 파일과 Linux CI 스크립트를 돈다
 class TestSecretsJobScope(unittest.TestCase):
     def test_range_scan_covers_files_outside_forge_ledger(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -353,6 +389,7 @@ class TestSecretsJobScope(unittest.TestCase):
                 check=False,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             self.assertIn("other-plugin/a.md:1:home_path", proc.stdout)

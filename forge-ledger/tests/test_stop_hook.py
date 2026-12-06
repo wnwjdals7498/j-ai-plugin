@@ -14,12 +14,17 @@ from unittest.mock import patch
 
 from hooks import stop
 from ledger.worklog import Entry, LocalLog, new_entry
+from tests.platform_support import nt_rules, posix_only
 
 NOW = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
 
 
 class StopHookTest(unittest.TestCase):
     def setUp(self) -> None:
+        # 같은 프로세스에서 부르는 훅 main()이 시험 실행기의 진짜 sys.stdout/stderr를 reconfigure하지 않게 막는다.
+        configure = patch("ledger.stdio.configure")
+        configure.start()
+        self.addCleanup(configure.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name)
@@ -58,11 +63,22 @@ class StopHookTest(unittest.TestCase):
     def test_no_tool_use(self) -> None:
         self.assertIsNone(self.decide())
 
+    @posix_only  # Windows 안내는 래퍼를 거친다(test_windows_instruction_runs_through_wrapper)
     def test_no_log_and_tool_use_exact_instruction(self) -> None:
         self.write_transcript([self.tool(NOW)])
         self.assertEqual(
             self.decide(),
             '작업 일지를 남긴 뒤 종료하라: python3 "/plugin/scripts/ledger.py" '
+            'log add --auto --session session-one "<이번 세션에서 한 일 1~3줄>"',
+        )
+
+    def test_windows_instruction_runs_through_wrapper(self) -> None:
+        self.write_transcript([self.tool(NOW)])
+        with nt_rules():
+            instruction = self.decide()
+        self.assertEqual(
+            instruction,
+            '작업 일지를 남긴 뒤 종료하라: sh "/plugin/scripts/py.sh" "/plugin/scripts/ledger.py" '
             'log add --auto --session session-one "<이번 세션에서 한 일 1~3줄>"',
         )
 

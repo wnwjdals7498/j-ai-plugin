@@ -54,11 +54,12 @@ job_lint() {
     "$CI_VENV_DIR/py39/bin/ruff" check .
     "$CI_VENV_DIR/py39/bin/ruff" format --check .
     "$CI_VENV_DIR/py39/bin/mypy"
+    "$CI_VENV_DIR/py39/bin/mypy" --platform win32
     git ls-files -z '*.sh' | xargs -0 shellcheck
     local toplevel
     toplevel="$(git rev-parse --show-toplevel)"
     shopt -s nullglob
-    local workflows=("$toplevel/.gitea/workflows/"*.yml)
+    local workflows=("$toplevel/.gitea/workflows/"*.yml "$toplevel/.github/workflows/"*.yml)
     shopt -u nullglob
     if [ "${#workflows[@]}" -gt 0 ]; then
         actionlint -config-file ci/actionlint.yaml "${workflows[@]}"

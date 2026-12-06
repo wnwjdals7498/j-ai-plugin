@@ -1,10 +1,10 @@
 # 프로필과 저장 방식
 
-개인 저장소만 사용한다면 설정 파일 없이 기본 프로필을 사용합니다. 기본값은 `repo-ledger` 저장 방식과 `plane` 일지입니다. 회사 저장소를 클론하기 전에 모든 컴퓨터의 플러그인을 0.3.0으로 업데이트하세요. 0.2.0보다 이전 버전은 프로필 파일을 무시하므로 회사 일지가 Plane으로 갈 수 있습니다. 같은 상태 폴더를 쓰는 플러그인도 버전을 맞추세요. 버전이 다르면 허브 데이터베이스를 서로 다시 만들 수 있습니다.
+개인 저장소만 사용한다면 설정 파일 없이 기본 프로필을 사용합니다. 기본값은 `repo-ledger` 저장 방식과 `plane` 일지입니다. 회사 저장소를 클론하기 전에 모든 컴퓨터의 플러그인을 0.4.0으로 업데이트하세요. 0.2.0보다 이전 버전은 프로필 파일을 무시하므로 회사 일지가 Plane으로 갈 수 있습니다. 같은 상태 폴더를 쓰는 플러그인도 버전을 맞추세요. 버전이 다르면 허브 데이터베이스를 서로 다시 만들 수 있습니다.
 
 ## 컴퓨터마다 설정
 
-프로필 파일은 저장소 밖에 두고 권한 `0600`을 권장합니다. 파일 경로의 우선순위는 `FORGE_LEDGER_PROFILES_FILE`, `XDG_CONFIG_HOME/forge-ledger/profiles.yml`, `HOME/.config/forge-ledger/profiles.yml`입니다. `FORGE_LEDGER_PROFILES_FILE`과 `XDG_CONFIG_HOME`은 절대 경로로 지정하세요. 파일에 토큰 값을 쓰지 마세요. 연결에 `url`을 적으면 그 연결의 토큰이 들어 있는 환경 변수 이름을 `token_env`에 함께 적어야 합니다.
+프로필 파일은 저장소 밖에 두고 권한 `0600`을 권장합니다. 파일 경로의 우선순위는 `FORGE_LEDGER_PROFILES_FILE`, `XDG_CONFIG_HOME/forge-ledger/profiles.yml`, `HOME/.config/forge-ledger/profiles.yml`입니다. Windows의 위치와 경로 형식은 [Windows 안내](windows.md)를 따르세요. `FORGE_LEDGER_PROFILES_FILE`과 `XDG_CONFIG_HOME`은 절대 경로로 지정하세요. 파일에 토큰 값을 쓰지 마세요. 연결에 `url`을 적으면 그 연결의 토큰이 들어 있는 환경 변수 이름을 `token_env`에 함께 적어야 합니다.
 
 다음은 복사 가능한 완전한 파일입니다. `~/profile-test`는 저장소 밖의 경로 규칙이며 `~/profile-test/sample`은 저장소 항목입니다. 실제 환경에 맞게 경로와 지시문을 바꾸세요. Plane과 Gitea의 주소와 인증은 각각 표준 환경 변수 `FORGE_LEDGER_PLANE_URL`, `FORGE_LEDGER_PLANE_WORKSPACE`, `FORGE_LEDGER_PLANE_TOKEN`, `FORGE_LEDGER_GITEA_URL`, `FORGE_LEDGER_GITEA_TOKEN`을 사용합니다. `example-memory`는 메모리 도구의 가상 이름입니다.
 
@@ -48,7 +48,7 @@ repos:
 저장소에서 다음 기존 플러그인 실행기로 판정 결과와 추가 검사 목록을 확인하세요. `${CLAUDE_PLUGIN_ROOT}`는 플러그인 실행 환경에서 제공하는 경로입니다. 일반 셸에서는 설치된 플러그인 폴더의 실제 경로로 바꾸세요.
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py" profile show
 ```
 
 다른 경로는 명령 끝에 `--repo <경로>`를 붙입니다. 출력의 프로필, 판정 근거, 저장 방식, 일지 대상, 훅 정책, 설정과 상태 폴더를 확인하세요. `ledger profile show`는 토큰 값을 출력하지 않습니다.

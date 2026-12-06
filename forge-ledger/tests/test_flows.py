@@ -30,6 +30,7 @@ from ledger.plane_documents import PlaneDocuments, plane_project_name
 from ledger.sections import split_html_sections
 from ledger.spec import UNIT_ITEMS
 from tests.fakes import FakePlane
+from tests.platform_support import state_env
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = ROOT / "plugins" / "forge-ledger" / "skills" / "ledger-plan" / "templates"
@@ -104,7 +105,8 @@ class FlowsTest(unittest.TestCase):
             with patch.object(self.plane, "update_item_description", side_effect=incomplete):
                 with redirect_stdout(output), redirect_stderr(errors):
                     code = main(
-                        ["plan", "put", "APP", "PRD9", "--from", str(body), "--repo", str(self.repo.root)], env={}
+                        ["plan", "put", "APP", "PRD9", "--from", str(body), "--repo", str(self.repo.root)],
+                        env=state_env(self.repo.root.parent),
                     )
         self.assertEqual(code, 2, errors.getvalue())
         self.assertEqual(output.getvalue(), "")
@@ -130,7 +132,10 @@ class FlowsTest(unittest.TestCase):
                 with patch("ledger.cli.make_tracker", return_value=SimpleNamespace(documents=self.docs)):
                     with patch.object(self.plane, "create_item", side_effect=incomplete):
                         with redirect_stdout(output), redirect_stderr(errors):
-                            code = main(["plan", "new", "앱", "--key", "APP", "--repo", str(self.repo.root)], env={})
+                            code = main(
+                                ["plan", "new", "앱", "--key", "APP", "--repo", str(self.repo.root)],
+                                env=state_env(self.repo.root.parent),
+                            )
                 self.assertEqual(code, 2, errors.getvalue())
                 self.assertEqual(output.getvalue(), "")
                 self.assertEqual((history.read_bytes(), config.read_bytes()), before)
@@ -157,7 +162,7 @@ class FlowsTest(unittest.TestCase):
                 with redirect_stdout(output), redirect_stderr(errors):
                     code = main(
                         ["decide", "결정", "--project", "*", "--body-file", str(body), "--repo", str(self.repo.root)],
-                        env={},
+                        env=state_env(self.repo.root.parent),
                     )
         self.assertEqual(code, 2, errors.getvalue())
         self.assertEqual(output.getvalue(), "")

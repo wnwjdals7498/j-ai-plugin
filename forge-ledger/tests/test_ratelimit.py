@@ -19,6 +19,7 @@ from ledger.ratelimit import (
     make_shared_limiter,
 )
 from tests.fakes import FakePlaneServer
+from tests.platform_support import posix_only
 
 TEST_TOKEN = "plane_api_" + "0" * 32
 _PLUGIN_ROOT = str(Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger")
@@ -91,18 +92,33 @@ class TestSharedRateLimiter(unittest.TestCase):
         limiter.acquire()
         self.assertEqual(self.clock.slept, [])
 
-    def test_state_file_has_no_token_and_mode_0600(self) -> None:
+    def test_state_file_has_no_token(self) -> None:
         bucket = bucket_name("http://plane.example", TEST_TOKEN)
         limiter = self._limiter(bucket=bucket)
         limiter.acquire()
         state = self.dir / f"plane-rate-{bucket}.json"
         self.assertNotIn(TEST_TOKEN, state.read_text(encoding="utf-8"))
+        self.assertTrue((self.dir / f"plane-rate-{bucket}.lock").exists())
+
+    @posix_only
+    def test_state_and_lock_files_mode_0600(self) -> None:
+        bucket = bucket_name("http://plane.example", TEST_TOKEN)
+        limiter = self._limiter(bucket=bucket)
+        limiter.acquire()
+        state = self.dir / f"plane-rate-{bucket}.json"
         self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(self.dir.stat().st_mode), 0o700)
         lock = self.dir / f"plane-rate-{bucket}.lock"
-        self.assertTrue(lock.exists())
         self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
 
+    def test_removed_lock_file_is_recreated(self) -> None:
+        limiter = self._limiter()
+        lock = self.dir / "plane-rate-abc.lock"
+        lock.unlink()
+        limiter.acquire()
+        self.assertTrue(lock.exists())
+
+    @posix_only
     def test_recreated_lock_file_keeps_mode_0600(self) -> None:
         limiter = self._limiter()
         lock = self.dir / "plane-rate-abc.lock"
@@ -150,8 +166,10 @@ class TestMakeSharedLimiter(unittest.TestCase):
         self.assertIsInstance(limiter, LocalRateLimiter)
         self.assertEqual(notes, ["공유 호출 한도 파일을 쓸 수 없어 프로세스 안 제한만 씁니다"])
 
-    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root는 읽기 전용 폴더에도 쓸 수 있다")
+    @posix_only
     def test_falls_back_when_state_dir_read_only_with_existing_lock(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root는 읽기 전용 폴더에도 쓸 수 있다")
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp) / "s"
             env = {"FORGE_LEDGER_STATE_DIR": str(state_dir)}
@@ -178,6 +196,7 @@ class TestMakeSharedLimiter(unittest.TestCase):
         self.assertIsInstance(limiter, SharedRateLimiter)
         self.assertEqual(notes, [])
 
+    @posix_only
     def test_default_state_dir_order(self) -> None:
         env = {
             "FORGE_LEDGER_STATE_DIR": "/a/explicit",

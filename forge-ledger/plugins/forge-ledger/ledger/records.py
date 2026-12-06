@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 from typing import Optional, Protocol, Sequence, TYPE_CHECKING
 
+from ledger import oscompat
 from ledger.errors import SecretFound, WorkError
 from ledger.facts import Fact, next_fact_id, parse_facts, upsert_fact
 from ledger.history import KINDS, HistoryEntry, append_entry, empty_history, format_entry, parse_history
@@ -54,7 +55,7 @@ class RepoLedgerStore:
         path = self.root / ".ledger" / "history.md"
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(empty_history(), encoding="utf-8")
+            oscompat.write_text_lf(path, empty_history())
 
     def add_history(self, entry: HistoryEntry) -> str:
         require_clean(entry.date, entry.kind, entry.ref_id, entry.projects, entry.title, entry.detail)

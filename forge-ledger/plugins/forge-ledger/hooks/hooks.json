@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/session_start.py"
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}\"/scripts/py.sh \"${CLAUDE_PLUGIN_ROOT}\"/hooks/session_start.py"
           }
         ]
       }
@@ -16,7 +16,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/pre_tool_use.py"
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}\"/scripts/py.sh \"${CLAUDE_PLUGIN_ROOT}\"/hooks/pre_tool_use.py",
+            "onFailure": "continue"
           }
         ]
       }
@@ -26,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/stop.py"
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}\"/scripts/py.sh \"${CLAUDE_PLUGIN_ROOT}\"/hooks/stop.py"
           }
         ]
       }

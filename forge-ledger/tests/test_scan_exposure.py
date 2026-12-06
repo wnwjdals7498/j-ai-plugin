@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ if _CI_DIR not in sys.path:
     sys.path.insert(0, _CI_DIR)
 
 import scan_exposure  # noqa: E402
+from tests.platform_support import home_env, nt_rules  # noqa: E402
 
 _TOKEN = "plane_api_" + "a" * 32
 
@@ -27,7 +29,11 @@ def _write(path: Path, content: str) -> None:
 
 
 def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args], check=False, capture_output=True, text=True, encoding="utf-8"
+    )
+    if proc.returncode != 0:  # 실패 원인이 CI 기록에 남도록 git의 stderr를 싣는다
+        raise AssertionError(f"git {' '.join(args)} 종료 {proc.returncode}: {proc.stderr.strip()}")
     return proc.stdout.strip()
 
 
@@ -56,7 +62,7 @@ class _RepoCase(unittest.TestCase):
         self.repo.mkdir()
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(
-            HOME=str(self.tmp),
+            home_env(self.tmp),
             XDG_CONFIG_HOME=str(self.tmp / ".config"),
             GIT_CONFIG_NOSYSTEM="1",
             GIT_CEILING_DIRECTORIES=str(self.tmp),
@@ -150,7 +156,7 @@ class TestAllMode(_RepoCase):
         self.assertIn("노출 없음", out)
 
     def test_skips_binary_and_non_utf8_and_deleted(self) -> None:
-        (self.repo / "nul.bin").write_bytes(b"\x00 10.1.2.3\n")
+        (self.repo / "zero-byte.bin").write_bytes(b"\x00 10.1.2.3\n")
         (self.repo / "latin1.txt").write_bytes(b"\xff\xfe 10.1.2.3\n")
         _write(self.repo / "gone.md", "10.1.2.3\n")
         _git(self.repo, "add", "-A")
@@ -368,7 +374,7 @@ class TestHistoryMode(_RepoCase):
         self.assertEqual((rc, out.splitlines()), (1, [f"{head}:a.md:ipv4"]))
 
     def test_skips_binary_and_survives_non_utf8(self) -> None:
-        (self.repo / "nul.bin").write_bytes(b"\x00 10.1.2.3\n")
+        (self.repo / "zero-byte.bin").write_bytes(b"\x00 10.1.2.3\n")
         (self.repo / "latin1.txt").write_bytes(b"\xff\xfe plain\n")
         _commit(self.repo, "first")
         rc, out, err = self.run_main("--history")
@@ -421,15 +427,46 @@ class TestStdinMode(_RepoCase):
         rc, out, _ = self.run_main("--stdin", cwd=outside, stdin="10.1.2.3")
         self.assertEqual((rc, out.splitlines()), (1, ["stdin:1:ipv4"]))
 
-    def test_non_utf8_bytes_do_not_hide_findings(self) -> None:
-        proc = subprocess.run(
+    def _run_bytes(self) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
             [sys.executable, str(ROOT / "ci" / "scan_exposure.py"), "--stdin"],
             cwd=self.repo,
             input=b"\xff 10.1.2.3\n",
             check=False,
             capture_output=True,
         )
+
+    def test_non_utf8_bytes_do_not_hide_findings(self) -> None:
+        proc = self._run_bytes()
+        self.assertEqual((proc.returncode, proc.stdout.splitlines()), (1, [b"stdin:1:ipv4"]), proc.stderr)
+
+    def test_non_utf8_finding_line_ends_with_lf(self) -> None:
+        # 진입점의 stdio.configure()가 Windows stdout도 LF로 바꾸므로 모든 플랫폼에서 LF다(D91).
+        proc = self._run_bytes()
         self.assertEqual((proc.returncode, proc.stdout), (1, b"stdin:1:ipv4\n"), proc.stderr)
+
+
+class TestEntryPoint(_RepoCase):
+    def test_nt_entry_prints_korean_on_cp1252_strict_stdout(self) -> None:
+        # Windows에서 훅이 파이프로 띄우면 stdout은 cp1252 strict이고 줄 끝은 CRLF다.
+        # 진입점이 "노출 없음"을 예외 없이 UTF-8·LF로 써야 한다.
+        streams = {
+            name: io.TextIOWrapper(io.BytesIO(data), encoding="cp1252", errors="strict", newline="\r\n")
+            for name, data in (("stdin", b"normal text\n"), ("stdout", b""), ("stderr", b""))
+        }
+        # nt_rules() 안에서는 진짜 프로세스를 띄우지 않는다: 저장소 밖처럼 git이 실패한 것으로 한다.
+        not_a_repo = subprocess.CompletedProcess(["git"], 128, b"", b"fatal: not a git repository")
+        argv = [str(ROOT / "ci" / "scan_exposure.py"), "--stdin"]
+        with nt_rules(), mock.patch.object(sys, "argv", argv), mock.patch.multiple(sys, **streams):
+            with mock.patch("subprocess.run", return_value=not_a_repo) as run:
+                with self.assertRaises(SystemExit) as caught:
+                    runpy.run_path(argv[0], run_name="__main__")
+        for stream in streams.values():
+            stream.flush()
+        self.assertEqual(caught.exception.code, 0)
+        self.assertEqual(run.call_args.args[0][0], "git")
+        self.assertEqual(streams["stdout"].buffer.getvalue(), "노출 없음\n".encode("utf-8"))
+        self.assertEqual(streams["stderr"].buffer.getvalue(), b"")
 
 
 class TestUsage(_RepoCase):

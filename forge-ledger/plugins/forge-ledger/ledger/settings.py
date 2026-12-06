@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 from ledger.flows import Repo, resolve_path
 from ledger.config import LedgerConfig, UnknownAdapterKind, PlaneProject, load_settings_config_text
+from ledger import locations, oscompat
+from ledger.oscompat import BINARY_FLAG, NONBLOCK_FLAG
 from ledger.profiles import (
     Connection,
     HookPolicy,
@@ -50,6 +52,7 @@ def _git(path: Path, *args: str) -> tuple[int, str, str]:
             cwd=path,
             capture_output=True,
             text=True,
+            encoding=oscompat.text_encoding(),
             check=False,
             timeout=30,
             env={**os.environ, "LC_ALL": "C"},
@@ -101,7 +104,7 @@ def _path(value: str, env: Mapping[str, str]) -> Path:
     if value == "~" or value.startswith("~/"):
         home = validated_home(env)
         if not home:
-            raise ValueError("HOME 설정 없음")
+            raise ValueError(f"{locations.home_variable()} 설정 없음")
         value = home + value[1:]
     return resolve_path(Path(value))
 
@@ -111,7 +114,7 @@ def select_profile(repo: Repo, file: ProfileFile, env: Mapping[str, str]) -> Sel
     root = repo.root.resolve(strict=False)
     needs_remote = any(item.remote for item in file.repos) or any(rule.remote for rule in file.rules)
     raw = selected_remote(root) if needs_remote else None
-    remote = normalize_remote(raw) if raw else None
+    remote = normalize_remote(raw) if raw and not locations.is_local_path_remote(raw) else None
 
     def matches(selector: str, path: str, exact: bool) -> bool:
         if path:
@@ -177,6 +180,16 @@ def _config_exists(path: Path) -> bool:
     try:
         path.lstat()
     except FileNotFoundError:
+        # Windows는 파일 아래 경로를 NotADirectoryError가 아니라 FileNotFoundError로 알린다
+        if oscompat.IS_NT:
+            try:
+                parent_mode = path.parent.stat().st_mode
+            except FileNotFoundError:
+                return False
+            except OSError:
+                raise ValueError("cannot inspect repository config") from None
+            if not stat.S_ISDIR(parent_mode):
+                raise ValueError("cannot inspect repository config") from None
         return False
     except OSError:
         raise ValueError("cannot inspect repository config") from None
@@ -187,7 +200,7 @@ def _read_config(path: Path) -> Optional[str]:
     if not _config_exists(path):
         return None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | NONBLOCK_FLAG | BINARY_FLAG)
         with os.fdopen(fd, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError("repository config is not a regular file")

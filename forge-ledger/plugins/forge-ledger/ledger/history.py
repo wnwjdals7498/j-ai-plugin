@@ -6,6 +6,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from ledger import oscompat
+from ledger.newlines import append_text
+
 KINDS = ("decision", "phase", "release", "override")
 HEADER = "날짜 | 종류 | ID | Plane 프로젝트 | 제목 | 상세@수정 시각"
 _HEADER_PARTS = [part.strip() for part in HEADER.split(" | ")]
@@ -53,15 +56,12 @@ def append_entry(path: Path, e: HistoryEntry) -> None:
     line = format_entry(e)
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"{empty_history()}{line}\n", encoding="utf-8")
+        oscompat.write_text_lf(path, f"{empty_history()}{line}\n")
         return
-    existing = path.read_text(encoding="utf-8")
-    if not existing:
-        path.write_text(f"{empty_history()}{line}\n", encoding="utf-8")
+    if not path.read_text(encoding="utf-8"):
+        oscompat.write_text_lf(path, f"{empty_history()}{line}\n")
         return
-    prefix = "" if existing.endswith("\n") else "\n"
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(f"{prefix}{line}\n")
+    append_text(path, f"{line}\n")
 
 
 def _default_rand4() -> str:

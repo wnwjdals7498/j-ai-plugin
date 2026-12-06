@@ -25,6 +25,7 @@ from ledger.migrate import (
     resolve_source_dir,
 )
 from ledger.secrets import find_exposures
+from tests.platform_support import home_env, posix_only
 
 _P = "pmt:forge-wiki-plugin"
 _WORK = f"{_P}/_default/Work5"
@@ -606,7 +607,7 @@ class CheckDrawioTest(_ManifestCase):
         self.drawio.write_text(_mxfile(_packed(_model("/home/alice/notes"))), encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            rc = main(["migrate", "check", str(self.write(_sample()))], env={"HOME": str(self.tmp)})
+            rc = main(["migrate", "check", str(self.write(_sample()))], env=home_env(self.tmp))
         self.assertEqual(rc, 1)
         self.assertIn(f"{_RESOURCE}: 노출 패턴(home_path)", out.getvalue())
         self.assertNotIn("alice", out.getvalue() + err.getvalue())
@@ -667,6 +668,7 @@ class PreviewTest(_ManifestCase):
         self.assertIn("home_path", text)
 
 
+@posix_only  # POSIX 위치 규칙(XDG_STATE_HOME·HOME·~)을 단언한다
 class PathTest(unittest.TestCase):
     def test_manifest_path_follows_xdg_state_home(self) -> None:
         tail = Path("forge-ledger") / "migrations" / "demo.json"
@@ -695,7 +697,7 @@ class MigrateCliTest(_ManifestCase):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             # Plane 설정도 git 저장소도 없이 동작해야 한다.
-            rc = main(["--repo", str(self.tmp), *args], env={"HOME": str(self.tmp)})
+            rc = main(["--repo", str(self.tmp), *args], env=home_env(self.tmp))
         return rc, out.getvalue(), err.getvalue()
 
     def test_check_passes(self) -> None:

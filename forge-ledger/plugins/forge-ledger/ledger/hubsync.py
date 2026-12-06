@@ -17,6 +17,7 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Protocol, Sequence, TextIO, TypeVar
 
+from ledger import filelock, privacy
 from ledger.adapters import ForgeAdapter, PmAdapter, WorklogStore
 from ledger.config import PlaneProject, load_settings_config_text
 from ledger.errors import AuthError, ServiceError, UnavailableError, UnsupportedError
@@ -24,6 +25,7 @@ from ledger.factory import connection_env, forge_credentials
 from ledger.flows import Repo
 from ledger.gitlab import InvalidGitLabUrl, parse_gitlab_url
 from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, load_registry, url_digest
+from ledger.locations import is_local_path_remote, path_key
 from ledger.profiles import REPO_ENTRY_GUIDE, load_profiles
 from ledger.settings import (
     GitExecutionError,
@@ -145,7 +147,7 @@ def remote_identity(url: str, *, forge: str, base_url: str) -> tuple[str, str, s
         except ValueError:
             path = None
     else:
-        match = _SCP_RE.match(url)
+        match = None if is_local_path_remote(url) else _SCP_RE.match(url)
         if match is not None:
             path = match.group("path")
             host = url.split(":", 1)[0].rsplit("@", 1)[-1].lower()
@@ -388,7 +390,7 @@ def _repo_tracker_workspace(store: HubStore, ref: RepoRef, env: Mapping[str, str
         return ""
     unreadable = False
     for path in repo.local_paths:
-        if path == ref.path or not os.path.isdir(path):
+        if path_key(path) == path_key(ref.path) or not os.path.isdir(path):
             continue
         try:
             settings = resolve_settings(Path(path), env, exact_root=True)
@@ -422,6 +424,8 @@ def _check_previous_sources(
 
 def _remote_name_candidate(remote: str, ref: RepoRef) -> bool:
     """설정 판독이 실패했을 때도 동명일 수 있는 경로를 보수적으로 찾는다."""
+    if is_local_path_remote(remote):
+        return False
     try:
         if "://" in remote:
             parsed = urllib.parse.urlsplit(remote)
@@ -453,12 +457,13 @@ def registration_ref(
 ) -> RepoRef:
     """기존 경로의 역할과 다른 복제본의 연결을 확인한다. 호출자는 대조 잠금을 보유한다."""
     rows = store.repos()
-    path_rows = [row for row in rows if ref.path in row.local_paths]
+    current = path_key(ref.path)
+    path_rows = [row for row in rows if current in map(path_key, row.local_paths)]
     switch = bool(
         len(path_rows) == 1
         and path_rows[0].forge != ref.forge
         and path_rows[0].tracker == ref.tracker
-        and path_rows[0].local_paths == (ref.path,)
+        and tuple(map(path_key, path_rows[0].local_paths)) == (current,)
         and settings is not None
         and settings.forge_explicit
     )
@@ -482,8 +487,8 @@ def registration_ref(
         if row.tracker != ref.tracker:
             raise RepoResolveError(_TRACKER_CONFLICT)
     if switch:
-        for path in set(registry) - {ref.path}:
-            known_row = next((row for row in rows if path in row.local_paths), None)
+        for path in {item for item in registry if path_key(item) != current}:
+            known_row = next((row for row in rows if path_key(path) in map(path_key, row.local_paths)), None)
             if known_row is not None:
                 if (known_row.owner, known_row.name) == (ref.owner, ref.name):
                     raise RepoResolveError(_FORGE_CONFLICT)
@@ -503,13 +508,14 @@ def registration_ref(
             if (other_ref.owner, other_ref.name) == (ref.owner, ref.name):
                 raise RepoResolveError(_FORGE_CONFLICT)
         return ref
-    other_paths = {path for row in matches for path in row.local_paths if path != ref.path}
+    other_paths = {path for row in matches for path in row.local_paths if path_key(path) != current}
     if not path_rows:
         for row in matches:
             if any(not Path(path).is_dir() for path in row.local_paths):
                 _check_previous_sources(store, row.id, settings, env, forge=ref.forge)
     known_paths = {path for row in rows for path in row.local_paths}
-    other_paths.update(path for path in registry if path != ref.path and path not in known_paths)
+    known_keys = {path_key(path) for path in known_paths} | {current}
+    other_paths.update(path for path in registry if path_key(path) not in known_keys)
     if other_paths:
         base_url = forge_credentials(ref.forge, connection_env(settings.forge_conn, env))[0] if settings else ""
         target_url = _git_remote_url(Path(ref.path))
@@ -595,7 +601,7 @@ def register_repo(
         if (
             settings is None
             or not settings.forge_explicit
-            or old.local_paths != (ref.path,)
+            or tuple(map(path_key, old.local_paths)) != (path_key(ref.path),)
             or old.tracker != ref.tracker
         ):
             raise RepoResolveError(_TRACKER_CONFLICT if old.tracker != ref.tracker else _FORGE_CONFLICT)
@@ -798,21 +804,10 @@ def sync_paths(
 
 @contextmanager
 def sync_lock(state_dir: Path) -> Iterator[bool]:
-    """대조를 한 번에 하나만 돌리는 잠금. 이미 잠겨 있으면 기다리지 않고 False를 낸다(POSIX 전용)."""
-    import fcntl
-
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(state_dir / LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            acquired = False
-        else:
-            acquired = True
+    """대조를 한 번에 하나만 돌리는 잠금. 이미 잠겨 있으면 기다리지 않고 False를 낸다."""
+    privacy.make_dir(state_dir)
+    with filelock.locked(state_dir / LOCK_NAME, blocking=False) as acquired:
         yield acquired
-    finally:
-        os.close(fd)  # 닫으면 잠금도 풀린다
 
 
 def json_logger(stream: TextIO) -> Callable[[dict[str, Any]], None]:
@@ -839,10 +834,10 @@ def worklog_full_due(state_dir: Path, now: datetime, pm_url: str) -> bool:
 
 
 def mark_worklog_full(state_dir: Path, now: datetime, pm_url: str) -> None:
-    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    privacy.make_dir(state_dir)
     path = state_dir / "hub-worklog.json"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+    fd = privacy.open_file(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
         json.dump({"at": now.isoformat(), "source_digest": url_digest(pm_url), "schema": SCHEMA_VERSION}, stream)
 
 

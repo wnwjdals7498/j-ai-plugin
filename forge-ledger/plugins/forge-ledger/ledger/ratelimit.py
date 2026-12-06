@@ -4,11 +4,12 @@ import hashlib
 import json
 import os
 import sys
-import tempfile
 import time
 from collections import deque
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Protocol
+
+from ledger import filelock, locations, oscompat, privacy
 
 _WINDOW_SECONDS = 60.0
 _MIN_SLEEP_SECONDS = 0.05
@@ -59,7 +60,7 @@ class LocalRateLimiter:
 
 
 class SharedRateLimiter:
-    """잠금 파일과 상태 파일로 여러 프로세스가 호출 한도를 함께 쓰는 제한기(POSIX 전용)."""
+    """잠금 파일과 상태 파일로 여러 프로세스가 호출 한도를 함께 쓰는 제한기."""
 
     def __init__(
         self,
@@ -70,12 +71,8 @@ class SharedRateLimiter:
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        import fcntl  # POSIX 전용: 없으면 ImportError를 make_shared_limiter가 받는다
-
         if per_minute < 1:
             raise ValueError("per_minute는 1 이상이어야 한다")
-        self._flock = fcntl.flock
-        self._lock_ex = fcntl.LOCK_EX
         self._per_minute = per_minute
         self._window = window
         self._clock = clock
@@ -83,14 +80,13 @@ class SharedRateLimiter:
         self._dir = state_dir
         self._state_path = state_dir / f"plane-rate-{bucket}.json"
         self._lock_path = state_dir / f"plane-rate-{bucket}.lock"
-        state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-        os.close(fd)
+        privacy.make_dir(state_dir)
+        os.close(privacy.open_file(self._lock_path, os.O_RDWR | os.O_CREAT))
         self._check_can_create_files()
 
     def _check_can_create_files(self) -> None:
         """폴더에 새 파일을 만들 수 있는지 미리 확인한다(읽기 전용 폴더에 .lock만 남은 경우 포함)."""
-        fd, tmp_name = tempfile.mkstemp(dir=self._dir, prefix=".plane-rate-", suffix=".tmp")
+        fd, tmp_name = privacy.make_temp(self._dir, ".plane-rate-", ".tmp")
         os.close(fd)
         os.unlink(tmp_name)
 
@@ -109,12 +105,11 @@ class SharedRateLimiter:
         return values
 
     def _write(self, timestamps: list[float]) -> None:
-        fd, tmp_name = tempfile.mkstemp(dir=self._dir, prefix=".plane-rate-", suffix=".tmp")
+        fd, tmp_name = privacy.make_temp(self._dir, ".plane-rate-", ".tmp")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(timestamps, fh)
-            os.chmod(tmp_name, 0o600)
-            os.replace(tmp_name, self._state_path)
+            oscompat.replace_file(tmp_name, self._state_path)
         except BaseException:
             try:
                 os.unlink(tmp_name)
@@ -124,8 +119,7 @@ class SharedRateLimiter:
 
     def _try_take(self) -> Optional[float]:
         """한도에 여유가 있으면 한 칸을 잡고 None, 아니면 기다릴 초를 돌려준다."""
-        with os.fdopen(os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600), "a+b") as lock:
-            self._flock(lock.fileno(), self._lock_ex)
+        with filelock.locked(self._lock_path, blocking=True):
             now = self._clock()
             timestamps = [t for t in self._read() if now - self._window < t <= now + self._window]
             if len(timestamps) < self._per_minute:
@@ -149,16 +143,7 @@ def bucket_name(base_url: str, token: str) -> str:
 
 
 def default_state_dir(env: Mapping[str, str]) -> Path:
-    explicit = env.get("FORGE_LEDGER_STATE_DIR", "").strip()
-    if explicit:
-        return Path(explicit)
-    xdg = env.get("XDG_STATE_HOME", "").strip()
-    if xdg:
-        return Path(xdg) / "forge-ledger"
-    home = env.get("HOME", "").strip()
-    if home:
-        return Path(home) / ".local" / "state" / "forge-ledger"
-    return Path(os.path.expanduser("~/.local/state/forge-ledger"))
+    return Path(locations.state_dir(env))
 
 
 def _notify_stderr_once(message: str) -> None:
@@ -179,6 +164,6 @@ def make_shared_limiter(
     """공유 제한기를 만들고, 쓸 수 없으면 알린 뒤 프로세스 안 제한기로 돌아간다."""
     try:
         return SharedRateLimiter(default_state_dir(env), bucket_name(base_url, token), per_minute=per_minute)
-    except (ImportError, OSError):
+    except OSError:
         (notify if notify is not None else _notify_stderr_once)(_FALLBACK_NOTICE)
         return LocalRateLimiter(per_minute=per_minute)

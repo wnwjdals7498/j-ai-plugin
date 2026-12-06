@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
+from ledger import filelock, oscompat, privacy
+from ledger.locations import path_key
+
 WORKSPACE_REPO_ID = 0
 SCHEMA_VERSION = 2
 DB_NAME = "hub.sqlite3"
@@ -21,6 +24,7 @@ DB_LOCK_NAME = "hub-db.lock"  # 스키마 확인·재생성 전용. 대조 잠�
 
 _REGISTRY_VERSION = 1
 _BUSY_TIMEOUT_SECONDS = 10
+_IN_USE_TEXT = "허브 DB를 다른 프로세스(대시보드 등)가 쓰는 중. 종료 뒤 다시 실행"
 
 _SCHEMA = (
     """CREATE TABLE source (
@@ -110,26 +114,27 @@ class RunRow:
     error_kind: str
 
 
+class HubInUseError(sqlite3.OperationalError):
+    """다시 만들 허브 DB를 다른 프로세스가 열고 있어 지우지 못했다(Windows). 문구는 고정이다."""
+
+    def __init__(self, message: str = _IN_USE_TEXT) -> None:  # 인자를 받아야 복사·피클이 된다
+        super().__init__(message)
+
+
 def url_digest(base_url: str) -> str:
     """주소 원문을 저장하지 않기 위한 소스 구분자(sha256 앞 16자)."""
     return hashlib.sha256(base_url.rstrip("/").encode("utf-8")).hexdigest()[:16]
 
 
 def _make_state_dir(state_dir: Path) -> None:
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    privacy.make_dir(state_dir)
 
 
 @contextmanager
 def _exclusive_lock(path: Path) -> Iterator[None]:
-    """여러 프로세스(와 스레드)를 한 번에 하나씩 들여보낸다(POSIX 전용)."""
-    import fcntl
-
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    """여러 프로세스(와 스레드)를 한 번에 하나씩 들여보낸다."""
+    with filelock.locked(path, blocking=True):
         yield
-    finally:
-        os.close(fd)  # 닫으면 잠금도 풀린다
 
 
 def _create_private_file(path: Path) -> None:
@@ -138,7 +143,7 @@ def _create_private_file(path: Path) -> None:
     있는 DB 파일을 열었다 닫으면 같은 프로세스의 SQLite 연결이 잡은 POSIX 잠금이 모두 풀린다.
     """
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        fd = privacy.open_file(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return
     os.close(fd)
@@ -152,9 +157,23 @@ def _open(path: Path) -> Iterator[sqlite3.Connection]:
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_SECONDS * 1000}")
         conn.execute("PRAGMA journal_mode=WAL")
+        if oscompat.IS_NT:
+            _protect_db_files(path)
         yield conn
     finally:
         conn.close()
+
+
+def _protect_db_files(path: Path) -> None:
+    """Windows: 본체와 `-wal`·`-shm` 중 있는 것을 좁힌다.
+
+    SQLite는 마지막 연결을 닫을 때 `-wal`·`-shm`을 지우고 다음 연결에서 다시 만들므로 연결마다 적용한다.
+    본체는 `O_EXCL`로 만들 때만 좁혀지므로, 이전 버전이 만든 파일도 여기서 좁힌다(6.8).
+    """
+    for suffix in ("", "-wal", "-shm"):
+        target = Path(f"{path}{suffix}")
+        if target.exists():
+            privacy.protect(target, is_dir=False)
 
 
 class HubStore:
@@ -172,9 +191,20 @@ class HubStore:
             raise  # 잠김·권한·디스크 오류는 파일이 깨진 것이 아니므로 지우지 않는다
         except sqlite3.DatabaseError:
             pass
-        for suffix in ("", "-wal", "-shm"):
-            Path(f"{self.path}{suffix}").unlink(missing_ok=True)
+        if oscompat.IS_NT:
+            self._remove_files_or_fail()
+        else:
+            for suffix in ("", "-wal", "-shm"):
+                Path(f"{self.path}{suffix}").unlink(missing_ok=True)
         self._init_schema()
+
+    def _remove_files_or_fail(self) -> None:
+        """Windows: 본체를 마지막에 지운다. 하나라도 못 지우면 반쯤 지운 채 계속하지 않는다(6.6)."""
+        for suffix in ("-wal", "-shm", ""):
+            try:
+                Path(f"{self.path}{suffix}").unlink(missing_ok=True)
+            except PermissionError as exc:
+                raise HubInUseError() from exc
 
     def _init_schema(self) -> bool:
         """스키마를 맞춘다. 다른 버전의 파일이면 False를 돌려준다."""
@@ -191,6 +221,8 @@ class HubStore:
             for statement in _SCHEMA:
                 conn.execute(statement)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            if oscompat.IS_NT:
+                _protect_db_files(self.path)  # 새 DB는 PRAGMA 직후에 없던 -wal·-shm이 쓰기에서 생긴다
             conn.execute("COMMIT")
             return True
 
@@ -239,7 +271,8 @@ class HubStore:
                 "SELECT id, local_paths FROM repo WHERE forge = ? AND owner = ? AND name = ?", (forge, owner, name)
             ).fetchone()
             paths = set(json.loads(row["local_paths"])) if row is not None else set()
-            paths.add(local_path)
+            if path_key(local_path) not in map(path_key, paths):
+                paths.add(local_path)
             encoded = json.dumps(sorted(paths), ensure_ascii=False)
             if row is None:
                 cursor = conn.execute(
@@ -271,7 +304,8 @@ class HubStore:
                 "SELECT 1 FROM repo WHERE forge = ? AND owner = ? AND name = ? AND id != ?",
                 (new_forge, ref_owner, ref_name, repo_id),
             ).fetchone()
-            if row is None or row["forge"] != old_forge or json.loads(row["local_paths"]) != [path] or occupied:
+            stored = [] if row is None else [path_key(item) for item in json.loads(row["local_paths"])]
+            if row is None or row["forge"] != old_forge or stored != [path_key(path)] or occupied:
                 raise ValueError("저장소 등록 충돌")
             conn.execute(
                 "DELETE FROM entity WHERE repo_id = ? AND source_id IN (SELECT id FROM source WHERE kind = 'forge')",
@@ -305,7 +339,8 @@ class HubStore:
         ]
 
     def find_repo_by_path(self, local_path: str) -> Optional[RepoRow]:
-        return next((repo for repo in self.repos() if local_path in repo.local_paths), None)
+        key = path_key(local_path)
+        return next((repo for repo in self.repos() if key in map(path_key, repo.local_paths)), None)
 
     def start_run(self, source_id: int, repo_id: int, now: str) -> int:
         with self._write() as conn:
@@ -473,10 +508,10 @@ def save_registry(state_dir: Path, paths: Sequence[str]) -> None:
     """임시 파일을 0600으로 만들어 쓴 뒤 바꿔치기한다(읽는 쪽이 쓰다 만 파일을 보지 않게)."""
     _make_state_dir(state_dir)
     tmp = state_dir / f".{REGISTRY_NAME}.{uuid.uuid4().hex}.tmp"
-    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
+    fd = privacy.open_file(tmp, os.O_CREAT | os.O_WRONLY | os.O_EXCL)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"version": _REGISTRY_VERSION, "paths": sorted(set(paths))}, fh, ensure_ascii=False)
-        os.replace(tmp, state_dir / REGISTRY_NAME)
+        oscompat.replace_file(tmp, state_dir / REGISTRY_NAME)
     finally:
-        tmp.unlink(missing_ok=True)
+        oscompat.discard_temp(tmp)

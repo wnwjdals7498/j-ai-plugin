@@ -21,6 +21,7 @@ from ledger.hubstore import (
     save_registry,
     url_digest,
 )
+from tests.platform_support import nt_rules, posix_only
 
 T1 = "2026-11-25T00:00:00Z"
 T2 = "2026-11-25T00:10:00Z"
@@ -46,8 +47,27 @@ conn.close()
 """
 
 
+@posix_only
 def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
+
+
+def _corrupt_db(state_dir: Path) -> Path:
+    state_dir.mkdir(mode=0o700, parents=True)
+    path = state_dir / DB_NAME
+    path.write_bytes(b"not sqlite")
+    return path
+
+
+def _mismatched_db(state_dir: Path) -> Path:
+    state_dir.mkdir(mode=0o700, parents=True)
+    path = state_dir / DB_NAME
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE repo (old TEXT)")
+    conn.execute("PRAGMA user_version = 99")
+    conn.commit()
+    conn.close()
+    return path
 
 
 def _user_version(path: Path) -> int:
@@ -107,14 +127,29 @@ class SchemaTest(_StoreCase):
                 HubStore(self.state_dir)
                 self.assertTrue(worklog_full_due(self.state_dir, now, url))
 
-    def test_creates_files_with_private_modes(self) -> None:
+    def test_creates_store_with_schema(self) -> None:
         store = HubStore(self.state_dir)
         self.assertEqual(store.path, self.state_dir / DB_NAME)
-        self.assertEqual(_mode(self.state_dir), 0o700)
-        self.assertEqual(_mode(store.path), 0o600)
         self.assertEqual(SCHEMA_VERSION, 2)
         self.assertEqual(_user_version(store.path), 2)
 
+    @posix_only
+    def test_creates_files_with_private_modes(self) -> None:
+        store = HubStore(self.state_dir)
+        self.assertEqual(_mode(self.state_dir), 0o700)
+        self.assertEqual(_mode(store.path), 0o600)
+
+    def test_old_closed_database_is_rebuilt_and_registry_kept(self) -> None:
+        save_registry(self.state_dir, ["/work/a"])
+        with closing(sqlite3.connect(self.state_dir / DB_NAME)) as old:
+            old.execute("CREATE TABLE repo (id INTEGER PRIMARY KEY, owner TEXT, name TEXT, plane_workspace TEXT)")
+            old.execute("PRAGMA user_version = 1")
+            old.commit()
+        store = HubStore(self.state_dir)
+        self.assertEqual((store.repos(), load_registry(self.state_dir)), ([], ["/work/a"]))
+        self.assertEqual(_user_version(store.path), 2)
+
+    @posix_only  # Windows는 다른 연결이 연 파일을 지우지 못해 HubInUseError다(test_oscompat의 Windows 시험)
     def test_old_database_is_rebuilt_and_registry_kept(self) -> None:
         save_registry(self.state_dir, ["/work/a"])
         old = sqlite3.connect(self.state_dir / DB_NAME)
@@ -140,25 +175,25 @@ class SchemaTest(_StoreCase):
         self.assertEqual([r.name for r in HubStore(self.state_dir).repos()], ["repo"])
 
     def test_corrupt_db_is_rebuilt(self) -> None:
-        self.state_dir.mkdir(mode=0o700)
-        (self.state_dir / DB_NAME).write_bytes(b"not sqlite")
+        _corrupt_db(self.state_dir)
         store = HubStore(self.state_dir)
         self.assertEqual(store.repos(), [])
         self.assertEqual(_user_version(store.path), 2)
-        self.assertEqual(_mode(store.path), 0o600)
 
     def test_schema_mismatch_rebuilds(self) -> None:
-        self.state_dir.mkdir(mode=0o700)
-        path = self.state_dir / DB_NAME
-        conn = sqlite3.connect(path)
-        conn.execute("CREATE TABLE repo (old TEXT)")
-        conn.execute("PRAGMA user_version = 99")
-        conn.commit()
-        conn.close()
+        path = _mismatched_db(self.state_dir)
         store = HubStore(self.state_dir)
         self.assertEqual(_user_version(path), 2)
         self.assertEqual(store.repos(), [])
-        self.assertEqual(_mode(path), 0o600)
+
+    @posix_only
+    def test_rebuilt_db_is_private(self) -> None:
+        for make in (_corrupt_db, _mismatched_db):
+            with self.subTest(make=make.__name__):
+                state_dir = self.state_dir / make.__name__
+                path = make(state_dir)
+                HubStore(state_dir)
+                self.assertEqual(_mode(path), 0o600)
 
     def test_reopen_keeps_locks_of_open_connection(self) -> None:
         store = HubStore(self.state_dir)
@@ -197,10 +232,13 @@ class SchemaTest(_StoreCase):
 
 
 class ConcurrentCreateTest(_StoreCase):
-    def _create_in_four_processes(self, state_dir: Path) -> None:
+    def _create_in_four_processes(self, state_dir: Path) -> Path:
         command = [sys.executable, "-c", _CREATE_STORE, _PLUGIN_ROOT, str(state_dir)]
         pipe = subprocess.PIPE
-        children = [subprocess.Popen(command, stdin=pipe, stdout=pipe, stderr=pipe, text=True) for _ in range(4)]
+        children = [
+            subprocess.Popen(command, stdin=pipe, stdout=pipe, stderr=pipe, text=True, encoding="utf-8")
+            for _ in range(4)
+        ]
         try:
             for child in children:
                 assert child.stdout is not None
@@ -221,7 +259,7 @@ class ConcurrentCreateTest(_StoreCase):
                         stream.close()
         path = state_dir / DB_NAME
         self.assertEqual(_user_version(path), 2)
-        self.assertEqual(_mode(path), 0o600)
+        return path
 
     def test_four_processes_create_new_store(self) -> None:
         for index in range(_CONCURRENT_ROUNDS):
@@ -230,9 +268,16 @@ class ConcurrentCreateTest(_StoreCase):
     def test_four_processes_rebuild_corrupt_db(self) -> None:
         for index in range(_CONCURRENT_ROUNDS):
             state_dir = self.state_dir / str(index)
-            state_dir.mkdir(mode=0o700, parents=True)
-            (state_dir / DB_NAME).write_bytes(b"not sqlite")
+            _corrupt_db(state_dir)
             self._create_in_four_processes(state_dir)
+
+    @posix_only
+    def test_four_processes_create_private_db(self) -> None:
+        for index in range(_CONCURRENT_ROUNDS):
+            created = self._create_in_four_processes(self.state_dir / "new" / str(index))
+            rebuilt = self.state_dir / "corrupt" / str(index)
+            _corrupt_db(rebuilt)
+            self.assertEqual((_mode(created), _mode(self._create_in_four_processes(rebuilt))), (0o600, 0o600))
 
 
 class EntityTest(_StoreCase):
@@ -353,6 +398,34 @@ class RepoTest(_StoreCase):
         self.assertIsNone(store.find_repo_by_path("/b"))
 
 
+class NtRepoPathTest(_StoreCase):
+    """`nt` 규칙에서 대소문자만 다른 경로는 같은 폴더다. 저장한 문자열은 처음 것 그대로다."""
+
+    def test_upsert_repo_keeps_one_path_per_folder(self) -> None:
+        store = HubStore(self.state_dir)
+        first = store.upsert_repo("o", "n", "/Work/Repo", "")
+        with nt_rules():
+            self.assertEqual(store.upsert_repo("o", "n", "/work/repo", ""), first)
+        [repo] = store.repos()
+        self.assertEqual(repo.local_paths, ("/Work/Repo",))
+
+    @posix_only
+    def test_upsert_repo_keeps_both_paths_on_posix(self) -> None:
+        store = HubStore(self.state_dir)
+        store.upsert_repo("o", "n", "/Work/Repo", "")
+        store.upsert_repo("o", "n", "/work/repo", "")
+        [repo] = store.repos()
+        self.assertEqual(repo.local_paths, ("/Work/Repo", "/work/repo"))
+
+    def test_change_repo_forge_accepts_other_case(self) -> None:
+        store = HubStore(self.state_dir)
+        repo_id = store.upsert_repo("o", "n", "/Work/Repo", "")
+        with nt_rules():
+            store.change_repo_forge(repo_id, "/work/repo", "gitea", "o", "n", "gitlab")
+        [repo] = store.repos()
+        self.assertEqual((repo.forge, repo.local_paths), ("gitlab", ("/Work/Repo",)))
+
+
 class RunTest(_StoreCase):
     def setUp(self) -> None:
         super().setUp()
@@ -392,18 +465,24 @@ class RunTest(_StoreCase):
 
 
 class RegistryTest(_StoreCase):
-    def test_registry_roundtrip_and_mode(self) -> None:
+    def test_registry_roundtrip(self) -> None:
         self.assertEqual(load_registry(self.state_dir), [])
         save_registry(self.state_dir, ["/b", "/a", "/b"])
         path = self.state_dir / REGISTRY_NAME
         self.assertEqual(load_registry(self.state_dir), ["/a", "/b"])
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"version": 1, "paths": ["/a", "/b"]})
+        save_registry(self.state_dir, ["/c"])
+        self.assertEqual(load_registry(self.state_dir), ["/c"])
+        self.assertEqual([p.name for p in self.state_dir.iterdir()], [REGISTRY_NAME])
+
+    @posix_only
+    def test_registry_files_are_private(self) -> None:
+        save_registry(self.state_dir, ["/a"])
+        path = self.state_dir / REGISTRY_NAME
         self.assertEqual(_mode(path), 0o600)
         self.assertEqual(_mode(self.state_dir), 0o700)
         save_registry(self.state_dir, ["/c"])
-        self.assertEqual(load_registry(self.state_dir), ["/c"])
         self.assertEqual(_mode(path), 0o600)
-        self.assertEqual([p.name for p in self.state_dir.iterdir()], [REGISTRY_NAME])
 
     def test_broken_registry_reads_as_empty(self) -> None:
         self.state_dir.mkdir(mode=0o700)

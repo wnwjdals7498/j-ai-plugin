@@ -7,13 +7,17 @@ import json
 import os
 import shlex
 import subprocess  # nosec B404 # 설치된 플러그인 확인용(shell=False)
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+WINDOWS_ENV_KEYS: tuple[str, ...] = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATHEXT", "COMSPEC")
+
 TIMEOUT_SECONDS = 30
 BLOCK_MESSAGE = "forge-ledger: 비밀값(ipv4)이 있어 쓰기를 막았습니다"
 _ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}"
+POSIX_WRAPPER_NOTE = "(Linux·macOS 래퍼는 --python 대신 PATH의 python3로 실행)"
 
 
 class SmokeResult(NamedTuple):
@@ -28,12 +32,15 @@ def _run(
     argv: Sequence[str], *, stdin: str = "", extra_env: Optional[dict[str, str]] = None
 ) -> subprocess.CompletedProcess[str]:
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
+    if os.name == "nt":
+        env.update({key: os.environ[key] for key in WINDOWS_ENV_KEYS if key in os.environ})
     if extra_env:
         env.update(extra_env)
     return subprocess.run(  # nosec B603 # 인자 목록 실행, shell 미사용
         list(argv),
         input=stdin,
         text=True,
+        encoding="utf-8",
         capture_output=True,
         env=env,
         check=False,
@@ -90,6 +97,17 @@ def _check_hooks_json(root: Path, python: str) -> SmokeResult:
     return SmokeResult("hooks_json", True, "")
 
 
+def _check_wrapper(root: Path, python: str) -> SmokeResult:
+    # FORGE_LEDGER_PYTHON은 Windows 래퍼만 읽는다. Linux·macOS 래퍼는 python3를 바로 실행한다.
+    proc = _run(
+        ["sh", str(root / "scripts" / "py.sh"), str(root / "scripts" / "ledger.py"), "--help"],
+        extra_env={"FORGE_LEDGER_PYTHON": python},
+    )
+    if proc.returncode != 0:
+        return SmokeResult("wrapper", False, f"종료 {proc.returncode}")
+    return SmokeResult("wrapper", True, "" if os.name == "nt" else POSIX_WRAPPER_NOTE)
+
+
 def _check_session_start(root: Path, python: str) -> SmokeResult:
     proc = _run(
         [python, str(root / "hooks" / "session_start.py")],
@@ -133,6 +151,7 @@ def _check_pre_tool_use_allow(root: Path, python: str) -> SmokeResult:
 _CHECKS: list[tuple[str, Callable[[Path, str], SmokeResult]]] = [
     ("cli_help", _check_cli_help),
     ("hooks_json", _check_hooks_json),
+    ("wrapper", _check_wrapper),
     ("session_start", _check_session_start),
     ("pre_tool_use_block", _check_pre_tool_use_block),
     ("pre_tool_use_allow", _check_pre_tool_use_allow),
@@ -152,8 +171,20 @@ def run_smoke(plugin_root: Path, python: str) -> list[SmokeResult]:
     return results
 
 
+def _utf8_output() -> None:
+    """Windows 러너의 파이프 출력(cp1252 strict)에서도 한국어 결과 줄을 쓸 수 있게 UTF-8로 바꾼다.
+
+    인코딩만 바꾸고 오류 처리 방식(stdout `strict`, stderr `backslashreplace`)은 그대로 둔다.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors=stream.errors)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI entry: print one line per check; exit 1 if any check failed."""
+    _utf8_output()
     parser = argparse.ArgumentParser(description="설치된 forge-ledger 플러그인 확인")
     parser.add_argument("--root", required=True, type=Path, help="플러그인 폴더(plugins/forge-ledger)")
     parser.add_argument("--python", required=True, help="확인에 쓸 Python 해석기")

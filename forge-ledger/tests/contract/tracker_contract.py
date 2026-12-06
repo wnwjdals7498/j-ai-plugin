@@ -12,6 +12,7 @@ from ledger.cli import main
 from ledger.adapters import ItemChange, ProjectInfo, StateKind, WorkTracker
 from ledger.errors import AuthError, UnavailableError
 from ledger.flows import Repo
+from tests.platform_support import state_env
 
 NOW = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
 
@@ -125,5 +126,5 @@ class TrackerContract:
                 self.env.fail_requests(status)
                 with patch("ledger.cli.make_tracker", return_value=SimpleNamespace(tracker=self.env.tracker)):
                     with redirect_stderr(io.StringIO()):
-                        result = main(["work", "start", code, "--repo", tmp.name], env={})
+                        result = main(["work", "start", code, "--repo", tmp.name], env=state_env(Path(tmp.name)))
                 self.assertEqual(result, 2)

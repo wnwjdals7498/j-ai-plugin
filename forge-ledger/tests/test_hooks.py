@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,11 +14,12 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from hooks import pre_tool_use, session_start
+from hooks import pre_tool_use, session_start, stop
+from ledger import proc
 from hooks.pre_tool_use import should_block
-from hooks.session_start import build_exports, hub_summary, maybe_refresh, summary
+from hooks.session_start import build_exports, check_secret_hook, hub_summary, maybe_refresh, summary
 from ledger.adapters import ProjectInfo
 from ledger.cli import main as cli_main
 from ledger.config import LedgerConfig, PlaneProject, save_config
@@ -30,6 +32,7 @@ from ledger.settings import resolve_settings
 from ledger.worklog import LocalLog, new_entry
 from tests.fakes import FakePlaneServer
 from tests.gitlab_fake import FakeGitLab
+from tests.platform_support import IS_NT, child_env, home_env, nt_rules, posix_only, windows_only
 from ledger.hubstore import DB_NAME, HubStore, save_registry
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger"
@@ -45,15 +48,13 @@ def run_hook(
 ) -> subprocess.CompletedProcess[str]:
     script = HOOKS_DIR / script_name
     stdin_data = raw_stdin if raw_stdin is not None else json.dumps(payload or {})
-    run_env = {"PATH": os.environ.get("PATH", "")}
-    if env:
-        run_env.update(env)
     return subprocess.run(
         [sys.executable, str(script)],
         input=stdin_data,
         text=True,
+        encoding="utf-8",
         capture_output=True,
-        env=run_env,
+        env=child_env(env or {}),
         check=False,
     )
 
@@ -67,6 +68,10 @@ def _iso(moment: datetime) -> str:
 
 class HooksTest(unittest.TestCase):
     def setUp(self) -> None:
+        # 같은 프로세스에서 부르는 훅 main()이 시험 실행기의 진짜 sys.stdout/stderr를 reconfigure하지 않게 막는다.
+        configure = patch("ledger.stdio.configure")
+        configure.start()
+        self.addCleanup(configure.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp_path = Path(self._tmp.name)
         self.envfile = self.tmp_path / "claude.env"
@@ -154,7 +159,7 @@ class HooksTest(unittest.TestCase):
                 self.assertEqual(bool(out.getvalue()), show == "on")
                 self.assertEqual("forge-ledger 프로필: sample" in out.getvalue().splitlines(), show == "on")
                 self.assertEqual("작업 일지 미전송 1건" in out.getvalue(), show == "on")
-                self.assertEqual(self.envfile.read_text(), "export FORGE_LEDGER_PLANE_TOKEN=personal\n")
+                self.assertEqual(self.envfile.read_text(encoding="utf-8"), "export FORGE_LEDGER_PLANE_TOKEN=personal\n")
                 commands = [
                     [sys.executable, script, "log", "sync"],
                     [sys.executable, script, "sync", "--repo", str(self.repo), "--quiet"],
@@ -173,7 +178,7 @@ class HooksTest(unittest.TestCase):
             self.assertEqual(session_start.main(), 0)
         self.assertEqual(len(out.getvalue().splitlines()), 1)
         self.assertIn("추가 MCP 검사 목록을 적용하지 못했습니다", out.getvalue())
-        self.assertEqual(self.envfile.read_text(), "export FORGE_LEDGER_PLANE_TOKEN=personal\n")
+        self.assertEqual(self.envfile.read_text(encoding="utf-8"), "export FORGE_LEDGER_PLANE_TOKEN=personal\n")
         spawned.assert_not_called()
 
     def test_future_profile_policy_matrix(self) -> None:
@@ -220,7 +225,7 @@ class HooksTest(unittest.TestCase):
                 tracker.assert_not_called()
                 self.assertEqual("docs/profiles.md" in out.getvalue(), show == "on")
                 self.assertEqual(
-                    self.envfile.read_text(),
+                    self.envfile.read_text(encoding="utf-8"),
                     "export FORGE_LEDGER_PLANE_URL=https://personal.invalid\n"
                     "export FORGE_LEDGER_PLANE_WORKSPACE=personal\n"
                     "export FORGE_LEDGER_PLANE_TOKEN=personal-token\n",
@@ -233,9 +238,9 @@ class HooksTest(unittest.TestCase):
                     "FORGE_LEDGER_PLANE_WORKSPACE": "personal",
                     "FORGE_LEDGER_PLANE_TOKEN": "personal-token",
                 }
-                for _, child_env in spawned:
-                    self.assertEqual(child_env, expected_env)
-                    self.assertEqual(child_env["TRACKER_TOKEN"], "tracker-token")
+                for _, spawned_env in spawned:
+                    self.assertEqual(spawned_env, expected_env)
+                    self.assertEqual(spawned_env["TRACKER_TOKEN"], "tracker-token")
 
     def test_non_plane_worklog_does_not_create_local_log(self) -> None:
         profile = self.tmp_path / "non-plane.yml"
@@ -507,7 +512,7 @@ class HooksTest(unittest.TestCase):
                     self.assertNotIn("경고: Plane 작업 요약을 가져오지 못했습니다", output)
 
     def test_plugin_json_worklog_options(self) -> None:
-        config = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())["userConfig"]
+        config = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["userConfig"]
         self.assertEqual(config["worklog_project_key"]["default"], "WLOG")
         self.assertEqual(config["worklog_host_label"]["default"], "")
         self.assertIs(config["worklog_auto"]["default"], True)
@@ -763,7 +768,7 @@ class HooksTest(unittest.TestCase):
                     "CLAUDE_PLUGIN_OPTION_GITEA_URL": "https://forge.invalid",
                     "CLAUDE_PLUGIN_OPTION_PLANE_WORKSPACE": "example",
                 }
-                self.envfile.write_text("")
+                self.envfile.write_text("", encoding="utf-8")
                 hook = run_hook("session_start.py", env=env)
                 self.assertEqual(hook.returncode, 0)
                 check = 'test -z "${FORGE_LEDGER_GITLAB_URL+x}" && test -z "${FORGE_LEDGER_GITLAB_TOKEN+x}"'
@@ -783,7 +788,7 @@ class HooksTest(unittest.TestCase):
         fake = FakeGitLab()
         self.addCleanup(fake.close)
         config = self.repo / ".ledger" / "ledger.yml"
-        config.write_text(config.read_text() + "forge: gitlab\n", encoding="utf-8")
+        config.write_text(config.read_text(encoding="utf-8") + "forge: gitlab\n", encoding="utf-8")
         token = "quoted ' value"
         profile = self.tmp_path / "gitlab.yml"
         profile.write_text(
@@ -827,6 +832,7 @@ class HooksTest(unittest.TestCase):
             self.assertEqual(session_start.main(), 0)
         self.assertNotIn(token, out.getvalue() + err.getvalue())
 
+    @posix_only
     def test_relative_home_warns_and_still_exports_gitlab_options(self) -> None:
         env = {
             **self.state_env,
@@ -845,7 +851,7 @@ class HooksTest(unittest.TestCase):
             self.assertEqual(session_start.main(), 0)
         self.assertIn("추가 MCP 검사 목록을 적용하지 못했습니다", out.getvalue())
         self.assertEqual(
-            self.envfile.read_text().splitlines(),
+            self.envfile.read_text(encoding="utf-8").splitlines(),
             [
                 "export FORGE_LEDGER_GITLAB_URL=https://forge.invalid",
                 "export FORGE_LEDGER_GITLAB_TOKEN=sample-token",
@@ -855,12 +861,12 @@ class HooksTest(unittest.TestCase):
 
     def test_default_gitlab_refresh_uses_selected_token(self) -> None:
         config = self.repo / ".ledger" / "ledger.yml"
-        config.write_text(config.read_text() + "forge: gitlab\n", encoding="utf-8")
+        config.write_text(config.read_text(encoding="utf-8") + "forge: gitlab\n", encoding="utf-8")
         self._register()
         for option, expected in (("GITLAB", 1), ("GITEA", 0)):
             env = {
                 **self.state_env,
-                "HOME": str(self.tmp_path),
+                **home_env(self.tmp_path),
                 "CLAUDE_PROJECT_DIR": str(self.repo),
                 f"CLAUDE_PLUGIN_OPTION_{option}_URL": "https://forge.invalid",
                 f"CLAUDE_PLUGIN_OPTION_{option}_TOKEN": "sample-token",
@@ -910,7 +916,7 @@ class HooksTest(unittest.TestCase):
     def test_main_falls_back_to_discovered_root_from_subfolder(self) -> None:
         nested = self.repo / "a" / "b"
         nested.mkdir(parents=True)
-        env = {**self.state_env, "PATH": os.environ.get("PATH", ""), "CLAUDE_PROJECT_DIR": str(nested)}
+        env = child_env({**self.state_env, "CLAUDE_PROJECT_DIR": str(nested)})
         out = io.StringIO()
         with patch.dict(os.environ, env, clear=True):
             with redirect_stdout(out):
@@ -956,7 +962,8 @@ class HooksTest(unittest.TestCase):
         profile = self.tmp_path / "profiles.yml"
         profile.write_text(
             "profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n"
-            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n",
+            encoding="utf-8",
         )
         self.assertTrue(self._refresh({**env, "FORGE_LEDGER_PROFILES_FILE": str(profile)})[0])
 
@@ -969,14 +976,15 @@ class HooksTest(unittest.TestCase):
             "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
             "    instructions:\n      record: [save]\n      search: find\n"
             f"repos:\n  - path: {self.repo}\n    profile: sample\n    tracker: plane\n    forge: gitea\n"
-            "    plane:\n      projects: []\n"
+            "    plane:\n      projects: []\n",
+            encoding="utf-8",
         )
         env = {"FORGE_LEDGER_GITEA_TOKEN": "sample", "FORGE_LEDGER_PROFILES_FILE": str(profile)}
         self.assertTrue(self._refresh(env)[0])
 
     def test_session_summary_for_plane_with_gitlab(self) -> None:
         config = self.repo / ".ledger" / "ledger.yml"
-        config.write_text(config.read_text() + "forge: gitlab\n")
+        config.write_text(config.read_text(encoding="utf-8") + "forge: gitlab\n", encoding="utf-8")
         result = run_hook("session_start.py", {}, env={**self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo)})
         self.assertIn("Plane 프로젝트 3개(기본 CORE)", result.stdout)
 
@@ -990,9 +998,65 @@ class HooksTest(unittest.TestCase):
         self._register()
         self.assertTrue(self._refresh(env)[0])  # 실행 기록이 없다
 
+    def test_registry_check_ignores_case_on_nt(self) -> None:
+        save_registry(self.state_dir, [str(self.repo).swapcase()])
+        env = {**self.state_env, "FORGE_LEDGER_PLANE_TOKEN": "tok"}
+        settings = resolve_settings(self.repo, env, exact_root=True)
+        spawned: list[list[str]] = []
+        with nt_rules():
+            started = session_start._refresh_prepared(
+                self.repo, env, settings, NOW, lambda argv, child: spawned.append(argv)
+            )
+        self.assertTrue(started)
+        self.assertEqual(len(spawned), 1)
+
+    @patch("ledger.stdio.configure", new=lambda: None)
+    def test_session_start_converts_project_dir_on_nt(self) -> None:
+        with patch.dict(os.environ, {**self.state_env, "CLAUDE_PROJECT_DIR": "/c/r"}, clear=True):
+            with nt_rules(), patch("ledger.locations.run_cygpath", return_value=r"C:\r"):
+                with patch.object(session_start, "project_root", side_effect=ValueError("stop here")) as root:
+                    self.assertEqual(session_start.main(), 0)
+        root.assert_called_once_with(Path(r"C:\r"))
+
+    @patch("ledger.stdio.configure", new=lambda: None)
+    def test_stop_converts_project_dir_on_nt(self) -> None:
+        env = {**self.state_env, "CLAUDE_PROJECT_DIR": "/c/r"}
+        profiles = SimpleNamespace(rules=(1,), repos=())
+        with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO("{}")):
+            with nt_rules(), patch("ledger.locations.run_cygpath", return_value=r"C:\r"):
+                with patch.object(stop, "load_profiles", return_value=profiles):
+                    with patch("ledger.flows.Repo.discover", side_effect=ValueError("stop here")) as discover:
+                        self.assertEqual(stop.main(), 0)
+        discover.assert_called_once_with(Path(r"C:\r"))
+
+    @windows_only
+    def test_registered_path_with_other_case_reuses_repo(self) -> None:
+        repo = self.tmp_path / "Work" / "R"
+        repo.mkdir(parents=True)
+        registered = str(repo.resolve()).upper()
+        current = Path(str(repo.resolve()).lower())
+        store = HubStore(self.state_dir)
+        repo_id = store.upsert_repo("o", "n", registered, "forge")
+        save_registry(self.state_dir, [registered])
+        self._record_run(store, repo_id, "forge", NOW)
+        env = {**self.state_env, "FORGE_LEDGER_PLANE_TOKEN": "tok"}
+        spawned: list[list[str]] = []
+
+        def refresh(now: datetime) -> bool:
+            return maybe_refresh(current, env, now, lambda argv, child: spawned.append(argv))
+
+        self.assertIsNotNone(hub_summary(current, env, NOW))
+        self.assertFalse(refresh(NOW))  # 같은 DB 행의 최근 대조를 본다
+        self.assertEqual(spawned, [])
+        self.assertTrue(refresh(NOW + timedelta(seconds=601)))  # 등록 목록에서도 찾았다
+
     def test_default_spawn_is_detached_and_silent(self) -> None:
-        with patch.object(session_start.subprocess, "Popen") as popen:
+        with patch("ledger.oscompat.IS_NT", False), patch("ledger.proc.spawn_detached") as spawn:
             session_start._spawn_detached(["python3", "x"], {"A": "1"})
+        spawn.assert_called_once_with(["python3", "x"], {"A": "1"})
+        popen = Mock()
+        with patch("ledger.oscompat.IS_NT", False):
+            proc.spawn_detached(["python3", "x"], {"A": "1"}, popen=popen)
         popen.assert_called_once_with(
             ["python3", "x"],
             env={"A": "1"},
@@ -1004,12 +1068,9 @@ class HooksTest(unittest.TestCase):
 
     def test_main_prints_stored_values_then_refreshes(self) -> None:
         self._register()
-        env = {
-            **self.state_env,
-            "PATH": os.environ.get("PATH", ""),
-            "CLAUDE_PROJECT_DIR": str(self.repo),
-            "CLAUDE_PLUGIN_OPTION_GITEA_TOKEN": "tok",
-        }
+        env = child_env(
+            {**self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo), "CLAUDE_PLUGIN_OPTION_GITEA_TOKEN": "tok"}
+        )
         out = io.StringIO()
         printed_before_spawn: list[str] = []
         with patch.dict(os.environ, env, clear=True):
@@ -1078,8 +1139,11 @@ class HooksTest(unittest.TestCase):
             '    secret_check_mcp: ["example-memory"]\n',
             encoding="utf-8",
         )
-        for home in (str(self.tmp_path), "relative-home"):
-            env = {**self.state_env, "HOME": home, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        homes = [home_env(self.tmp_path)]
+        if not IS_NT:  # 상대 HOME 규칙은 POSIX 전용이다
+            homes.append({"HOME": "relative-home"})
+        for home in homes:
+            env = {**self.state_env, **home, "FORGE_LEDGER_PROFILES_FILE": str(profile)}
             blocked = run_hook(
                 "pre_tool_use.py", {"tool_name": "mcp__team-GitLab__write", "tool_input": secret_input}, env=env
             )
@@ -1090,7 +1154,7 @@ class HooksTest(unittest.TestCase):
                 "pre_tool_use.py", {"tool_name": "mcp__example-memory__write", "tool_input": secret_input}, env=env
             )
             self.assertEqual((blocked.returncode, unrelated.returncode), (2, 0))
-            self.assertEqual(extra.returncode, 0 if home == "relative-home" else 2)
+            self.assertEqual(extra.returncode, 0 if home["HOME"] == "relative-home" else 2)
             self.assertEqual(blocked.stderr, "forge-ledger: 비밀값(github_token)이 있어 쓰기를 막았습니다\n")
             self.assertNotIn(token, blocked.stderr)
 
@@ -1146,8 +1210,9 @@ class HooksTest(unittest.TestCase):
                 shlex.split(command),
                 input=json.dumps({"tool_name": name, "tool_input": data}),
                 text=True,
+                encoding="utf-8",
                 capture_output=True,
-                env={"PATH": os.environ.get("PATH", ""), **hook_env},
+                env=child_env(hook_env),
                 check=False,
             )
 
@@ -1201,6 +1266,93 @@ class HooksTest(unittest.TestCase):
                 }
             )
         )
+
+    def _plugin_copy(self) -> Path:
+        root = self.tmp_path / "plugin-copy"
+        shutil.copytree(PLUGIN_ROOT, root, ignore=shutil.ignore_patterns("__pycache__"))
+        return root
+
+    def test_secret_hook_check_silent_when_healthy(self) -> None:
+        self.assertIsNone(check_secret_hook(PLUGIN_ROOT))
+
+    def test_secret_hook_check_reports_missing_file(self) -> None:
+        root = self._plugin_copy()
+        (root / "hooks" / "pre_tool_use.py").unlink()
+        message = check_secret_hook(root)
+        assert message is not None
+        self.assertTrue(message.startswith("경고: 비밀값 검사 훅(PreToolUse)이 동작하지 않습니다: "))
+        self.assertTrue(message.endswith(". docs/windows.md 확인"))
+        self.assertEqual(len(message.splitlines()), 1)
+
+    def test_secret_hook_check_reports_import_error(self) -> None:
+        root = self._plugin_copy()
+        (root / "hooks" / "pre_tool_use.py").write_text("def broken(:\n", encoding="utf-8")
+        message = check_secret_hook(root)
+        assert message is not None
+        self.assertIn("비밀값 검사 훅(PreToolUse)이 동작하지 않습니다", message)
+
+    def test_secret_hook_check_reports_broken_hooks_json(self) -> None:
+        root = self._plugin_copy()
+        (root / "hooks" / "hooks.json").write_text("{", encoding="utf-8")
+        self.assertIsNotNone(check_secret_hook(root))
+
+    def test_secret_hook_check_reports_command_without_wrapper(self) -> None:
+        root = self._plugin_copy()
+        path = root / "hooks" / "hooks.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "python3 x.py"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIsNotNone(check_secret_hook(root))
+
+    def test_secret_hook_check_reports_sample_not_blocked(self) -> None:
+        root = self._plugin_copy()
+        path = root / "hooks" / "pre_tool_use.py"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "\n\ndef should_block(payload, extra_servers=()):\n    return None\n",
+            encoding="utf-8",
+        )
+        message = check_secret_hook(root)
+        assert message is not None
+        self.assertIn("표본", message)
+
+    def test_session_start_prints_secret_hook_warning_without_project(self) -> None:
+        out = io.StringIO()
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("ledger.stdio.configure"),
+            patch.object(session_start, "check_secret_hook", return_value="경고: 시험"),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(session_start.main(), 0)
+        self.assertEqual(out.getvalue(), "경고: 시험\n")
+
+    def test_session_start_secret_hook_check_exception_becomes_warning(self) -> None:
+        out = io.StringIO()
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("ledger.stdio.configure"),
+            patch.object(session_start, "check_secret_hook", side_effect=RuntimeError("x")),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(session_start.main(), 0)
+        self.assertIn("비밀값 검사 훅(PreToolUse)이 동작하지 않습니다", out.getvalue())
+
+    def test_session_start_output_unchanged_when_healthy(self) -> None:
+        env = {**self.state_env, **self.opts, "CLAUDE_PROJECT_DIR": str(self.repo)}
+
+        def run(check: object) -> str:
+            out = io.StringIO()
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch("ledger.stdio.configure"),
+                patch.object(session_start, "check_secret_hook", check),
+                patch.object(session_start, "render_next", side_effect=RuntimeError("x")),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(session_start.main(), 0)
+            return out.getvalue()
+
+        self.assertEqual(run(session_start.check_secret_hook), run(lambda _root: None))
 
 
 if __name__ == "__main__":

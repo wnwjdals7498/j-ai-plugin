@@ -9,6 +9,7 @@ from ledger.profiles import Instructions
 from ledger.records import AgentMemoryStore, RepoLedgerStore, make_record_store
 from ledger.settings import resolve_settings
 from ledger.flows import SecretFound
+from tests.platform_support import home_env
 
 
 def snapshot(root: Path) -> dict[str, tuple[str, bytes]]:
@@ -61,7 +62,7 @@ class RecordStoreTest(unittest.TestCase):
     def test_make_record_store(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            settings = resolve_settings(root, {"HOME": tmp}, exact_root=True)
+            settings = resolve_settings(root, home_env(Path(tmp)), exact_root=True)
             self.assertIsInstance(make_record_store(settings), RepoLedgerStore)
             memory_settings = replace(
                 settings,

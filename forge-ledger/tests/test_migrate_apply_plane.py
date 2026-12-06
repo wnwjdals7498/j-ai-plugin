@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from ledger.cli import main
 from ledger.flows import FlowError
+from ledger.locations import tilde_home
 from ledger.migrate import ApplyPlan, load_manifest
 from ledger.migrate_apply import AppliedState, Outcome, apply_git, apply_plane, plan_apply, run_apply
 from ledger.plane import PlaneClient, PlaneSettings, PlaneUnavailable
@@ -21,6 +22,7 @@ from ledger.statusmap import STATUS_MAP
 from tests.fakes import FakePlane, FakePlaneServer
 from tests.test_plane import TEST_TOKEN
 from tests.test_migrate_apply_git import _ApplyCase
+from tests.platform_support import home_env, posix_only
 
 _P = "pmt:demo"
 _SOURCE = "forge-ledger-pmt"
@@ -1011,6 +1013,7 @@ class CommentMarkerTest(_PlaneCase):
 
 
 class CommentTimeOrderTest(_PlaneCase):
+    @posix_only  # time.tzset은 Unix 전용이다. 부르면 Windows에서는 그 시험을 건너뛴다
     def use_timezone(self, name: str) -> None:
         self.addCleanup(time.tzset)  # 환경을 되돌린 뒤에 부르도록 먼저 등록한다
         patcher = patch.dict(os.environ, {"TZ": name})
@@ -1106,7 +1109,7 @@ class CliTest(_PlaneCase):
     def setUp(self) -> None:
         super().setUp()
         self.env = {
-            "HOME": str(self.tmp),
+            **home_env(self.tmp),
             "XDG_STATE_HOME": str(self.tmp / "xdg"),
             "FORGE_LEDGER_STATE_DIR": str(self.tmp / "limits"),
             "FORGE_LEDGER_PLANE_URL": "http://127.0.0.1:9",
@@ -1199,14 +1202,15 @@ class CliTest(_PlaneCase):
         self.assert_exact_result()
 
     def test_run_apply_uses_the_given_env_and_does_not_commit(self) -> None:
-        env = {**self.env, "HOME": str(self.tmp / "other-home")}
+        env = {**self.env, **home_env(self.tmp / "other-home")}
         self.data["records"].append(
             {"key": f"{_P}/resources/derived/a.txt", "kind": "resource", "path": "derived/a.txt", "redactions": []}
         )
         source = self.tmp / "other-home" / "src" / "resources" / "derived" / "a.txt"
         source.parent.mkdir(parents=True)
         source.write_text("다른 홈의 파일\n", encoding="utf-8")
-        self.assertNotEqual(os.environ["HOME"], env["HOME"])
+        # 매니페스트의 `~`를 푸는 규칙(locations.tilde_home)으로 비교한다. 실행 환경에 HOME이 없어도 KeyError가 없다.
+        self.assertNotEqual(tilde_home(os.environ), tilde_home(env))
         with redirect_stdout(io.StringIO()):
             self.assertEqual(
                 run_apply(

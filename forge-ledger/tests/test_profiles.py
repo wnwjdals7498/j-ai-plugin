@@ -16,9 +16,16 @@ from ledger.profiles import (
     render_instruction,
     render_search_hint,
 )
+from tests.platform_support import home_env, posix_only
+
+_SELECTOR_PROFILE = (
+    "profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n"
+    "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+)
 
 
 class ProfilesTests(unittest.TestCase):
+    @posix_only
     def test_relative_home_fails_in_two_workdirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -40,7 +47,7 @@ class ProfilesTests(unittest.TestCase):
                 os.chdir(previous)
 
     def test_selector_paths_must_be_absolute_or_home_relative(self) -> None:
-        profile = "profiles:\n  sample:\n    storage: repo-ledger\n    worklog: off\n    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+        profile = _SELECTOR_PROFILE
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / "profiles.yml"
             env = {"FORGE_LEDGER_PROFILES_FILE": str(file)}
@@ -48,16 +55,30 @@ class ProfilesTests(unittest.TestCase):
                 for value in ("relative/path", "../outside", "~user/path", "~"):
                     with self.subTest(section=section, value=value):
                         file.write_text(
-                            profile + f'{section}:\n  - path: "{value}"\n    profile: sample\n', encoding="utf-8"
+                            profile + f"{section}:\n  - path: '{value}'\n    profile: sample\n", encoding="utf-8"
                         )
                         with self.assertRaises(ValueError) as caught:
                             load_profiles(env)
                         self.assertNotIn(value, str(caught.exception))
-                for value in ("/absolute/path", "~/path"):
+                # 이 OS 형식의 실제 절대 경로. 작은따옴표라 Windows의 백슬래시도 그대로 읽힌다.
+                for value in (str(Path(tmp) / "absolute"), "~/path"):
                     file.write_text(
-                        profile + f'{section}:\n  - path: "{value}"\n    profile: sample\n', encoding="utf-8"
+                        profile + f"{section}:\n  - path: '{value}'\n    profile: sample\n", encoding="utf-8"
                     )
                     load_profiles(env)
+
+    @posix_only
+    def test_posix_selector_accepts_slash_rooted_path(self) -> None:
+        # Windows 규칙에서는 `/`로 시작하는 경로가 절대 경로가 아니다(tests/test_locations.py의 nt 시험).
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "profiles.yml"
+            for section in ("rules", "repos"):
+                with self.subTest(section=section):
+                    file.write_text(
+                        _SELECTOR_PROFILE + f'{section}:\n  - path: "/absolute/path"\n    profile: sample\n',
+                        encoding="utf-8",
+                    )
+                    load_profiles({"FORGE_LEDGER_PROFILES_FILE": str(file)})
 
     def test_profile_file_errors_and_duplicates(self) -> None:
         self.assertIsNone(profiles_path({}))
@@ -115,7 +136,7 @@ repos:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "profiles.yml"
             (Path(tmp) / "profile-test" / "sample").mkdir(parents=True)
-            env = {"FORGE_LEDGER_PROFILES_FILE": str(path), "HOME": tmp}
+            env = {**home_env(Path(tmp)), "FORGE_LEDGER_PROFILES_FILE": str(path)}
             self.assertIn("default", load_profiles(env).profiles)
             path.write_text(sample, encoding="utf-8")
             file = load_profiles(env)
@@ -263,6 +284,7 @@ repos:
                     with self.assertRaises(ValueError):
                         load_profiles(env)
 
+    @posix_only
     def test_path_precedence(self) -> None:
         env = {"FORGE_LEDGER_PROFILES_FILE": "/explicit", "XDG_CONFIG_HOME": "/xdg", "HOME": "/home"}
         self.assertEqual(profiles_path(env), Path("/explicit"))
@@ -285,10 +307,6 @@ repos:
             with self.assertRaises(ValueError):
                 read_profile_mapping(env)
             path.rmdir()
-            os.mkfifo(path)
-            with self.assertRaises(ValueError):
-                read_profile_mapping(env)
-            path.unlink()
             path.write_bytes(b"\xff")
             with self.assertRaises(ValueError) as unicode_error:
                 read_profile_mapping(env)
@@ -304,6 +322,14 @@ repos:
                 self.assertNotIn(str(path), message)
                 self.assertNotIn("denied", message)
                 self.assertNotIn("\\xff", message)
+
+    @posix_only
+    def test_fifo_profile_file_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profiles.yml"
+            os.mkfifo(path)
+            with self.assertRaises(ValueError):
+                read_profile_mapping({"FORGE_LEDGER_PROFILES_FILE": str(path)})
 
     def test_duplicate_scopes_and_safe_errors(self) -> None:
         cases = [
