@@ -1,0 +1,10 @@
+#!/bin/sh
+# 커밋 메시지의 Work:/Doc: 형식, 민감값 노출, 설정된 서버 호스트를 검사한다.
+set -eu
+hook_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+if [ -n "${FORGE_LEDGER_PLUGIN_ROOT:-}" ]; then
+    plugin_root=$FORGE_LEDGER_PLUGIN_ROOT
+else
+    plugin_root=$(CDPATH='' cd -- "$hook_dir/../forge-ledger/plugins/forge-ledger" && pwd)
+fi
+exec sh "$plugin_root/scripts/py.sh" "$plugin_root/ledger/trailers.py" commit-msg "$@"

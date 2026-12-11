@@ -1,0 +1,16 @@
+#!/bin/sh
+# 활성 작업이 있으면 커밋 메시지에 Work:/Doc: 트레일러를 자동으로 넣는다.
+# 활성 작업 파일이 없으면 파이썬을 띄우지 않고 끝내며, 어떤 실패도 커밋을 막지 않는다.
+case "${2:-}" in
+merge | commit | squash) exit 0 ;;
+esac
+active_file=$(git rev-parse --git-path forge-ledger/active-work.json 2>/dev/null) || exit 0
+[ -f "$active_file" ] || exit 0
+hook_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || exit 0
+if [ -n "${FORGE_LEDGER_PLUGIN_ROOT:-}" ]; then
+    plugin_root=$FORGE_LEDGER_PLUGIN_ROOT
+else
+    plugin_root=$(CDPATH='' cd -- "$hook_dir/../forge-ledger/plugins/forge-ledger" 2>/dev/null && pwd) || exit 0
+fi
+sh "$plugin_root/scripts/py.sh" "$plugin_root/ledger/trailers.py" prepare-commit-msg "$@" || true
+exit 0
