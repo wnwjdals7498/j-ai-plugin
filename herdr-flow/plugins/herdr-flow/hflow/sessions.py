@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -81,6 +82,19 @@ class SessionBackend:
 
 
 # ---- headless ---------------------------------------------------------------------------
+
+def split_command(text):
+    """`HEADLESS_COMMAND` 문자열을 인자 목록으로. `["python", "fake.py"]` 같은 JSON 배열을 권장한다(Windows 경로의 역슬래시 때문)."""
+    text = text.strip()
+    if text.startswith('['):
+        value = json.loads(text)
+        if not isinstance(value, list) or not all(isinstance(x, str) for x in value) or not value:
+            raise ValueError('HEADLESS_COMMAND JSON은 비어 있지 않은 문자열 배열이어야 한다')
+        return value
+    if os.name == 'nt':
+        return [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in '"\'' else t for t in shlex.split(text, posix=False)]
+    return shlex.split(text)
+
 
 def _plugin_root():
     return Path(__file__).resolve().parent.parent
@@ -166,7 +180,7 @@ class HeadlessBackend(SessionBackend):
         """실행할 (argv, 환경 변경). 훅이 로드되도록 `--plugin-dir`을 준다(`--bare`는 훅을 끄므로 쓰지 않는다)."""
         env_changes, argv = models.launch_spec(spec.config) if spec.config else ({}, ['claude'])
         if self.command:
-            argv = shlex.split(self.command, posix=(os.name != 'nt'))
+            argv = split_command(self.command)
         argv = list(argv) + ['-p', '--output-format', 'stream-json', '--verbose', '--model', spec.model,
                              '--plugin-dir', str(self.plugin_root)] + list(spec.extra_args)
         return argv, env_changes

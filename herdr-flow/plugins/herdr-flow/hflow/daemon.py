@@ -504,14 +504,15 @@ class Daemon:
     def _assign(self):
         free = self.p['MAX_WORKERS'] - self._live_subs()
         waiting = {}
-        if free > 0:
+        ready = self.q.ready_tasks() if free > 0 else []
+        if ready:
             try:
                 tiers = self.picker.tiers()
             except Exception as exc:
                 self._error('모델 설정을 읽지 못했다: %s' % exc)
                 return
             static_avoid = self._unassignable()
-            for task in self.q.ready_tasks():
+            for task in ready:
                 if free <= 0:
                     break
                 tid = task['task_id']
