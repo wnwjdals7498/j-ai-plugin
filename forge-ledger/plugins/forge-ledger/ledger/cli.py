@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Mapping, NoReturn, Optional
 
-from ledger import flows, oscompat, privacy, proc, work
+from ledger import flows, oscompat, privacy, proc, trailers, work
 from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
 from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
@@ -183,11 +183,28 @@ def _run_shell(command: str, cwd: Path) -> int:
     return done.returncode if done.returncode >= 0 else 128 - done.returncode
 
 
+def _sync_active_work(here: Path, code: str, *, clear: bool) -> None:
+    try:
+        if clear:
+            trailers.clear_active_work(here, code)
+        else:
+            trailers.save_active_work(here, code)
+    except (trailers.ActiveWorkError, OSError) as exc:
+        action = "삭제" if clear else "저장"
+        print(f"경고: 활성 작업 {action} 실패 ({exc})", file=sys.stderr)
+        if not clear:
+            try:
+                trailers.remove_active_work(here)
+            except (trailers.ActiveWorkError, OSError):
+                print("경고: 이전 활성 작업을 지우지 못해 이전 작업이 남아 있을 수 있습니다", file=sys.stderr)
+
+
 def _run_work(args: argparse.Namespace, client: WorkTracker) -> int:
     now = datetime.now(timezone.utc).astimezone()
     here = Path(args.repo) if args.repo else Path.cwd()
     if args.work_command == "start":
         print(work.start(client, args.code, work.short_host(), now, take=args.take))
+        _sync_active_work(here, args.code, clear=False)
     elif args.work_command == "note":
         print(work.note(client, args.code, args.did, args.next_step, now))
     elif args.work_command == "verify":
@@ -216,6 +233,7 @@ def _run_work(args: argparse.Namespace, client: WorkTracker) -> int:
             reason=args.reason,
         )
         print(message)
+        _sync_active_work(here, args.code, clear=True)
     return 0
 
 
