@@ -23,8 +23,14 @@ from ledger.adapters import (
 LABEL_COLOR = "#6b7280"
 _BREAK_RE = re.compile(r"<br\s*/?>|</p>", re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^>]*>")
-# 작업 항목 본문은 `<h2>` 틀(제목·목록·문단)로 쓰므로 블록 태그가 끝나는 곳도 줄 바꿈으로 본다.
-_BODY_BREAK_RE = re.compile(r"<br\s*/?>|</(?:p|h[1-6]|li|ul|ol|div|blockquote|pre|tr)>", re.IGNORECASE)
+# 작업 항목 본문은 `<h2>` 틀(제목·목록·문단·표)로 쓰므로 블록 태그는 여는 곳도 닫는 곳도 줄 경계로 본다.
+_BODY_BREAK_RE = re.compile(
+    r"<br\s*/?>|</?(?:p|li|ul|ol|div|blockquote|pre|tr|td|th|table|thead|tbody|section|article|h[1-6])\b[^>]*>",
+    re.IGNORECASE,
+)
+# 선행으로 읽지 않는 곳: 제목(절 이름), 코드 블록, 그리고 `차단:`으로 시작하는 코드 조각(예시 문구)
+_BODY_SKIP_RE = re.compile(r"<(h[1-6]|pre)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+_CODE_RE = re.compile(r"<code\b[^>]*>(.*?)</code\s*>", re.IGNORECASE | re.DOTALL)
 _BLOCKER_PREFIX = "차단: "
 _PRIORITIES = ("urgent", "high", "medium", "low", "none")
 
@@ -49,8 +55,14 @@ def _lines(value: str) -> tuple[str, ...]:
     return tuple(html.unescape(_TAG_RE.sub("", _BREAK_RE.sub("\n", value))).split("\n"))
 
 
+def _drop_example_code(match: re.Match[str]) -> str:
+    inner = html.unescape(_TAG_RE.sub("", match.group(1))).strip()
+    return "" if inner.startswith(_BLOCKER_PREFIX.strip()) else match.group(0)
+
+
 def _body_lines(value: str) -> tuple[str, ...]:
-    return tuple(html.unescape(_TAG_RE.sub("", _BODY_BREAK_RE.sub("\n", value))).split("\n"))
+    text = _CODE_RE.sub(_drop_example_code, _BODY_SKIP_RE.sub("\n", value))
+    return tuple(html.unescape(_TAG_RE.sub("", _BODY_BREAK_RE.sub("\n", text))).split("\n"))
 
 
 def body_blocker_keys(description_html: str) -> tuple[str, ...]:
@@ -74,13 +86,16 @@ def item_priority(item: Mapping[str, Any]) -> str:
 
 
 def _relation_ids(value: object) -> list[str]:
-    """관계 응답 한 키의 값에서 상대 작업 항목 id를 뽑는다. 문자열 id와 `{"id": ...}` 항목을 모두 받는다."""
+    """관계 응답 한 키의 값에서 상대 작업 항목 id를 뽑는다. 문자열 id와 객체 항목을 모두 받는다.
+
+    객체의 `id`는 관계 행 자신의 id일 수 있으므로 상대 항목을 가리키는 `related_issue`·`issue_id`를 먼저 본다.
+    """
     if not isinstance(value, list):
         return []
     found: list[str] = []
     for entry in value:
         if isinstance(entry, Mapping):
-            entry = entry.get("id") or entry.get("issue_id") or entry.get("related_issue")
+            entry = entry.get("related_issue") or entry.get("issue_id") or entry.get("id")
         if isinstance(entry, str) and entry and entry not in found:
             found.append(entry)
     return found
@@ -99,6 +114,10 @@ def plane_item_ref(project_id: str, item: Mapping[str, Any], code: str = "") -> 
     )
 
 
+def _state_kinds(states: Sequence[Mapping[str, Any]]) -> dict[str, Optional[StateKind]]:
+    return {str(s["id"]): state_kind(str(s.get("group", ""))) for s in states}
+
+
 def _by_source(items: Sequence[Mapping[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
     found: dict[str, list[Mapping[str, Any]]] = {}
     for item in items:
@@ -115,20 +134,35 @@ def _by_code(prefix: str, items: Sequence[Mapping[str, Any]]) -> dict[str, Mappi
     return {f"{prefix}-{item['sequence_id']}": item for item in items if item.get("sequence_id")}
 
 
+def _body_entries(
+    keys: Sequence[str],
+    by_source: Mapping[str, Sequence[Mapping[str, Any]]],
+    by_code: Mapping[str, Mapping[str, Any]],
+    states: Mapping[str, Optional[StateKind]],
+) -> list[tuple[Optional[str], Blocker]]:
+    """`차단:` 키를 항목으로 풀어 (항목 id, 선행)으로 만든다. 이전 원천 키를 먼저, 없으면 작업 코드로 찾는다.
+
+    항목을 하나로 정하지 못하면 id는 `None`이고 상태는 알 수 없다.
+    """
+    found: list[tuple[Optional[str], Blocker]] = []
+    for key in keys:
+        matches = list(by_source.get(key, ())) if key else []
+        if not matches and key in by_code:
+            matches = [by_code[key]]
+        if len(matches) == 1:
+            found.append((str(matches[0]["id"]), Blocker(key, states.get(str(matches[0].get("state"))))))
+        else:
+            found.append((None, Blocker(key, None)))
+    return found
+
+
 def _body_blockers(
     keys: Sequence[str],
     by_source: Mapping[str, Sequence[Mapping[str, Any]]],
     by_code: Mapping[str, Mapping[str, Any]],
     states: Mapping[str, Optional[StateKind]],
 ) -> tuple[Blocker, ...]:
-    """`차단:` 키를 항목으로 풀어 상태를 붙인다. 이전 원천 키를 먼저, 없으면 작업 코드로 찾는다."""
-    found = []
-    for key in keys:
-        matches = list(by_source.get(key, ())) if key else []
-        if not matches and key in by_code:
-            matches = [by_code[key]]
-        found.append(Blocker(key, states.get(str(matches[0].get("state"))) if len(matches) == 1 else None))
-    return tuple(found)
+    return tuple(blocker for _, blocker in _body_entries(keys, by_source, by_code, states))
 
 
 class PlaneWorkClient(Protocol):
@@ -154,6 +188,24 @@ class PlaneTracker:
         self.client = client
         # 관계 API가 한 번 실패하면(404·권한 없음 등) 이 실행에서는 다시 부르지 않고 `차단:` 줄만 쓴다.
         self._relations_unavailable = False
+        # 한 번의 실행 안에서 프로젝트별 상태·이미 읽은 항목을 다시 쓴다(선행마다 같은 호출을 되풀이하지 않는다).
+        self._states: dict[str, dict[str, Optional[StateKind]]] = {}
+        self._items: dict[str, dict[str, Mapping[str, Any]]] = {}
+        self._listed: set[str] = set()
+
+    def _states_of(self, project_id: str) -> dict[str, Optional[StateKind]]:
+        if project_id not in self._states:
+            self._states[project_id] = _state_kinds(self.client.list_states(project_id))
+        return self._states[project_id]
+
+    def _all_items(self, project_id: str) -> list[Mapping[str, Any]]:
+        if project_id not in self._listed:
+            self._remember_items(project_id, self.client.list_items(project_id))
+        return list(self._items[project_id].values())
+
+    def _remember_items(self, project_id: str, items: Sequence[Mapping[str, Any]]) -> None:
+        self._items[project_id] = {str(item["id"]): item for item in items}
+        self._listed.add(project_id)
 
     def current_user_id(self) -> str:
         return self.client.whoami_id()
@@ -173,7 +225,9 @@ class PlaneTracker:
 
     def list_active_items(self, project: ProjectInfo) -> list[ActiveItem]:
         items = self.client.list_items(project.id)
-        states = {str(s["id"]): state_kind(str(s.get("group", ""))) for s in self.client.list_states(project.id)}
+        states = _state_kinds(self.client.list_states(project.id))
+        self._remember_items(project.id, items)
+        self._states[project.id] = states
         labels = {str(label["id"]): str(label["name"]) for label in self.client.list_labels(project.id)}
         parents = {str(item.get("parent")) for item in items if item.get("parent")}
         by_source = _by_source(items)
@@ -198,47 +252,56 @@ class PlaneTracker:
             )
         return result
 
-    def relation_blockers(self, item: ItemRef) -> tuple[Blocker, ...]:
+    def _relation_entries(self, item: ItemRef) -> list[tuple[str, Blocker]]:
+        """관계 API의 `blocked_by`를 (상대 항목 id, 선행)으로. 읽지 못하면 이 실행에서는 관계를 쓰지 않는다."""
         fetch = getattr(self.client, "list_relations", None)  # 옛 가짜 객체에는 관계 조회가 없다
         if fetch is None or self._relations_unavailable:
-            return ()
+            return []
         try:
             ids = _relation_ids(fetch(item.project_id, item.id).get("blocked_by"))
+            states = self._states_of(item.project_id) if ids else {}
         except ServiceError:
             self._relations_unavailable = True
-            return ()
-        if not ids:
-            return ()
-        states = {str(s["id"]): state_kind(str(s.get("group", ""))) for s in self.client.list_states(item.project_id)}
+            return []
+        known = self._items.setdefault(item.project_id, {})
         prefix = item.code.rpartition("-")[0]
-        blockers = []
+        entries = []
         for blocker_id in ids:
-            try:
-                found = self.client.get_item(item.project_id, blocker_id)
-            except ServiceError:
-                blockers.append(Blocker(blocker_id, None))  # 상태를 읽지 못하면 끝나지 않은 것으로 본다
-                continue
+            found = known.get(blocker_id)
+            if found is None:
+                try:
+                    found = known[blocker_id] = self.client.get_item(item.project_id, blocker_id)
+                except ServiceError:
+                    entries.append((blocker_id, Blocker(blocker_id, None)))  # 읽지 못하면 끝나지 않은 것으로 본다
+                    continue
             sequence = found.get("sequence_id")
             ref = f"{prefix}-{sequence}" if prefix and sequence else blocker_id
-            blockers.append(Blocker(ref, states.get(str(found.get("state")))))
-        return tuple(blockers)
+            entries.append((blocker_id, Blocker(ref, states.get(str(found.get("state"))))))
+        return entries
+
+    def relation_blockers(self, item: ItemRef) -> tuple[Blocker, ...]:
+        return tuple(blocker for _, blocker in self._relation_entries(item))
 
     def item_blockers(self, item: ItemRef) -> Optional[tuple[Blocker, ...]]:
         handle = item.handle if isinstance(item.handle, Mapping) else {}
         keys = body_blocker_keys(str(handle.get("description_html", "")))
-        found: list[Blocker] = []
+        entries: list[tuple[Optional[str], Blocker]] = []
         if keys:
-            states = {
-                str(s["id"]): state_kind(str(s.get("group", ""))) for s in self.client.list_states(item.project_id)
-            }
-            items = self.client.list_items(item.project_id)
+            items = self._all_items(item.project_id)
             prefix = item.code.rpartition("-")[0]
-            found.extend(_body_blockers(keys, _by_source(items), _by_code(prefix, items), states))
-        known = {b.ref for b in found}
-        extra = [b for b in self.relation_blockers(item) if b.ref not in known]
-        if not keys and not extra:
-            return None
-        return (*found, *extra)
+            entries.extend(
+                _body_entries(keys, _by_source(items), _by_code(prefix, items), self._states_of(item.project_id))
+            )
+        entries.extend(self._relation_entries(item))
+        merged: list[Blocker] = []
+        seen: set[str] = set()
+        for blocker_id, blocker in entries:  # 같은 항목은 본문 키와 관계가 달라도 한 번만 센다
+            if blocker_id is not None:
+                if blocker_id in seen:
+                    continue
+                seen.add(blocker_id)
+            merged.append(blocker)
+        return tuple(merged) if merged else None
 
     def list_comments(self, item: ItemRef) -> list[Comment]:
         return [

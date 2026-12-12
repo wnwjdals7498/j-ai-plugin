@@ -271,6 +271,100 @@ class PlaneTrackerTest(unittest.TestCase):
         )
         self.assertIsNone(self.tracker.item_blockers(self.tracker.find_item(self.code(self.make("홀로")))))
 
+    def test_relation_state_failure_falls_back_to_body_blockers(self):
+        done = self.make("완료", state="completed")
+        open_ = self.make("진행", state="started")
+        item = self.make("후행", state="unstarted", description=f"<p>차단: {self.code(done)}</p>")
+        self._relations(item, open_)
+        ref = self.tracker.find_item(self.code(item))
+        self.client.fail_on["list_states"] = ServiceError("HTTP 503")
+        self.assertEqual(self.tracker.relation_blockers(ref), ())  # 예외로 중단하지 않는다
+        self.client.fail_on.clear()
+        self.assertEqual(self.tracker.item_blockers(ref), (Blocker(self.code(done), "completed"),))
+
+    def test_item_blockers_reads_each_thing_once(self):
+        done = self.make("완료", state="completed")
+        open_ = self.make("진행", state="started")
+        item = self.make("후행", state="unstarted", description=f"<p>차단: {self.code(done)}</p>")
+        self._relations(item, open_)
+        ref = self.tracker.find_item(self.code(item))
+        self.client.calls.clear()
+        self.tracker.item_blockers(ref)
+        names = [c[0] for c in self.client.calls]
+        self.assertEqual(names.count("list_states"), 1)
+        self.assertEqual(names.count("list_items"), 1)
+        self.assertEqual(names.count("get_item"), 0)  # 목록으로 읽은 선행은 다시 읽지 않는다
+        self.assertEqual(names.count("list_relations"), 1)
+
+    def test_relations_of_several_items_share_states_and_blocker_reads(self):
+        blocker = self.make("선행", state="started")
+        first = self.make("a", state="unstarted")
+        second = self.make("b", state="unstarted")
+        self._relations(first, blocker)
+        self._relations(second, blocker)
+        refs = [self.tracker.find_item(self.code(i)) for i in (first, second)]
+        self.client.calls.clear()
+        for ref in refs:
+            self.assertEqual(self.tracker.relation_blockers(ref), (Blocker(self.code(blocker), "started"),))
+        names = [c[0] for c in self.client.calls]
+        self.assertEqual((names.count("list_states"), names.count("get_item")), (1, 1))
+
+    def test_active_listing_primes_the_cache_for_relations(self):
+        blocker = self.make("선행", state="started")
+        item = self.make("후행", state="unstarted")
+        self._relations(item, blocker)
+        self.tracker.list_active_items(self.project)
+        self.client.calls.clear()
+        self.assertEqual(
+            self.tracker.relation_blockers(self.tracker.find_item(self.code(item))),
+            (Blocker(self.code(blocker), "started"),),
+        )
+        self.assertEqual([c[0] for c in self.client.calls if c[0] in ("list_states", "get_item")], [])
+
+    def test_relation_object_entries_point_at_the_related_item_not_the_relation_row(self):
+        open_ = self.make("진행", state="started")
+        item = self.make("후행", state="unstarted")
+        self._relations(item, {"id": "relation-row-1", "related_issue": open_})
+        self._relations(item, {"id": "relation-row-2", "issue_id": open_})
+        ref = self.tracker.find_item(self.code(item))
+        self.assertEqual(self.tracker.relation_blockers(ref), (Blocker(self.code(open_), "started"),))
+        from ledger.plane_tracker import _relation_ids
+
+        self.assertEqual(_relation_ids([{"id": "row", "related_issue": "item"}]), ["item"])
+        self.assertEqual(_relation_ids([{"id": "row", "issue_id": "item"}]), ["item"])
+        self.assertEqual(_relation_ids([{"id": "only"}, "plain"]), ["only", "plain"])
+
+    def test_item_blockers_dedupes_the_same_item_by_id(self):
+        source = self.make("선행", state="started")
+        self.store(source).update(external_source=MIGRATION_SOURCE, external_id="pmt:1")
+        item = self.make("후행", state="unstarted", description=f"<p>차단: pmt:1, {self.code(source)}</p>")
+        self._relations(item, source)  # 같은 항목을 본문 키 두 개와 관계가 모두 가리킨다
+        ref = self.tracker.find_item(self.code(item))
+        self.assertEqual(self.tracker.item_blockers(ref), (Blocker("pmt:1", "started"),))
+
+    def test_blocker_line_ignores_headings_code_and_finds_nested_blocks(self):
+        done = self.make("완료", state="completed")
+        key = self.code(done)
+        found = (Blocker(key, "completed"),)
+        cases = {
+            "중첩 목록": f"<ul><li>상위<ul><li>차단: {key}</li></ul></li></ul>",
+            "div 안 문단": f"<div>소개<p>차단: {key}</p></div>",
+            "표 셀": f"<table><tr><td>선행</td><td>차단: {key}</td></tr></table>",
+            "인라인 코드 안의 키": f"<p>차단: <code>{key}</code></p>",
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.active(self.make("후행 " + name, description=body)).blockers, found)
+        ignored = {
+            "코드 블록": f"<pre><code>차단: {key}</code></pre>",
+            "인라인 코드 예시": f"<p>예: <code>차단: {key}</code></p>",
+            "절 제목": "<h2>차단: 정책 설명</h2><p>본문</p>",
+            "코드 블록 속 둘째 줄": f"<pre>예시\n차단: {key}</pre>",
+        }
+        for name, body in ignored.items():
+            with self.subTest(name):
+                self.assertIsNone(self.active(self.make("무시 " + name, description=body)).blockers)
+
     def test_real_fixture_work_comments(self):
         snapshot, expected = require_fixture(self, "work_comments")
         tracker, records = PlaneTracker(ReplayPlane(snapshot)), 0

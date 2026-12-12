@@ -210,7 +210,8 @@ def _doc_watch(settings: RepoSettings, env: Mapping[str, str]) -> Optional[DocWa
         return None
 
 
-def _git_out(path: Path, *args: str) -> Optional[str]:
+def _git_run(path: Path, *args: str) -> Optional[tuple[int, str]]:
+    """git을 실행해 (종료 코드, 표준 출력)을 돌려준다. 실행하지 못하면 `None`이다."""
     try:
         proc = subprocess.run(  # nosec B603 B607 # 고정 git 명령(shell=False)
             ["git", *args],
@@ -218,11 +219,36 @@ def _git_out(path: Path, *args: str) -> Optional[str]:
             capture_output=True,
             text=True,
             encoding=oscompat.text_encoding(),
+            errors="replace",
             check=False,
         )
     except OSError:
         return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
+    return proc.returncode, proc.stdout.strip()
+
+
+def _git_out(path: Path, *args: str) -> Optional[str]:
+    done = _git_run(path, *args)
+    return done[1] if done is not None and done[0] == 0 else None
+
+
+def _git_pushed(path: Path, head: str, branch: Optional[str]) -> Optional[bool]:
+    """로컬 HEAD가 원격에 올라갔는가. 확인하지 못하면 `None`이다.
+
+    업스트림이 있으면 그것에 들어 있는지를 본다. 없으면 같은 이름의 원격 추적 브랜치에 들어 있는지를 본다
+    (다른 브랜치에서 갈라져 나왔을 뿐인 새 브랜치를 올라간 것으로 보지 않는다). 브랜치 이름이 없는
+    detached HEAD는 어떤 원격 추적 브랜치든 들어 있으면 올라간 것으로 본다.
+    """
+    pattern = "refs/remotes"
+    if branch is not None:
+        if _git_out(path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"):
+            ancestor = _git_run(path, "merge-base", "--is-ancestor", head, "@{u}")
+            return {0: True, 1: False}.get(ancestor[0]) if ancestor is not None else None
+        pattern = f"refs/remotes/*/{branch}"
+    found = _git_run(path, "for-each-ref", "--contains", head, "--format=%(refname)", pattern)
+    if found is None or found[0] != 0:
+        return None
+    return bool(found[1])
 
 
 def _git_state(path: Path) -> Optional[work.GitState]:
@@ -230,9 +256,9 @@ def _git_state(path: Path) -> Optional[work.GitState]:
     head = _git_out(path, "rev-parse", "--verify", "HEAD")
     if not head:
         return None
-    branch = _git_out(path, "rev-parse", "--abbrev-ref", "HEAD")
-    remotes = _git_out(path, "branch", "-r", "--contains", head)
-    return work.GitState(branch if branch and branch != "HEAD" else "(detached)", head, bool(remotes))
+    named = _git_out(path, "rev-parse", "--abbrev-ref", "HEAD")
+    branch = named if named and named != "HEAD" else None
+    return work.GitState(branch or "(detached)", head, _git_pushed(path, head, branch))
 
 
 def _run_work(args: argparse.Namespace, client: WorkTracker, docs: Optional[DocWatch] = None) -> int:

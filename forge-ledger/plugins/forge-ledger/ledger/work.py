@@ -145,10 +145,10 @@ def _changed_docs(docs: DocWatch, pins: list[DocPin]) -> tuple[dict[str, int], l
     return changed, failed
 
 
-def _doc_warnings(docs: Optional[DocWatch], pins: list[DocPin]) -> list[str]:
-    """D8: 고정한 문서 본문이 바뀌었으면 알린다. 막지는 않는다."""
+def _doc_warnings(docs: Optional[DocWatch], pins: list[DocPin]) -> tuple[list[str], frozenset[str]]:
+    """D8: 고정한 문서 본문이 바뀌었으면 알린다. 막지는 않는다. 두 번째 값은 조회하지 못한 문서다."""
     if docs is None or not pins:
-        return []
+        return [], frozenset()
     changed, failed = _changed_docs(docs, pins)
     by_id = {pin.url_id: pin for pin in pins}
     lines = [
@@ -156,15 +156,19 @@ def _doc_warnings(docs: Optional[DocWatch], pins: list[DocPin]) -> list[str]:
         for url_id, revision in changed.items()
     ]
     lines.extend(f"경고: 고정 문서를 확인하지 못함: {url_id}" for url_id in failed)
-    return lines
+    return lines, frozenset(failed)
 
 
-def _stamp_warnings(docs: Optional[DocWatch], pins: list[DocPin], head: str, code: str) -> list[str]:
-    """10단계 `doc stamp`가 빠진 고정 문서를 알린다. 막지는 않는다."""
+def _stamp_warnings(
+    docs: Optional[DocWatch], pins: list[DocPin], head: str, code: str, skip: frozenset[str] = frozenset()
+) -> list[str]:
+    """10단계 `doc stamp`가 빠진 고정 문서를 알린다. 막지는 않는다. `skip`은 이미 조회에 실패한 문서다."""
     if docs is None or not pins or not head:
         return []
     lines = []
     for pin in pins:
+        if pin.url_id in skip:
+            continue
         try:
             stamped = docs.has_stamp(pin.url_id, head, code)
         except ServiceError:
@@ -243,7 +247,9 @@ def _require_free(item: ItemRef, records: list[_Record], me: str, now: datetime,
         return
     owner = ", ".join(assignees)
     active = _active(records)
-    if not active:
+    # 하트비트(`[진행]`·`[인계]`·`[검증]`)는 유효한 `[착수]`가 있을 때만 점유를 늘린다. `[종료]` 뒤에 남은
+    # 하트비트만으로는 점유 중이 아니다.
+    if not any(record.kind == "착수" for record in active):
         if any(record.kind == "종료" for record in records) or take:
             return
         raise WorkError(f"점유 중: {owner} 작업 기록 없음 (--take로 넘겨받을 수 있음)")
@@ -314,18 +320,18 @@ def start(t: WorkTracker, code: str, host: str, now: datetime, take: bool = Fals
 
 @dataclass(frozen=True)
 class GitState:
-    """인계 시점의 작업 브랜치 상태. `pushed`는 로컬 HEAD가 어떤 원격 추적 브랜치에 들어 있는가다."""
+    """인계 시점의 작업 브랜치 상태. `pushed`는 로컬 HEAD가 원격에 올라갔는가이고, 확인하지 못했으면 `None`이다."""
 
     branch: str
     head: str
-    pushed: bool
+    pushed: Optional[bool]
 
 
 def note(t: WorkTracker, code: str, did: str, next_: str, now: datetime, git: Optional[GitState] = None) -> str:
     """인계 메모를 남긴다. 기록 시각은 댓글의 작성 시각이라 `now`는 본문에 넣지 않는다.
 
-    `git`이 있으면 둘째 줄에 `branch=<브랜치> head=<7자> pushed=<yes|no>`를 적는다. 첫 줄은 그대로라 옛 플러그인도
-    같은 인계로 읽는다. 아직 push하지 않았으면 경고한다.
+    `git`이 있으면 둘째 줄에 `branch=<브랜치> head=<7자> pushed=<yes|no|unknown>`을 적는다. 첫 줄은 그대로라 옛
+    플러그인도 같은 인계로 읽는다. push하지 않았거나 확인하지 못했으면 경고한다.
     """
     values = {"did": _line("did", did), "next": _line("next", next_)}
     for name, value in values.items():
@@ -334,9 +340,13 @@ def note(t: WorkTracker, code: str, did: str, next_: str, now: datetime, git: Op
     lines = [f"[인계] did: {values['did']} / next: {values['next']}"]
     if git is not None:
         short = _line("head", git.head)[:7]
-        lines.append(f"branch={_line('branch', git.branch)} head={short} pushed={'yes' if git.pushed else 'no'}")
+        pushed = "unknown" if git.pushed is None else "yes" if git.pushed else "no"
+        lines.append(f"branch={_line('branch', git.branch)} head={short} pushed={pushed}")
     item = t.find_item(code)
     _post(t, item, *lines)
+    if git is not None and git.pushed is None:
+        warning = "경고: push 여부를 확인하지 못함. 다른 컴퓨터가 이어받으려면 push했는지 확인하세요"
+        return _with_warnings(f"인계 기록: {code}", [warning])
     if git is not None and not git.pushed:
         warning = f"경고: 미푸시 인계: 로컬 {git.head[:7]}이(가) 원격 추적 브랜치에 없음. 다른 컴퓨터가 이어받으려면 push하세요"
         return _with_warnings(f"인계 기록: {code}", [warning])
@@ -366,7 +376,7 @@ def verify(
     message = f"검증 기록: {code} head={short} exit={exit_code}"
     if docs is None:
         return message
-    return _with_warnings(message, _doc_warnings(docs, _pins(t.list_comments(item))))
+    return _with_warnings(message, _doc_warnings(docs, _pins(t.list_comments(item)))[0])
 
 
 def _is_verified(records: list[_Record], head: str) -> bool:
@@ -497,9 +507,9 @@ def end(
     if docs is None:
         return message
     pins = _pins(comments)
-    warnings = _doc_warnings(docs, pins)
+    warnings, failed = _doc_warnings(docs, pins)
     if mode == "done":
-        warnings.extend(_stamp_warnings(docs, pins, head, code))
+        warnings.extend(_stamp_warnings(docs, pins, head, code, failed))
     return _with_warnings(message, warnings)
 
 
@@ -548,9 +558,11 @@ def render_next(
         line = f"- {title}{_priority_suffix(item)} · 담당: {owner} · 인계: {handoff}"
         pins = _pins(comments)
         if pins:
-            changed = _changed_docs(docs, pins)[0] if docs is not None else {}
+            changed, failed = _changed_docs(docs, pins) if docs is not None else ({}, [])
             shown = ", ".join(
-                f"{pin.url_id}@{pin.revision}" + (f"(변경됨 → @{changed[pin.url_id]})" if pin.url_id in changed else "")
+                f"{pin.url_id}@{pin.revision}"
+                + (f"(변경됨 → @{changed[pin.url_id]})" if pin.url_id in changed else "")
+                + ("(확인 실패)" if pin.url_id in failed else "")
                 for pin in pins
             )
             line += f" · 문서: {shown}"

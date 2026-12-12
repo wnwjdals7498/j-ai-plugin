@@ -11,7 +11,7 @@ from ledger.errors import OutlineError
 from ledger.flows import SecretFound
 from ledger.gitea import GiteaClient, GiteaSettings
 from ledger.gitlab import GitLabClient, GitLabSettings
-from ledger.outline import OutlineClient
+from ledger.outline import OutlineClient, OutlineDoc
 from ledger.outline_documents import OutlineDocuments
 from ledger.plane import PlaneClient, PlaneSettings
 from ledger.plane_documents import PlaneDocuments
@@ -69,20 +69,28 @@ def make_outline(settings: RepoSettings, env: Mapping[str, str]) -> OutlineDocum
 
 
 class OutlineDocWatch:
-    """`work`가 고정 문서의 현재 버전과 `[반영]` 기록을 읽는 Outline 어댑터(읽기 전용)."""
+    """`work`가 고정 문서의 현재 버전과 `[반영]` 기록을 읽는 Outline 어댑터(읽기 전용).
+
+    한 번의 실행 안에서 문서를 한 번만 읽도록 문서별로 기억한다(`latest`와 `has_stamp`가 같은 문서를 다시 읽지 않는다).
+    """
 
     def __init__(self, client: OutlineClient) -> None:
         self._client = client
+        self._docs: dict[str, OutlineDoc] = {}
+
+    def _doc(self, doc_id: str) -> OutlineDoc:
+        if doc_id not in self._docs:
+            self._docs[doc_id] = self._client.get_document(doc_id)
+        return self._docs[doc_id]
 
     def latest(self, doc_id: str) -> tuple[int, str]:
-        doc = self._client.get_document(doc_id)
+        doc = self._doc(doc_id)
         return doc.revision, doc.sha256
 
     def has_stamp(self, doc_id: str, commit: str, work_code: str) -> bool:
         # `ledger doc stamp`가 남기는 `[반영] <커밋 7자> <작업 코드> (<urlId>@<rev>)` 줄과 같은 머리말이다.
         head = f"[반영] {commit.strip().lower()[:7]} {work_code} ("
-        doc = self._client.get_document(doc_id)
-        return any(c.text.strip().startswith(head) for c in self._client.list_comments(doc.id))
+        return any(c.text.strip().startswith(head) for c in self._client.list_comments(self._doc(doc_id).id))
 
 
 def make_doc_watch(settings: RepoSettings, env: Mapping[str, str]) -> Optional[DocWatch]:

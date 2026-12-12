@@ -24,7 +24,7 @@ from ledger.factory import OutlineDocWatch, make_doc_watch
 from ledger.outline import OutlineClient
 from ledger.outline_documents import OutlineDocuments
 from tests.fakes import FakePlane, FakePlaneServer
-from tests.outline_fakes import COLLECTION_NAME, TOKEN, FakeOpener, FakeOutline
+from tests.outline_fakes import COLLECTION_NAME, TOKEN, FakeOpener, FakeOutline, FakeOutlineServer
 from tests.fixtures_replay import ReplayPlane, require_fixture, require_synthetic_fixture
 from tests.platform_support import posix_only, state_env
 
@@ -875,10 +875,57 @@ class WorkCliTest(unittest.TestCase):
         )
 
     def test_note_is_pushed_when_a_remote_tracking_branch_contains_head(self) -> None:
-        self._git("update-ref", "refs/remotes/origin/main", self.head)
+        branch = self._git("rev-parse", "--abbrev-ref", "HEAD")
+        self._git("update-ref", f"refs/remotes/origin/{branch}", self.head)
         code, out, err = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
         self.assertEqual((code, out.strip()), (0, "인계 기록: FL-1"), err)
         self.assertIn(f"head={self.head[:7]} pushed=yes</p>", self._comments()[0])
+
+    def test_new_branch_forked_from_a_pushed_branch_is_not_pushed(self) -> None:
+        self._git("update-ref", "refs/remotes/origin/main", self.head)
+        self._git("checkout", "--quiet", "-b", "feat/new")  # 올라간 커밋에서 갈라졌을 뿐 push하지 않았다
+        code, out, err = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
+        self.assertEqual(code, 0, err)
+        self.assertIn("경고: 미푸시 인계", out)
+        self.assertIn("pushed=no</p>", self._comments()[0])
+
+    def test_remote_that_is_not_the_upstream_does_not_count_as_pushed(self) -> None:
+        self._git("checkout", "--quiet", "-b", "feat/up")
+        self._git("update-ref", "refs/remotes/origin/feat/up", self.head)
+        self._git("config", "branch.feat/up.remote", "origin")
+        self._git("config", "branch.feat/up.merge", "refs/heads/feat/up")
+        self._git(
+            "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "n"
+        )
+        self._git("update-ref", "refs/remotes/backup/other", self._git("rev-parse", "HEAD"))  # 업스트림이 아닌 원격
+        code, out, err = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
+        self.assertEqual(code, 0, err)
+        self.assertIn("pushed=no</p>", self._comments()[0])
+        self.assertIn("경고: 미푸시 인계", out)
+
+    def test_upstream_decides_pushed(self) -> None:
+        self._git("checkout", "--quiet", "-b", "feat/up")
+        self._git("update-ref", "refs/remotes/origin/feat/up", self.head)
+        self._git("config", "branch.feat/up.remote", "origin")
+        self._git("config", "branch.feat/up.merge", "refs/heads/feat/up")
+        code, out, err = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
+        self.assertEqual((code, out.strip()), (0, "인계 기록: FL-1"), err)
+        self.assertIn("pushed=yes</p>", self._comments()[0])
+
+    def test_unconfirmed_push_state_is_unknown_not_unpushed(self) -> None:
+        from ledger import cli
+
+        real = cli._git_run
+
+        def failing(path: Path, *args: str) -> Any:
+            return None if args and args[0] == "for-each-ref" else real(path, *args)
+
+        with patch.object(cli, "_git_run", failing):
+            code, out, err = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
+        self.assertEqual(code, 0, err)
+        self.assertIn("pushed=unknown</p>", self._comments()[0])
+        self.assertIn("경고: push 여부를 확인하지 못함", out)
+        self.assertNotIn("미푸시", out)
 
     def test_note_outside_git_keeps_the_single_line(self) -> None:
         self.repo = self.repo.parent / "plain"
@@ -960,6 +1007,45 @@ class ProgressHeartbeatTest(unittest.TestCase):
         work.end(self.w, "FL-1", "pause", self.t.now, "", host="alpha")
         self.assertEqual(self.t.group(), "unstarted")
         self.assertEqual(work._active(work._records(self.w, self.w.find_item("FL-1"))), [])
+
+    def _paused_by_other(self) -> None:
+        """다른 사람이 착수했다가 `--pause`로 끝냈다. 담당자는 그대로 남는다."""
+        self.t.assign(OTHER)
+        start_id = self.t.add("[착수] beta 2026-11-26T11:00:00+00:00", NOW - timedelta(minutes=50), comment_id="s1")
+        self.t.add(f"[종료] pause ref={start_id}", NOW - timedelta(minutes=40), comment_id="e1")
+
+    def test_heartbeat_after_end_does_not_lock_a_new_start(self) -> None:
+        for text in (
+            f"[진행] beta 문서 수정 {URL_ID}@5",
+            "[인계] did: a / next: b",
+            "[검증] head=aaaaaaa exit=0 cmd=x",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self._paused_by_other()
+                self.t.add(text, NOW - timedelta(minutes=2), actor=ME)
+                self.assertEqual(work.start(self.w, "FL-1", "alpha", NOW), "착수: FL-1 (alpha)")
+                self.assertEqual(self.t.item()["assignees"], [ME])
+
+    def test_heartbeat_after_end_does_not_lock_take_either(self) -> None:
+        self._paused_by_other()
+        self.t.add(f"[진행] beta 문서 수정 {URL_ID}@5", NOW - timedelta(minutes=2), actor=ME)
+        self.assertEqual(work.start(self.w, "FL-1", "alpha", NOW, take=True), "착수: FL-1 (alpha)")
+
+    def test_heartbeat_without_any_start_needs_take_but_does_not_lock(self) -> None:
+        self.t.assign(OTHER)
+        self.t.add(f"[진행] beta 문서 수정 {URL_ID}@5", NOW - timedelta(minutes=2))
+        with self.assertRaisesRegex(work.WorkError, "점유 중: user-2 작업 기록 없음.*--take"):
+            work.start(self.w, "FL-1", "alpha", NOW)
+        self.assertEqual(self.t.writes(), [])
+        self.assertEqual(work.start(self.w, "FL-1", "alpha", NOW, take=True), "착수: FL-1 (alpha)")
+
+    def test_heartbeat_with_an_active_start_still_extends_the_claim(self) -> None:
+        self.t.assign(OTHER)
+        self.t.add("[착수] beta 2026-11-26T11:00:00+00:00", NOW - timedelta(minutes=50))
+        self.t.add(f"[진행] beta 문서 수정 {URL_ID}@5", NOW - timedelta(minutes=2))
+        with self.assertRaisesRegex(work.WorkError, "점유 중: user-2 2분 전$"):
+            work.start(self.w, "FL-1", "alpha", NOW, take=True)
 
     def test_old_plugin_pattern_ignores_the_progress_record(self) -> None:
         old = re.compile(r"\[(착수 취소|착수|인계|검증|종료)\] (.*)")
@@ -1048,9 +1134,28 @@ class PinnedDocWarningTest(unittest.TestCase):
         )
         self.assertEqual(out, "종료: FL-1 (done)")
 
-    def test_same_revision_is_silent(self) -> None:
+    def test_warning_needs_both_a_newer_revision_and_a_different_body(self) -> None:
+        cases = {
+            (5, SHA_A): False,  # 같은 판
+            (5, SHA_B): False,  # revision이 같으면 본문이 달라 보여도 최신 판이 아니다
+            (4, SHA_B): False,  # 더 낮은 revision
+            (6, SHA_A): False,  # 본문 같음
+            (6, SHA_B): True,
+        }
+        for version, warns in cases.items():
+            with self.subTest(version=version):
+                self.docs.versions[URL_ID] = version
+                self.assertEqual("경고: 고정 문서 변경됨" in self._verify(), warns)
+                self.assertEqual("변경됨" in self._next(), warns)
+
+    def test_next_marks_documents_that_could_not_be_checked(self) -> None:
+        self.docs.fail = True
+        text = self._next()
+        self.assertIn(f"문서: {URL_ID}@5(확인 실패)", text)
+        self.docs.fail = False
         self.docs.versions[URL_ID] = (5, SHA_A)
-        self.assertNotIn("경고", self._verify())
+        self.assertIn(f"문서: {URL_ID}@5", self._next())
+        self.assertNotIn("확인 실패", self._next())
 
     def test_latest_pin_of_a_document_wins(self) -> None:
         self.t.add(_pin(6, SHA_B), NOW + timedelta(minutes=2), actor=ME)
@@ -1116,6 +1221,15 @@ class DocStampWarningTest(unittest.TestCase):
         self.docs.stamps.add((URL_ID, "aaaaaaa", "FL-1"))
         self.assertEqual(self._done(), "종료: FL-1 (done)")
 
+    def test_an_unreachable_document_is_reported_once_on_end(self) -> None:
+        self.docs.fail = True
+        out = self._done()
+        self.assertEqual(
+            out.splitlines(), ["종료: FL-1 (done)", f"경고: 고정 문서를 확인하지 못함: {URL_ID}"]
+        )  # `[반영]` 확인 실패 경고가 겹치지 않는다
+        self.assertEqual([c for c in self.docs.calls if c[0] == "has_stamp"], [])
+        self.assertEqual(self.t.group(), "completed")
+
     def test_only_done_checks_the_stamp(self) -> None:
         out = work.end(self.w, "FL-1", "pause", NOW + timedelta(minutes=3), "", host="alpha", docs=self.docs)
         self.assertEqual(out, "종료: FL-1 (pause)")
@@ -1164,6 +1278,13 @@ class OutlineDocWatchTest(unittest.TestCase):
         self.assertTrue(self.watch.has_stamp(url_id, merge[:7].upper(), "FL-1"))
         self.assertFalse(self.watch.has_stamp(url_id, merge, "FL-2"))  # 다른 작업
         self.assertFalse(self.watch.has_stamp(url_id, "d" * 40, "FL-1"))  # 다른 커밋
+
+    def test_one_document_is_read_once_for_latest_and_stamp(self) -> None:
+        url_id = str(self.doc["urlId"])
+        self.watch.latest(url_id)
+        self.watch.has_stamp(url_id, "c" * 40, "FL-1")
+        self.assertEqual(len(self.fake.calls("documents.info")), 1)
+        self.assertEqual(len(self.fake.calls("comments.list")), 1)
 
     def test_unknown_document_raises_a_service_error(self) -> None:
         with self.assertRaises(OutlineError):
@@ -1243,6 +1364,20 @@ class PrerequisiteAndPriorityTest(unittest.TestCase):
         self.assertEqual(len(self._next()), work.RELATION_LOOKUPS + 4)
         self.assertEqual(len([c for c in self.t.calls if c[0] == "list_relations"]), work.RELATION_LOOKUPS)
 
+    def test_relation_lookups_with_blockers_reuse_states_and_listed_items(self) -> None:
+        done = [self._item(f"선행{n}", group="completed") for n in range(2)]
+        for n in range(work.RELATION_LOOKUPS + 2):
+            item = self._item(f"후보{n}")
+            for blocker in done:
+                self.t.add_relation(self.t.project_id, item, "blocked_by", blocker)
+        self.t.calls.clear()
+        self.assertEqual(len(self._next()), work.RELATION_LOOKUPS + 2)
+        names = [c[0] for c in self.t.calls]
+        self.assertEqual(names.count("list_relations"), work.RELATION_LOOKUPS)
+        self.assertEqual(names.count("list_states"), 1)  # 목록을 읽을 때 받은 상태를 다시 쓴다
+        self.assertEqual(names.count("get_item"), 0)  # 목록으로 이미 읽은 선행은 다시 읽지 않는다
+        self.assertEqual(names.count("list_items"), 1)
+
     def test_start_warns_about_unfinished_prerequisites_but_starts(self) -> None:
         open_ = self._item("진행", group="started")
         done = self._item("완료", group="completed")
@@ -1259,6 +1394,92 @@ class PrerequisiteAndPriorityTest(unittest.TestCase):
         free = self._item("자유")
         self.assertEqual(work.start(self.w, "FL-2", "alpha", NOW), "착수: FL-2 (alpha)")
         self.assertEqual(self.t._stored_item(self.t.project_id, free)["assignees"], [ME])
+
+
+class DocsCliTest(unittest.TestCase):
+    """`docs: outline` 저장소에서 `work`가 고정 문서 경고를 실제 CLI 경로로 낸다."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name) / "app"
+        (self.repo / ".ledger").mkdir(parents=True)
+        self.config = (
+            "method_version: 1\n"
+            "plane:\n  workspace: forge\n  projects:\n    - key: FL\n      title: 앱\n      default: true\n"
+            f"docs: outline\noutline:\n  collection: {COLLECTION_NAME}\n"
+        )
+        (self.repo / ".ledger" / "ledger.yml").write_text(self.config, encoding="utf-8")
+        subprocess.run(["git", "init", "--quiet"], cwd=self.repo, check=True)
+        identity = ("-c", "user.name=tester", "-c", "user.email=tester@example.com")
+        subprocess.run(
+            ["git", *identity, "commit", "--quiet", "--allow-empty", "-m", "init"], cwd=self.repo, check=True
+        )
+        self.head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        self.plane = FakePlaneServer()
+        self.addCleanup(self.plane.close)
+        self.plane.projects["p1"] = {"id": "p1", "identifier": "FL", "name": "app"}
+        self.plane.states["p1"] = [
+            {"id": f"state-{group}", "group": group}
+            for group in ("backlog", "unstarted", "started", "completed", "cancelled")
+        ]
+        self.plane.items["p1"] = {
+            "i1": {"id": "i1", "sequence_id": 1, "assignees": [], "labels": [], "updated_at": "2026-11-23T00:00:00Z"}
+        }
+        self.outline = FakeOutline()
+        self.outline_server = FakeOutlineServer(self.outline)
+        self.addCleanup(self.outline_server.close)
+        self.doc = self.outline.add_doc("설계", "본문")
+        self.env = {
+            "FORGE_LEDGER_PLANE_URL": self.plane.base_url,
+            "FORGE_LEDGER_PLANE_WORKSPACE": "forge",
+            "FORGE_LEDGER_PLANE_TOKEN": "plane_api_" + "0" * 32,
+            "FORGE_LEDGER_OUTLINE_URL": self.outline_server.base_url,
+            "FORGE_LEDGER_OUTLINE_TOKEN": TOKEN,
+            "FORGE_LEDGER_STATE_DIR": str(Path(tmp.name) / "state"),
+        }
+        pin = f"[문서] {self.doc['urlId']}@1 id={self.doc['id']} sha256={'0' * 12}"
+        self.plane.comments["i1"] = [
+            {"id": "c0", "comment_html": f"<p>{pin}</p>", "created_at": "2026-11-23T00:00:00Z", "actor": "u"}
+        ]
+        host = patch("ledger.work.socket.gethostname", return_value="alpha.local")
+        host.start()
+        self.addCleanup(host.stop)
+
+    def _run(self, *args: str, env: Any = None) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main([*args, "--repo", str(self.repo)], env=self.env if env is None else env)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_verify_warns_about_a_changed_pinned_document_through_the_cli(self) -> None:
+        code, out, err = self._run("work", "verify", "FL-1", "--cmd", "pytest", "--exit", "0")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"경고: 고정 문서 변경됨: {self.doc['urlId']}@1 → 최신 @{self.doc['revision']}", out)
+
+    def test_next_marks_a_changed_pinned_document(self) -> None:
+        self.plane.items["p1"]["i1"]["state"] = "state-started"
+        code, out, err = self._run("next")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"문서: {self.doc['urlId']}@1(변경됨 → @{self.doc['revision']})", out)
+
+    def test_missing_outline_settings_only_warn_and_the_record_is_still_written(self) -> None:
+        env = {k: v for k, v in self.env.items() if "OUTLINE" not in k}
+        code, out, err = self._run("work", "verify", "FL-1", "--cmd", "pytest", "--exit", "0", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("경고: 문서 확인을 건너뜀", err)
+        self.assertNotIn("경고: 고정 문서", out)
+        self.assertEqual(len(self.plane.comments["i1"]), 2)  # 검증 기록은 남았다
+        self.assertEqual(self.outline.requests, [])
+
+    def test_plane_docs_repository_never_touches_outline(self) -> None:
+        (self.repo / ".ledger" / "ledger.yml").write_text(self.config.split("docs: outline")[0], encoding="utf-8")
+        code, out, err = self._run("work", "verify", "FL-1", "--cmd", "pytest", "--exit", "0")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("경고", out + err)
+        self.assertEqual(self.outline.requests, [])
 
 
 class NextTest(unittest.TestCase):
