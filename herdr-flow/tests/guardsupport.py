@@ -45,6 +45,20 @@ def subst(value, mapping):
     return value
 
 
+def make_dir_link(link, target):
+    """디렉터리 링크를 만든다. 심볼릭 링크 권한이 없는 Windows에서는 junction으로 대신한다. 못 만들면 False."""
+    try:
+        os.symlink(str(target), str(link), target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError, AttributeError):
+        pass
+    if os.name == 'nt':
+        import subprocess
+        done = subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(target)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return done.returncode == 0 and os.path.isdir(str(link))
+    return False
+
+
 class GuardCase(unittest.TestCase):
     """tmp/repo(큐 폴더 `.herdr-flow` 포함), tmp/repo.hflow-wt/T-1(작업 폴더), tmp/other(밖)."""
 

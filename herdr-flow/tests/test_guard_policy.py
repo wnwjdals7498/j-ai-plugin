@@ -154,10 +154,8 @@ class RealPathTest(GuardCase):
 
     def test_symlink_inside_pointing_outside_is_outside(self):
         link = self.wt / 'src' / 'link'
-        try:
-            os.symlink(str(self.other), str(link), target_is_directory=True)
-        except (OSError, NotImplementedError, AttributeError):
-            self.skipTest('심볼릭 링크를 만들 수 없는 환경')
+        if not guardsupport.make_dir_link(link, self.other):
+            self.skipTest('디렉터리 링크를 만들 수 없는 환경')
         v = self.decide(str(link / 'new.txt'))
         self.assertEqual((v.kind, v.rule), ('deny', 'outside_worktree'))
         v = policy.decide(policy.Call('Bash', {'command': 'cp src/a.py src/link/x'}), self.context())
@@ -167,11 +165,9 @@ class RealPathTest(GuardCase):
         git_dir = self.wt / 'realgit'
         git_dir.mkdir()
         link = self.wt / 'src' / 'g'
-        try:
-            os.symlink(str(self.repo / '.herdr-flow'), str(link), target_is_directory=True)
-        except (OSError, NotImplementedError, AttributeError):
-            self.skipTest('심볼릭 링크를 만들 수 없는 환경')
         (self.repo / '.herdr-flow').mkdir(exist_ok=True)
+        if not guardsupport.make_dir_link(link, self.repo / '.herdr-flow'):
+            self.skipTest('디렉터리 링크를 만들 수 없는 환경')
         v = self.decide(str(link / 'queue.db'), op_tool='Read')
         self.assertEqual((v.kind, v.rule), ('deny', 'queue'))
 
