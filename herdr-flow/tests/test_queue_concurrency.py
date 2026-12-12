@@ -83,15 +83,16 @@ class ConcurrencyTest(unittest.TestCase):
         procs_start = time.time() + 2.0
         proc = subprocess.Popen([sys.executable, str(WORKER), str(self.flow), str(self.root), repr(procs_start), 'claim', 'w0'],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', env=qsupport.clean_env())
-        seen = 0
-        while time.time() < procs_start + 0.2:
+        while time.time() < procs_start:
             time.sleep(0.05)
+        reads = 0
         while proc.poll() is None:
-            seen += len(reader.derived())      # 쓰기 중에도 읽기가 막히지 않는다(WAL)
+            reader.derived()                   # 쓰기 중에도 읽기가 오류 없이 돌아간다(WAL)
+            reads += 1
         out, err = proc.communicate()
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(len(out.split()), 20)
-        self.assertGreaterEqual(seen, 0)
+        self.assertGreater(reads, 0)
 
 
 if __name__ == '__main__':
