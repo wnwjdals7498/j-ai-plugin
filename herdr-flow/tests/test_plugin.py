@@ -56,6 +56,16 @@ class ManifestTest(unittest.TestCase):
             self.assertTrue((PLUGIN / 'skills/herdr-flow-main/references' / (ref + '.md')).is_file(), ref)
         self.assertTrue((PLUGIN / 'skills/herdr-flow-main/INSTALL.md').is_file())
 
+    def test_queue_docs_are_wired_into_skills(self):
+        main = (PLUGIN / 'skills/herdr-flow-main/SKILL.md').read_text(encoding='utf-8')
+        sub = (PLUGIN / 'skills/herdr-flow-sub/SKILL.md').read_text(encoding='utf-8')
+        queue = (PLUGIN / 'skills/herdr-flow-main/references/queue.md').read_text(encoding='utf-8')
+        self.assertIn('references/queue.md', main)
+        self.assertIn('queue.md', sub)
+        for command in ('finish', 'fail', 'handoff', 'human', 'propose', 'add', 'accept', 'reject', 'requeue', 'cancel',
+                        'permit', 'deny', 'snapshot', 'log'):
+            self.assertIn('Q ' + command, queue, command)
+
     def test_seed_has_no_host_specific_values(self):
         seed = load(PLUGIN / 'seed-tiers.json')
         self.assertNotIn('hosts', seed['agents']['opencode'])

@@ -16,6 +16,18 @@ description: HERDR_CREW_ROLE=sub인 herdr 서브 세션이 메인에게서 지�
 - 막히면(권한 거부, 작업 폴더 밖 접근, 명령 실행 불가, 결정 필요) 우회하지 말고 `<RUN>/<task-id>.question.md`를 쓰고 화면에 `CREW-QUESTION <task-id>` 한 줄을 출력한 뒤 멈춘다. 기본값으로 정할 수 있으면 정하고 보고서 "판단"에 적는다.
 - `<RUN>/<task-id>.handoff.md`를 큰 단계마다(최소 30분마다) 갱신한다: 목표 요약, 끝난 것과 커밋 해시, 진행 중인 것, 커밋 안 된 변경, 다음 할 일 순서, 마지막 테스트 결과, 스스로 정한 판단. 사용량 한도로 끊겨 다른 세션이 넘겨받을 때 이 파일을 읽는다.
 
+## 큐 작업(데몬 모드)
+
+환경 변수 `HFLOW_TASK`가 있으면 큐 작업이다(`HFLOW`는 호스트별 실행 방법, 아래 `Q`는 `<HFLOW> queue`). 작업 하나만 맡고, 끝나면 종료한다.
+
+- 상태는 `Q`로만 기록한다. DB를 직접 열지 않는다. 다른 작업 id는 거부된다.
+- 끝나면 `Q finish <id> --summary "30자 이내" --outputs <파일...> --log logs/<id>.md`. **이것은 종료 보고일 뿐 `DONE`이 아니다.** 판정은 데몬이 한다.
+- 실패하면 `Q fail <id> --code <TOOL_ERROR|SPEC_AMBIGUOUS|PERMISSION_DENIED|ACCEPTANCE_FAILED> [--retryable] --summary "..."`.
+- 데몬이 컨텍스트 한도(80%)를 알리면 `handoff/<id>.md`에 진행 상황·남은 일·주의할 점을 쓰고 `Q handoff <id> --note handoff/<id>.md`로 종료한다.
+- 사람의 결정이 필요하면 `decisions/<id>.md`(배경 / 결정할 질문 1개 / 선택지 2~4개와 영향 / 추천안과 이유 / 막히는 작업)를 쓰고 `Q human <id> --doc decisions/<id>.md --summary "..."`로 **즉시 종료**한다. 기다리지 않는다.
+- 범위(`target_scope`) 밖의 일을 발견하면 직접 하지 않고 `Q propose --from <id> --spec ... --scope ... --reason "60자 이내"`로 제안만 한다.
+- 메인용 명령(`add`·`accept`·`requeue`·`cancel`·`permit`·`snapshot` 등)은 거부된다. 자세한 규칙은 `herdr-flow-main`의 `references/queue.md` 1~3절이다.
+
 ## 보고
 
 `<RUN>/<task-id>.report.md`에 순서대로 쓴다: 결과 한 줄 → 근거(파일:줄, 커밋 해시, 실행한 명령과 출력 원문) → 스스로 정한 판단 → 미완료·위험·다음 단계에 넘길 것. 그다음 화면에 `CREW-DONE <task-id>` 한 줄만 출력한다(앞뒤에 다른 글자를 붙이지 않는다. 감시가 이 줄을 본다).
