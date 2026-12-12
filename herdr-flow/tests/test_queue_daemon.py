@@ -324,7 +324,7 @@ class CliSurfaceTest(unittest.TestCase):
         names = set(next(a for a in parser._actions if getattr(a, 'choices', None)).choices)
         # `lease`·`reclaim`은 데몬 없이 손으로 돌리는 메인을 위한 메인 전용 예외다(역할 강제는 test_queue_cli·test_queue_recovery).
         self.assertEqual(names, {'init', 'path', 'show', 'add', 'lease', 'reclaim', 'accept', 'reject', 'requeue', 'cancel', 'permit', 'deny',
-                                 'snapshot', 'log', 'finish', 'fail', 'handoff', 'human', 'propose'})
+                                 'snapshot', 'log', 'ack', 'finish', 'fail', 'handoff', 'human', 'propose'})
         for name in ('done', 'settle', 'cascade', 'claim', 'extend'):
             self.assertNotIn(name, names)
 

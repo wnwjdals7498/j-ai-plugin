@@ -90,6 +90,20 @@ class HeadlessTest(SpecMixin, unittest.TestCase):
         self.assertFalse(chatty.limit_hit(), '작업 내용에 "usage limit" 글자가 있어도 성공한 세션은 한도가 아니다')
         chatty.close()
 
+    def test_stream_usage_lines_are_the_context_measurement(self):
+        handle = self.backend.start(self.make_spec(env=dict(os.environ, FAKE_MODE='usage')))
+        self.assertEqual(self.wait_exit(handle), 0)
+        reading = handle.context()
+        self.assertEqual((reading.tokens, reading.output), (40103, 9), '마지막 주 대화 턴 하나의 값이다(서브에이전트·result의 누적값이 아니다)')
+        self.assertIsNone(handle.unmeasurable)
+        handle.close()
+
+    def test_no_usage_lines_means_no_reading(self):
+        handle = self.backend.start(self.make_spec())
+        self.assertEqual(self.wait_exit(handle), 0)
+        self.assertIsNone(handle.context())
+        handle.close()
+
     def test_missing_executable_is_a_start_error(self):
         backend = sessions.HeadlessBackend(json.dumps(['hflow-no-such-program-xyz']))
         with self.assertRaises(sessions.SessionStartError):
@@ -220,3 +234,33 @@ class HerdrBackendTest(SpecMixin, unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class HerdrContextTest(SpecMixin, unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='hflow-hc-')).resolve()
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.addCleanup(os.environ.__setitem__, 'HERDR_WORKSPACE_ID', os.environ.get('HERDR_WORKSPACE_ID', ''))
+        os.environ['HERDR_WORKSPACE_ID'] = 'wtest'
+
+    def start(self, kind='claude'):
+        tiers = {'agents': {'claude-a': {'kind': kind, 'command': kind}}, 'tiers': {}, 'tasks': {}}
+        spec = self.make_spec(tiers=tiers, config={'kind': kind, 'command': kind})
+        return sessions.HerdrBackend(FakeHerdr()).start(spec)
+
+    def test_claude_panel_is_measured_from_the_transcript_the_hook_reported(self):
+        (self.tmp / 'log').mkdir(exist_ok=True)      # 데몬이 세션 폴더를 먼저 만든다
+        handle = self.start()
+        self.assertIsNone(handle.context(), '훅이 아직 경로를 알리지 않았다')
+        transcript = self.tmp / 'session.jsonl'
+        line = {'type': 'assistant', 'message': {'usage': {'input_tokens': 1, 'cache_creation_input_tokens': 10, 'cache_read_input_tokens': 1000, 'output_tokens': 5}}}
+        transcript.write_text(json.dumps(line) + '\n', encoding='utf-8')
+        (self.tmp / 'log' / 'transcript.path').write_text(str(transcript), encoding='utf-8')
+        self.assertEqual(handle.context().tokens, 1011)
+        (self.tmp / 'log' / 'transcript.path').write_text('/etc/passwd', encoding='utf-8')
+        self.assertIsNone(handle.context(), 'jsonl이 아닌 경로는 읽지 않는다')
+
+    def test_other_hosts_cannot_be_measured_and_say_why(self):
+        handle = self.start('codex')
+        self.assertIn('codex', handle.unmeasurable)
+        self.assertIsNone(handle.context())

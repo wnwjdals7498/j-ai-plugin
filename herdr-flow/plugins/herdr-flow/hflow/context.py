@@ -13,6 +13,12 @@ from collections import namedtuple
 
 Reading = namedtuple('Reading', 'tokens output')   # 컨텍스트 토큰, 마지막 턴의 출력 토큰
 
+# 데몬과 L1 훅이 세션 폴더(`<큐 폴더>/runs/<세션 id>/`)로 주고받는 파일 이름
+RUNS_DIR = 'runs'
+TRANSCRIPT_FILE = 'transcript.path'   # 훅 -> 데몬: 훅 입력의 transcript_path
+NOTICE_FILE = 'notice.json'           # 데몬 -> 훅: 도구 결과 옆에 붙일 안내 {"kind": ..., "text": ...}
+NOTICE_SEEN = 'notice.seen'           # 훅 -> 데몬: 안내를 붙인 횟수
+
 INPUT_KEYS = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
 TAIL_BYTES = 512 * 1024
 

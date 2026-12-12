@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 LOG_TAIL_CHARS = 1500
+NOTICE_MARK = '[herdr-flow 컨텍스트 안내]'   # L1 훅이 도구 결과 옆에 붙이는 안내의 머리말(지시문과 같은 문구를 쓴다)
 
 
 def _json(value):
@@ -71,10 +72,17 @@ def sub_prompt(queue, task, info, hflow, marker):
         '- 못 하면 `Q fail %s --code <TOOL_ERROR|SPEC_AMBIGUOUS|PERMISSION_DENIED|ACCEPTANCE_FAILED> --summary "..."`.' % tid,
         '- 사람의 결정이 필요하면 `.hflow/decisions/%s.md`를 쓰고 `Q human %s --doc .hflow/decisions/%s.md --summary "..."`로 즉시 끝낸다. 기다리지 않는다.' % (tid, tid, tid),
         '- 범위 밖에서 할 일을 발견하면 `Q propose --from %s --spec ... --scope ... --reason "60자 이내"`로 제안만 한다.' % tid,
-        '- 컨텍스트 한도가 가까워졌다는 안내가 오면 `.hflow/handoff/%s.md`에 진행 상황·남은 일·주의할 점을 쓰고 `Q handoff %s --note .hflow/handoff/%s.md`로 끝낸다.' % (tid, tid, tid),
+        '- 컨텍스트 한도: 데몬이 사용률을 실측한다(묻지 않는다). 80%%에 닿으면 도구 결과 옆에 `%s`로 시작하는 안내가 붙는다. '
+        '그것이 이 작업의 인계 규약이 발동한 상황이다: 하던 단계를 마무리하고 `.hflow/handoff/%s.md`에 진행 상황·남은 일·주의할 점을 쓴 뒤 '
+        '`Q handoff %s --note .hflow/handoff/%s.md`로 끝낸다. 90%%에서는 데몬이 세션을 강제 종료한다.' % (NOTICE_MARK, tid, tid, tid),
     ]
     if task['error_code'] == 'CONTEXT_HANDOFF' and task.get('handoff_note'):
         lines += ['', '## 이어서 하는 작업', '앞 세션이 한도에 닿아 넘겼다. 같은 worktree다. 인계 노트 `%s`를 먼저 읽고 이어서 한다.' % task['handoff_note']]
+    elif task['error_code'] == 'CONTEXT_KILLED':
+        lines += ['', '## 재시도', '지난 시도(%d회째)가 컨텍스트 90%%에서 강제 종료됐다. 새 worktree에서 처음부터 시작한다. 작업이 한 세션에 비해 크다: '
+                  '파일을 통째로 읽지 말고 필요한 부분만 읽고, 큰 출력은 피하고, 80%%에 닿기 전에 맡은 범위를 끝낸다.' % task['attempt']]
+        if task.get('summary'):
+            lines.append('- 지난 요약: %s' % task['summary'])
     elif task['attempt'] > 0 and task['error_code']:
         lines += ['', '## 재시도', '지난 시도(%d회째)가 `%s`로 끝났다. 같은 실패를 되풀이하지 않는다. 깨끗한 worktree에서 다시 시작한다.' % (task['attempt'], task['error_code'])]
         if task.get('summary'):
@@ -90,6 +98,21 @@ def sub_prompt(queue, task, info, hflow, marker):
         lines.append('- 결정: %s' % task['human_decision'])
     lines += ['', marker]
     return '\n'.join(lines) + '\n'
+
+
+def handoff_notice(task_id, pct):
+    """80%: 훅이 서브의 도구 결과 옆에 붙이는 인계 안내(사실 진술 형식 — 명령조 시스템 문구는 모델이 따르지 않을 수 있다)."""
+    return ('%s 데몬이 측정한 이 세션의 컨텍스트 사용률이 %s%%이고 인계 기준(80%%)을 넘었다. 90%%에서는 데몬이 세션을 강제 종료하고 '
+            '이 시도는 처음부터 다시 시작된다. 작업 지시문의 인계 규약은 다음과 같다: 하던 단계를 마무리하고 `.hflow/handoff/%s.md`에 '
+            '진행 상황·남은 일·주의할 점을 쓴 뒤 `queue handoff %s --note .hflow/handoff/%s.md`로 세션을 끝낸다. '
+            '다음 세션이 같은 worktree에서 그 노트를 읽고 이어서 한다.' % (NOTICE_MARK, pct, task_id, task_id, task_id))
+
+
+def main_finish_notice(pct, limit):
+    """메인이 컨텍스트 한도(MAIN_LIMIT)에 닿았을 때 훅이 붙이는 안내."""
+    return ('%s 데몬이 측정한 이 메인 세션의 컨텍스트 사용률이 %s%%이고 한도(%s%%)를 넘었다. 지시문 규약: 지금 처리 중인 이벤트만 마무리하고 '
+            '처리를 끝낸 이벤트마다 `queue ack <event_id>`로 알린 뒤 세션을 끝낸다. 알리지 않은 이벤트는 데몬이 새 메인 세션에 다시 넘긴다.'
+            % (NOTICE_MARK, pct, limit))
 
 
 def done_marker(label):
@@ -148,7 +171,9 @@ def main_prompt(queue, bundle, snapshot, decisions, hflow, report_path, marker, 
         '- 내린 판단마다 `%s queue log "<한 줄>" [--task T-id]`로 `decisions.log`에 한 줄을 남긴다.' % hflow,
         '- 사용자에게 알릴 것이 있으면 `%s`에 마크다운으로 쓴다(여러 건은 한 보고로 묶는다).' % report_path,
         '- 파일은 보고서 폴더와 저장소의 `.hflow-input/`(새 명세·결정 문서)에만 쓸 수 있다. 그 밖의 편집은 거부된다.',
-        '- 사용률이 60%를 넘으면 지금 이벤트만 마무리하고 끝낸다. 처리하지 못한 이벤트는 데몬이 새 세션에 다시 넘긴다.',
+        '- 이벤트 하나를 끝낼 때마다 `%s queue ack <그 이벤트의 event_id>`를 부른다(처리한 이벤트를 데몬에 알린다).' % hflow,
+        '- 데몬이 컨텍스트 사용률을 실측한다(묻지 않는다). 60%%를 넘으면 도구 결과 옆에 `%s`로 시작하는 안내가 붙는다. '
+        '그러면 지금 이벤트만 마무리하고 끝낸다. ack하지 않은 이벤트는 데몬이 새 세션에 다시 넘긴다.' % NOTICE_MARK,
         '',
         marker,
     ]

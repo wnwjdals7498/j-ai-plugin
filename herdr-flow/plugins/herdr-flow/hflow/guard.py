@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from collections import namedtuple
 from pathlib import Path
 
-from . import db, guard_secrets, policy
+from . import context, db, guard_secrets, policy
 from .guard_shell import normalize
 from .guard_types import ALLOW, DENY, ESCALATE, Context
 from .plan_docs import INPUT_DIR
@@ -29,6 +30,9 @@ POLL_SECONDS = 1.0
 PROBE_TOOL = '__hflow_guard_probe__'
 PROBE_MARK = 'HFLOW-GUARD-PROBE-OK'
 MAIN_ROLE = 'daemon-main'
+SESSION_RE = re.compile(r'^[A-Za-z0-9_-]{1,40}$')
+NOTICE_REPEAT = 3        # 같은 안내를 도구 호출 몇 번까지 붙이는가
+NOTICE_MAX_CHARS = 3000
 MAIN_WRITE_TOOLS = ('write', 'edit', 'multiedit', 'notebookedit', 'apply_patch')
 
 
@@ -89,10 +93,83 @@ def run(host, raw, env=None, *, opener=None, sleep=time.sleep, monotonic=time.mo
         return passthrough()
     try:
         if not env.get('HFLOW_TASK'):
-            return _enforce_main(raw, env)
-        return _enforce(host, raw, env, opener or DaemonQueue.open, sleep, monotonic, poll)
+            outcome = _enforce_main(raw, env)
+        else:
+            outcome = _enforce(host, raw, env, opener or DaemonQueue.open, sleep, monotonic, poll)
     except BaseException as exc:  # noqa: B902 - 훅이 죽어도 허용으로 새지 않게 한다
         return block('내부 오류(%s)로 도구 호출을 막았다' % type(exc).__name__)
+    return _relay(outcome, host, raw, env)
+
+
+# ---- 데몬과의 연락: transcript 경로 알리기, 컨텍스트 안내 붙이기 -------------------------------------
+
+def _session_folder(env):
+    flow, session = env.get('HFLOW_DIR'), env.get('HFLOW_SESSION')
+    if not (flow and session and SESSION_RE.match(session)):
+        return None
+    folder = Path(flow) / context.RUNS_DIR / session
+    return folder if folder.is_dir() else None
+
+
+def _write_text(path, text):
+    tmp = path.with_name('%s.%d.tmp' % (path.name, os.getpid()))
+    tmp.write_text(text, encoding='utf-8')
+    os.replace(str(tmp), str(path))
+
+
+def _take_notice(folder):
+    """데몬이 써 둔 안내(최대 NOTICE_REPEAT번까지). 없으면 None."""
+    try:
+        notice = json.loads((folder / context.NOTICE_FILE).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    text = notice.get('text') if isinstance(notice, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return None
+    try:
+        seen = int((folder / context.NOTICE_SEEN).read_text(encoding='utf-8').strip() or 0)
+    except (OSError, ValueError):
+        seen = 0
+    if seen >= NOTICE_REPEAT:
+        return None
+    _write_text(folder / context.NOTICE_SEEN, str(seen + 1))
+    return text.strip()[:NOTICE_MAX_CHARS]
+
+
+def _with_context(outcome, text):
+    """허용·통과 출력에 `additionalContext`를 더한다(PreToolUse: 도구 결과 옆에 시스템 알림으로 들어간다)."""
+    body = json.loads(outcome.stdout) if outcome.stdout.strip() else {}
+    special = body.setdefault('hookSpecificOutput', {})
+    special.setdefault('hookEventName', 'PreToolUse')
+    special['additionalContext'] = text
+    return Outcome(outcome.code, json.dumps(body, ensure_ascii=False) + '\n', outcome.stderr)
+
+
+def _relay(outcome, host, raw, env):
+    """훅 입력의 `transcript_path`를 데몬에 남기고(컨텍스트 실측용), 데몬이 써 둔 안내를 붙인다.
+
+    판정(outcome)을 바꾸는 일은 없다: 여기서 무슨 일이 나도 원래 결과를 그대로 돌려준다. 막은 호출에는 안내를 붙이지 않는다.
+    """
+    try:
+        folder = _session_folder(env)
+        if folder is None:
+            return outcome
+        payload = json.loads(raw)
+        path = payload.get('transcript_path') if isinstance(payload, dict) else None
+        if isinstance(path, str) and path.endswith('.jsonl'):
+            target = folder / context.TRANSCRIPT_FILE
+            try:
+                known = target.read_text(encoding='utf-8')
+            except OSError:
+                known = None
+            if known != path:
+                _write_text(target, path)
+        if outcome.code != 0 or host != 'claude':
+            return outcome
+        text = _take_notice(folder)
+        return _with_context(outcome, text) if text else outcome
+    except Exception:  # noqa: BLE001
+        return outcome
 
 
 def _enforce(host, raw, env, opener, sleep, monotonic, poll):

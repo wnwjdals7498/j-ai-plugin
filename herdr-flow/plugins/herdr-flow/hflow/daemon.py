@@ -24,7 +24,7 @@ import sys
 import traceback
 import uuid
 
-from . import db, dispatch, filelock, guard, guard_hosts, prompts, sessions
+from . import context, db, dispatch, filelock, guard, guard_hosts, prompts, sessions
 from .merge_gate import MergeGate
 from .queue_daemon import DaemonQueue, LeaseError
 from .queue_ops import QueueError
@@ -108,10 +108,15 @@ class Run:
         self.bundle = []                # 메인: 이 세션이 맡은 이벤트들
         self.report_path = None
         self.reason = None              # 강제 종료한 이유
+        self.ctx_tokens = None          # 컨텍스트 실측(마지막 요청의 입력 토큰)과 사용률(%). 측정 전에는 None
+        self.ctx_pct = None
+        self.ctx_note = None            # 측정할 수 없는 이유(있으면 `hflow status`에 보인다)
+        self.stage = 0                  # 이미 처리한 컨텍스트 단계: 1 soft, 2 hard, 3 kill
 
     def record(self):
         return {'session': self.session_id, 'kind': self.kind, 'task': self.task_id, 'worker': self.worker,
-                'ref': self.handle.ref, 'agent': self.spec.agent, 'model': self.spec.model}
+                'ref': self.handle.ref, 'agent': self.spec.agent, 'model': self.spec.model,
+                'ctx_pct': self.ctx_pct, 'ctx_tokens': self.ctx_tokens, 'ctx_note': self.ctx_note}
 
 
 class _Done:
@@ -336,6 +341,8 @@ class Daemon:
         for run in list(self.runs.values()):
             token = run.handle.activity()
             now = self.now()
+            if self._measure(run):
+                continue          # 컨텍스트 90%로 강제 종료했다
             if token != run.last_token:
                 run.last_token = token
                 run.last_activity = now
@@ -426,10 +433,21 @@ class Daemon:
                                  extra={'idle_seconds': self.p['IDLE_TIMEOUT']})
             elif run.reason == 'limit':
                 self.q.fail_task(tid, 'TOOL_ERROR', summary='사용량 한도', retryable=True, extra={'agent': run.spec.agent})
+            elif run.reason == 'context_killed':
+                self.q.fail_task(tid, 'CONTEXT_KILLED', summary='컨텍스트 %s%%에서 강제 종료' % run.ctx_pct,
+                                 extra={'ctx_pct': run.ctx_pct, 'ctx_tokens': run.ctx_tokens})
+                self._keep_worktree(tid)
             else:
                 self.q.fail_task(tid, 'TOOL_ERROR', summary='보고 없이 종료(코드 %s)' % code, extra={'exit_code': code})
         except QueueError as exc:
             self.log('%s 실패 기록 건너뜀: %s' % (tid, exc))
+
+    def _keep_worktree(self, tid):
+        """CONTEXT_KILLED(설계서 5.2): worktree는 조사용으로 보존하고, 재시도는 새 worktree에서 시작한다."""
+        try:
+            Worktrees(self.q, self.cwd).keep(tid, reason='CONTEXT_KILLED')
+        except QueueError as exc:
+            self.log('%s worktree 보존 실패: %s' % (tid, exc))
 
     def _preserve(self, tid):
         """결정 문서·인계 노트를 큐 폴더로 보존한다(worktree가 정리되기 전에)."""
@@ -443,6 +461,77 @@ class Daemon:
         mine = [p for p in self.q.proposals('OPEN') if p['from_task'] == tid]
         if mine:
             self.q.note_event(None, 'PROPOSALS_PENDING', {'open': len(self.q.proposals('OPEN')), 'from_task': tid})
+
+    # ---- 컨텍스트 측정·집행(설계서 5장) ------------------------------------------------
+
+    def _measure(self, run):
+        """실측 토큰으로 사용률을 구해 `sessions`에 적고 단계(60·80·90%)를 집행한다. 강제 종료했으면 True.
+
+        LLM에게 사용률을 묻지 않는다. 측정할 수 없는 세션은 그 사실을 한 번 기록하고(`context_unmeasured`) 집행하지 않는다.
+        """
+        handle = run.handle
+        if handle.unmeasurable:
+            self._unmeasured(run, handle.unmeasurable)
+            return False
+        try:
+            reading = handle.context()
+        except Exception as exc:  # noqa: BLE001 - 측정 실패가 데몬을 죽이지 않게 한다
+            self.log('%s 컨텍스트 측정 오류: %s' % (run.session_id, exc))
+            reading = None
+        if reading is None:
+            if run.ctx_tokens is None and not run.ctx_note and self._age(run.started) >= self.p['CONTEXT_FIRST_READ']:
+                self._unmeasured(run, '실측값이 %d초 안에 나오지 않았다' % self.p['CONTEXT_FIRST_READ'])
+            return False
+        run.ctx_note = None
+        limit = context.limit_for(run.spec.model, self.p)
+        pct = context.percent(reading.tokens, limit)
+        if reading.tokens != run.ctx_tokens:
+            self.q.session_usage(run.session_id, peak_ctx_pct=pct, input_tokens=reading.tokens, output_tokens=reading.output)
+        run.ctx_tokens, run.ctx_pct = reading.tokens, pct
+        stage = context.sub_stage(pct, self.p) if run.kind == 'sub' else context.main_stage(pct, self.p)
+        rank = {'soft': 1, 'hard': 2, 'kill': 3}.get(stage, 0)
+        if rank <= run.stage:
+            return False
+        run.stage = rank
+        return self._enforce_context(run, stage, limit)
+
+    def _unmeasured(self, run, reason):
+        if run.ctx_note:
+            return
+        run.ctx_note = reason
+        self.q.note_event(run.task_id, 'context_unmeasured', {'session': run.session_id, 'role': run.kind, 'reason': reason})
+        self.log('%s 컨텍스트를 측정할 수 없다: %s' % (run.session_id, reason))
+
+    def _write_notice(self, run, kind, text):
+        """L1 훅이 다음 도구 호출 결과 옆에 붙일 안내를 세션 폴더에 쓴다(훅 응답 방식: herdr·headless가 같다)."""
+        folder = Path(run.spec.log_dir) if run.spec.log_dir else self._session_dir(run.session_id)
+        with contextlib.suppress(OSError):
+            (folder / context.NOTICE_SEEN).unlink()
+        (folder / context.NOTICE_FILE).write_text(json.dumps({'kind': kind, 'text': text}, ensure_ascii=False), encoding='utf-8')
+
+    def _enforce_context(self, run, stage, limit):
+        info = {'session': run.session_id, 'role': run.kind, 'pct': run.ctx_pct, 'tokens': run.ctx_tokens, 'limit': limit}
+        if run.kind != 'sub':
+            if stage == 'soft':
+                self._write_notice(run, 'finish', prompts.main_finish_notice(run.ctx_pct, self.p['MAIN_LIMIT']))
+                self.q.note_event(None, 'context_soft', dict(info, action='main_finish_notice'))
+            return False
+        tid = run.task_id
+        if stage == 'soft':
+            self.q.note_event(tid, 'context_soft', dict(info, action='record'))      # 원칙상 세션당 작업이 1개라 기록용이다
+            return False
+        task = self.q.task(tid)
+        if not (task['status'] == 'IN_PROGRESS' and task['worker_id'] == run.worker and not task['report_kind']):
+            return False                    # 이미 보고했거나 리스를 잃었다: 지시도 종료도 필요 없다
+        if stage == 'hard':
+            self._write_notice(run, 'handoff', prompts.handoff_notice(tid, run.ctx_pct))
+            self.q.note_event(tid, 'context_handoff_requested', dict(info, action='handoff_notice'))
+            return False
+        run.reason = 'context_killed'
+        self.q.note_event(tid, 'context_killed', dict(info, action='kill'))
+        run.handle.kill()
+        self._finish_run(run, 1)
+        return True
 
     # ---- 3. 병합 관문 ---------------------------------------------------------
 
@@ -543,10 +632,13 @@ class Daemon:
                 self._error('모델 설정을 읽지 못했다: %s' % exc)
                 return
             static_avoid = self._unassignable()
+            live = {run.task_id for run in self.runs.values() if run.kind == 'sub'}
             for task in ready:
                 if free <= 0:
                     break
                 tid = task['task_id']
+                if tid in live:
+                    continue      # 인계·실패 보고를 낸 앞 세션이 아직 끝나는 중이다. 같은 worktree에 둘을 띄우지 않는다
                 outcome = self._pick_and_start(task, tiers, static_avoid)
                 if isinstance(outcome, dispatch.Wait):
                     waiting[tid] = outcome.reason
@@ -586,7 +678,7 @@ class Daemon:
 
     def _base_env(self):
         env = dict(self.env)
-        for key in ('HFLOW_TASK', 'HFLOW_WORKER', 'HFLOW_ROLE', 'HERDR_CREW_ROLE', 'HFLOW_ROOT'):
+        for key in ('HFLOW_TASK', 'HFLOW_WORKER', 'HFLOW_ROLE', 'HERDR_CREW_ROLE', 'HFLOW_ROOT', 'HFLOW_SESSION'):
             env.pop(key, None)
         return env
 
@@ -624,7 +716,7 @@ class Daemon:
         try:
             info = Worktrees(self.q, self.cwd).add(tid)
             extra = {'HERDR_CREW_ROLE': 'sub', 'HFLOW_TASK': tid, 'HFLOW_WORKER': worker, 'HFLOW_ROOT': info['path'],
-                     'HFLOW_DIR': str(self.flow), 'HFLOW_PYTHON': self.python}
+                     'HFLOW_DIR': str(self.flow), 'HFLOW_PYTHON': self.python, 'HFLOW_SESSION': session_id}
             prompt = prompts.sub_prompt(self.q, leased, info, self.hflow, prompts.done_marker(tid))
             spec = self._make_spec(role='sub', task_id=tid, session_id=session_id, cwd=info['path'], extra=extra, prompt=prompt,
                                    pick=pick, tiers=tiers, label=tid, extra_args=self._plugin_args())
@@ -730,7 +822,7 @@ class Daemon:
         prompt = prompts.main_prompt(self.q, bundle, snapshot, decisions, self.hflow, str(report),
                                      prompts.done_marker(session_id), perm=kind == 'perm')
         extra = {'HERDR_CREW_ROLE': None, 'HFLOW_ROLE': guard.MAIN_ROLE, 'HFLOW_DIR': str(self.flow), 'HFLOW_ROOT': str(self.q.root),
-                 'HFLOW_PYTHON': self.python}
+                 'HFLOW_PYTHON': self.python, 'HFLOW_SESSION': session_id}
         try:
             spec = self._make_spec(role=kind, task_id=None, session_id=session_id, cwd=self.q.root, extra=extra, prompt=prompt,
                                    pick=pick, tiers=tiers, label=session_id,
@@ -776,7 +868,10 @@ class Daemon:
         if run.kind == 'perm':
             return
         if ok:
-            self.state['main_cursor'] = max(self.state['main_cursor'], run.bundle_last)
+            upto = run.bundle_last
+            if run.stage and run.bundle:
+                upto = self._acked_upto(run)    # 컨텍스트 한도로 일찍 끝났다: 처리했다고 알린 이벤트까지만 넘어간다
+            self.state['main_cursor'] = max(self.state['main_cursor'], upto)
             self.state['main_fail'] = 0
             self.main_retry_at = None
             if run.report_path and Path(run.report_path).is_file():
@@ -784,6 +879,16 @@ class Daemon:
                 del self.state['reports'][:-20]
         else:
             self._main_failed(run.bundle)
+
+    def _acked_upto(self, run):
+        """컨텍스트 한도에 닿은 메인이 `queue ack`로 알린 마지막 이벤트 id(묶음 안). 하나도 없으면 첫 이벤트까지(멈추지 않게 한다)."""
+        first = run.bundle[0]['event_id']
+        acked = [e['payload']['upto'] for e in self.q.events(type='main_ack', since=first - 1)
+                 if (e['payload'] or {}).get('upto') and first <= e['payload']['upto'] <= run.bundle_last]
+        upto = max(acked) if acked else first
+        if upto < run.bundle_last:
+            self.q.note_event(None, 'main_partial', {'session': run.session_id, 'acked_upto': upto, 'bundle_last': run.bundle_last})
+        return upto
 
     # ---- 조회 -----------------------------------------------------------------
 

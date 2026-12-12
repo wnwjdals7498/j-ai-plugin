@@ -786,6 +786,17 @@ class Queue:
             self._emit(actor, 'decision', task_id, {'text': line})
         return {'ts': stamp, 'actor': actor.label, 'task_id': task_id, 'text': line}
 
+    def ack(self, event_id, *, actor=MAIN):
+        """메인이 이벤트 처리를 데몬에 알린다(`main_ack`). 컨텍스트 한도로 일찍 끝난 메인의 처리 범위를 데몬이 아는 유일한 경로다."""
+        self._need_role(actor, {'main', 'daemon'}, 'ack')
+        if isinstance(event_id, bool) or not isinstance(event_id, int) or event_id < 1:
+            raise ValidationError('BAD_EVENT', 'event_id는 1 이상의 정수여야 한다: %r' % (event_id,))
+        with self.txn():
+            if self.conn.execute('SELECT 1 FROM events WHERE event_id = ?', (event_id,)).fetchone() is None:
+                raise ValidationError('EVENT_NOT_FOUND', '이벤트 %d가 없다' % event_id)
+            self._emit(actor, 'main_ack', None, {'upto': event_id})
+        return {'event_id': event_id}
+
     def recent_decisions(self, count=20):
         path = self.flow / db.DECISIONS_LOG
         if count <= 0 or not path.is_file():

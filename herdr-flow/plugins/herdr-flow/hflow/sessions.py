@@ -17,7 +17,7 @@ import shlex
 import subprocess
 import threading
 
-from . import herdr_backend, models, watcher
+from . import context, herdr_backend, models, watcher
 
 TAIL_LINES = 200
 OUTPUT_LOG = 'output.log'
@@ -70,6 +70,13 @@ class SessionHandle:
     def tail(self):
         return ''
 
+    # 컨텍스트 실측(설계서 5.1). `context()`는 마지막 측정값(`context.Reading`) 또는 아직 없으면 None.
+    # `unmeasurable`은 이 세션은 원리상 측정할 수 없다는 사유(없으면 None).
+    unmeasurable = None
+
+    def context(self):
+        return None
+
 
 class SessionBackend:
     name = ''
@@ -112,6 +119,7 @@ class HeadlessHandle(SessionHandle):
         self.ref = 'pid:%d' % proc.pid
         self._lines = collections.deque(maxlen=TAIL_LINES)
         self._count = 0
+        self._reading = None
         self._lock = threading.Lock()
         self._log = None
         if spec.log_dir:
@@ -124,9 +132,12 @@ class HeadlessHandle(SessionHandle):
         try:
             for raw in iter(self.proc.stdout.readline, b''):
                 line = raw.decode('utf-8', errors='replace').rstrip('\r\n')
+                reading = context.from_stream_line(line) if line.startswith('{') else None
                 with self._lock:
                     self._count += 1
                     self._lines.append(line)
+                    if reading:
+                        self._reading = reading
                 if self._log:
                     self._log.write(line + '\n')
                     self._log.flush()
@@ -136,6 +147,10 @@ class HeadlessHandle(SessionHandle):
     def activity(self):
         with self._lock:
             return self._count
+
+    def context(self):
+        with self._lock:
+            return self._reading
 
     def exited(self):
         code = self.proc.poll()
@@ -247,6 +262,9 @@ class HerdrHandle(SessionHandle):
         self._gone = False
         self._still = 0
         self._label = spec.label
+        self._folder = spec.log_dir
+        self.unmeasurable = None if (spec.config or {}).get('kind', 'claude') == 'claude' else \
+            '호스트(%s)의 세션 기록 형식을 읽을 수 없다' % (spec.config or {}).get('kind')
 
     def _read(self):
         code, screen = self.herdr.run_text(['pane', 'read', self.pane, '--source', 'recent-unwrapped', '--lines', '40'])
@@ -266,6 +284,16 @@ class HerdrHandle(SessionHandle):
         else:
             self._still += 1
         return self._token
+
+    def context(self):
+        """claude 패널: 훅이 남긴 transcript 경로의 마지막 assistant 줄. 경로가 아직 없으면 None."""
+        if self.unmeasurable or not self._folder:
+            return None
+        try:
+            path = (self._folder / context.TRANSCRIPT_FILE).read_text(encoding='utf-8').strip()
+        except OSError:
+            return None
+        return context.from_transcript(path) if path.endswith('.jsonl') else None
 
     def exited(self):
         if self._gone:

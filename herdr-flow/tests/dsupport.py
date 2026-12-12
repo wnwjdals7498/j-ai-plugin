@@ -6,15 +6,18 @@
   yield IDLE       출력이 없었다
   yield HANG       이후로 영영 조용하다(강제 종료돼야 끝난다)
   return / EXIT(n) 프로세스 종료
+컨텍스트 실측은 `ctx.use(pct)`로 가짜 토큰 값을 정한다(모델 한도 기본 200000 토큰 기준). 값을 정하지 않으면 측정값이 없다.
 """
 import io
+import json
 import os
 from pathlib import Path
 
 import gsupport
 import qsupport
 import support  # noqa: F401
-from hflow import daemon as daemon_mod, dispatch, queue_cli
+from hflow import context as context_mod, daemon as daemon_mod, dispatch, guard, queue_cli
+from hflow.queue_daemon import DaemonQueue
 from hflow.sessions import SessionBackend, SessionHandle, SessionStartError
 
 OUT, IDLE, HANG = 'out', 'idle', 'hang'
@@ -36,6 +39,12 @@ class Ctx:
         self.task_id = spec.task_id
         self.prompt = spec.prompt
         self.calls = []
+        self.tokens = None
+        self.token_limit = 200000
+
+    def use(self, pct):
+        """가짜 컨텍스트 사용률(%): 다음 `context()` 호출이 이 값에 해당하는 토큰 수를 돌려준다."""
+        self.tokens = int(self.token_limit * pct / 100)
 
     def cli(self, *args, expect=0):
         out, err = io.StringIO(), io.StringIO()
@@ -89,6 +98,7 @@ class FakeHandle(SessionHandle):
         self.token = 0
         self.code = None
         self.hung = False
+        self.unmeasurable = backend.unmeasurable
         self.killed = False
         self.closed = False
         self._advanced = False
@@ -120,7 +130,10 @@ class FakeHandle(SessionHandle):
         self.closed = True
 
     def limit_hit(self):
-        return bool(getattr(self.ctx, 'limit', False))
+        return bool(getattr(self.ctx, 'limit', False) is True)
+
+    def context(self):
+        return context_mod.Reading(self.ctx.tokens, 50) if self.ctx.tokens else None
 
 
 class FakeBackend(SessionBackend):
@@ -136,6 +149,7 @@ class FakeBackend(SessionBackend):
         self.killed = []
         self.terminated = []
         self.fail_start = set()
+        self.unmeasurable = None  # 문자열이면 모든 세션이 "측정 불가"(그 사유)
         self.default_sub = None   # 스크립트를 따로 정하지 않은 작업이 쓸 스크립트(없으면 good_sub)
         self.counts = {}
 
@@ -223,6 +237,12 @@ class DaemonCase(gsupport.RepoCase):
         self.guard_accounts.append(account)
         problems = self.guard_problems
         return list(problems(host) if callable(problems) else (problems or []))
+
+    def hook(self, ctx, tool, host='claude', **tool_input):
+        """가짜 세션이 진짜 L1 훅(`guard.run`)을 데몬이 준 환경으로 부른다."""
+        payload = json.dumps({'tool_name': tool, 'tool_input': tool_input, 'cwd': str(ctx.cwd)}, ensure_ascii=False)
+        return guard.run(host, payload, ctx.env, poll=0.05,
+                         opener=lambda cwd=None, env=None: DaemonQueue.open(cwd=cwd, env=env, clock=self.clock))
 
     # ---- 진행 ---------------------------------------------------------------
 

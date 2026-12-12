@@ -14,13 +14,13 @@ import sys
 from . import queue_ops
 from .queue_ops import MAIN, Queue, QueueError, RoleError, sub_actor
 
-MAIN_ONLY = ('add', 'lease', 'reclaim', 'accept', 'reject', 'requeue', 'cancel', 'permit', 'deny', 'snapshot', 'log')
+MAIN_ONLY = ('add', 'lease', 'reclaim', 'accept', 'reject', 'requeue', 'cancel', 'permit', 'deny', 'snapshot', 'log', 'ack')
 SUB_COMMANDS = ('finish', 'fail', 'handoff', 'human', 'propose')
 
 DESCRIPTION = """작업 큐 쓰기 경로(SQLite WAL). HERDR_CREW_ROLE=sub이면 메인용 명령은 거부된다.
 
 서브용: finish fail handoff human propose
-메인용: add lease reclaim accept reject requeue cancel permit deny snapshot log (human은 FAILED_FATAL 작업에 한해 메인도 쓴다)
+메인용: add lease reclaim accept reject requeue cancel permit deny snapshot log ack (human은 FAILED_FATAL 작업에 한해 메인도 쓴다)
         lease는 데몬 없이 손으로 돌릴 때 리스를 잡는 용도다(`hflow worktree add` → 서브 → `hflow gate`가 이어진다)
 공용:   init show path
 """
@@ -109,6 +109,9 @@ def build_parser():
     p = sub('log', '판단 이력 1줄 기록(메인)')
     p.add_argument('text')
     p.add_argument('--task')
+
+    p = sub('ack', '이벤트 처리를 데몬에 알림(메인)')
+    p.add_argument('event_id', type=int)
 
     p = sub('finish', '종료 보고(서브). DONE 판정은 데몬이 한다')
     p.add_argument('task_id')
@@ -290,6 +293,9 @@ def run(queue, args, role, env):
     if cmd == 'log':
         entry = queue.log_decision(args.text, task_id=args.task, actor=actor)
         return entry, '기록: ' + entry['text']
+    if cmd == 'ack':
+        entry = queue.ack(args.event_id, actor=actor)
+        return entry, '이벤트 %d까지 처리했다고 기록' % entry['event_id']
     if cmd == 'finish':
         task = queue.finish(args.task_id, summary=args.summary, outputs=args.outputs, log=args.log, actor=actor, worker=worker)
         return task, _task_text(task, '종료 보고 기록(DONE 판정은 데몬이 한다)')

@@ -21,7 +21,17 @@ def emit(text):
     print(json.dumps({'type': 'assistant', 'text': text}, ensure_ascii=False), flush=True)
 
 
-if mode == 'silent':
+if mode == 'usage':
+    # 실제 stream-json처럼 usage가 든 assistant 줄. 서브에이전트 줄은 parent_tool_use_id가 있다(따로 센다).
+    def turn(read, parent=None):
+        print(json.dumps({'type': 'assistant', 'parent_tool_use_id': parent,
+                          'message': {'role': 'assistant', 'usage': {'input_tokens': 3, 'cache_creation_input_tokens': 100,
+                                                                      'cache_read_input_tokens': read, 'output_tokens': 9}}}), flush=True)
+    turn(1000)
+    turn(5000, parent='toolu_sub')
+    turn(40000)
+    print(json.dumps({'type': 'result', 'usage': {'input_tokens': 999999}}), flush=True)
+elif mode == 'silent':
     time.sleep(60)
 elif mode == 'limit':
     emit('working')

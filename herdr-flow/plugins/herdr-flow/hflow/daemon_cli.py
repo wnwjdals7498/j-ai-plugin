@@ -189,6 +189,13 @@ def _read_state(flow):
 
 # ---- 현황 --------------------------------------------------------------------------------
 
+def _session_item(row, run):
+    """세션 한 줄. 컨텍스트는 데몬이 마지막으로 잰 값(`ctx_pct`)이거나, 잴 수 없는 이유(`ctx_note`)다."""
+    return {'session_id': row['session_id'], 'role': row['role'], 'task_id': row['task_id'], 'started_at': row['started_at'],
+            'ctx_pct': run.get('ctx_pct') if run.get('ctx_pct') is not None else row.get('peak_ctx_pct'),
+            'ctx_note': run.get('ctx_note')}
+
+
 def collect_status(queue, flow):
     """데몬 상태 파일 + 큐 스냅샷을 합친 현황."""
     state = _read_state(flow)
@@ -207,7 +214,7 @@ def collect_status(queue, flow):
         'in_progress': snap['in_progress'], 'failed': snap['failed'], 'needs_human': needs_human,
         'proposals_open': snap['proposals_open'], 'permission_open': snap['permission_open'],
         'waiting': state.get('waiting', {}), 'gate_defer': state.get('gate_defer', {}), 'stuck': state.get('stuck', []),
-        'sessions': [{'session_id': s['session_id'], 'role': s['role'], 'task_id': s['task_id'], 'started_at': s['started_at']} for s in sessions],
+        'sessions': [_session_item(s, state.get('runs', {}).get(s['session_id'], {})) for s in sessions],
         'reports': state.get('reports', [])[-3:], 'errors': state.get('errors', [])[-3:],
     }
 
@@ -236,7 +243,13 @@ def render_status(info):
     for item in info['permission_open']:
         lines.append('권한 요청 대기: %s %s %s' % (item['req_id'], item['action'], item['target']))
     for sess in info['sessions']:
-        lines.append('세션: %s %s %s' % (sess['session_id'], sess['role'], sess['task_id'] or ''))
+        if sess.get('ctx_note'):
+            ctx = ' · 컨텍스트 측정 불가(%s)' % sess['ctx_note']
+        elif sess.get('ctx_pct') is not None:
+            ctx = ' · 컨텍스트 %s%%' % sess['ctx_pct']
+        else:
+            ctx = ' · 컨텍스트 측정 대기'
+        lines.append('세션: %s %s %s%s' % (sess['session_id'], sess['role'], sess['task_id'] or '', ctx))
     for path in info['reports']:
         lines.append('최근 보고서: %s' % path)
     for item in info['errors']:
