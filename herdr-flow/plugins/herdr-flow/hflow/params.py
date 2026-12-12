@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 
+from . import context
+
 DEFAULTS = {
     # 13장 표 그대로
     'SUB_SOFT_LIMIT': 60,
@@ -49,6 +51,10 @@ DEFAULTS = {
     'LIMIT_COOLDOWN': 3600,      # 서브가 사용량 한도를 만났을 때 그 에이전트를 쉬게 하는 시간(초)
     'PLAN_SECTION_CHARS': 12000, # `hflow start`가 요구 문서를 나누는 구역 하나의 최대 글자 수
     'GATE_WORKERS': 2,           # 병합 관문을 동시에 돌리는 스레드 수(데몬 `run`)
+    # 6단계(컨텍스트 측정·컨테이너)가 더한 값
+    'CONTEXT_LIMIT': 200000,     # 모델 컨텍스트 한도(토큰). 사용률의 분모. 모델별 값은 CONTEXT_LIMITS
+    'CONTEXT_FIRST_READ': 120,   # 세션을 띄운 뒤 이 시간(초) 안에 토큰 실측값이 없으면 "측정 불가"로 기록한다
+    'CONTAINER_PIDS': 512,       # 컨테이너 프로세스 수 제한
 }
 
 # 문자열 설정. 빈 값은 "정하지 않음"(코드가 기본 규칙을 쓴다).
@@ -59,6 +65,7 @@ STRING_DEFAULTS = {
     'BACKEND': '',              # 세션 실행 백엔드. 비면 HERDR_ENV=1일 때 herdr, 아니면 headless
     'HEADLESS_COMMAND': '',     # headless 백엔드가 실행할 명령(시험·특수 설치용). 비면 에이전트 설정의 claude 명령
     'STALE_CATALOG': 'block',   # 카탈로그가 168시간 넘게 갱신되지 않았을 때: block(배정을 기다림) | allow(그대로 씀)
+    'CONTEXT_LIMITS': '',       # 모델별 컨텍스트 한도. JSON 객체 {"모델 이름 조각": 토큰 수}. 처음 맞는 항목이 CONTEXT_LIMIT보다 우선
 }
 STRING_CHOICES = {'BACKEND': ('', 'herdr', 'headless'), 'STALE_CATALOG': ('block', 'allow')}
 
@@ -81,6 +88,11 @@ def _clean_string(name, value):
     if not isinstance(value, str):
         raise ParamsError('%s는 문자열이어야 한다: %r' % (name, value))
     text = value.strip()
+    if name == 'CONTEXT_LIMITS' and text:
+        try:
+            context.parse_limits(text)
+        except ValueError as exc:
+            raise ParamsError('CONTEXT_LIMITS가 올바르지 않다: %s' % exc)
     if name in STRING_CHOICES and text not in STRING_CHOICES[name]:
         raise ParamsError('%s는 %s 중 하나여야 한다: %r' % (name, ', '.join(repr(c) for c in STRING_CHOICES[name]), value))
     if name == 'OUTPUTS_DIR':
