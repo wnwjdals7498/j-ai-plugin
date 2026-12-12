@@ -72,11 +72,6 @@ def top_kind(doc: OutlineDoc) -> Optional[str]:
     return text_kind(doc.text)
 
 
-def _loose(text: str) -> str:
-    """공백 차이를 무시하는 비교용 값. 서버가 Markdown 서식(빈 줄 등)을 다시 정리해도 같게 본다."""
-    return re.sub(r"\s+", "", normalize_text(text))
-
-
 def _require_clean(text: str) -> None:
     found = find_secrets(text)
     if found:
@@ -198,19 +193,24 @@ class OutlineDocuments:
         _check_sha(expect_sha, current.sha256)
         if top_kind(current) is not None and text_kind(text) != top_kind(current):
             raise FlowError("상위 문서의 표지(ledger-kind)를 지우거나 바꿀 수 없음")
+        if top_kind(current) is None and text_kind(text) is not None:
+            raise FlowError("본문 끝에 상위 문서 표지(ledger-kind)를 넣을 수 없음")
         saved = self._client.update_document(current.id, text, revision)
         reread = self._client.get_document(current.id)
+        if reread.sha256 != saved.sha256:  # 리비전·공백과 무관하게, 저장 직후 본문이 바뀌었다
+            raise OutlineConflict(
+                f"저장 직후 본문이 다른 곳에서 바뀜(저장 버전 {saved.revision} → 현재 {reread.revision}, "
+                f"sha256 {reread.sha256[:12]}). 다른 편집기가 덮어썼을 수 있으니 `ledger doc get`으로 확인하세요"
+            )
         warnings = []
-        if _loose(reread.text) != _loose(text):
-            if reread.revision != saved.revision:
-                raise OutlineError(
-                    f"저장 뒤 다시 읽은 본문이 보낸 본문과 다름(저장 버전 {saved.revision} → 현재 {reread.revision}, "
-                    f"sha256 {reread.sha256[:12]}). 다른 편집기가 덮어썼을 수 있으니 `ledger doc get`으로 확인하세요"
-                )
-            warnings.append("서버가 본문 서식을 다시 정리해 저장함. 이후에는 `doc get`으로 읽은 sha256을 쓰세요")
+        if saved.sha256 != text_sha256(text):
+            warnings.append(
+                f"서버가 본문 서식을 다시 정리해 저장함. 이후에는 `doc get`으로 읽은 sha256({reread.sha256[:12]})을 쓰세요"
+            )
         before = len(normalize_text(current.text))
-        if before and len(normalize_text(reread.text)) < before * _SHRINK_WARN:
-            warnings.append(f"본문 길이가 20% 넘게 줄었음 ({before}자 → {len(normalize_text(reread.text))}자)")
+        after = len(normalize_text(reread.text))
+        if before and after <= before * _SHRINK_WARN:
+            warnings.append(f"본문 길이가 20% 이상 줄었음 ({before}자 → {after}자)")
         return PutResult(reread, tuple(warnings))
 
     def freeze(
@@ -226,9 +226,10 @@ class OutlineDocuments:
         _check_sha(expect_sha, doc.sha256)
         if verify_delay > 0:
             self._sleep(verify_delay)
-            later = self._client.get_document(doc_ref)
-            if later.revision != doc.revision or later.sha256 != doc.sha256:
+            later = self._client.get_document(doc.id)
+            if later.sha256 != doc.sha256:
                 raise OutlineConflict("지연 재읽기에서 본문이 바뀐 것을 확인함. 다른 편집기가 덮어썼을 수 있음")
+            doc = later  # 본문이 같고 revision만 오른 경우(제목 변경 등)는 최신 revision으로 기록한다
         line = f"[문서] {doc.url_id}@{doc.revision} id={doc.id} sha256={doc.sha256[:12]}"
         item = tracker.find_item(work_code)
         for comment in tracker.list_comments(item):

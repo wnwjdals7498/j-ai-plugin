@@ -18,7 +18,7 @@ from ledger.outline_documents import (
     OutlineDocuments,
     top_kind,
 )
-from ledger.settings import RepoSettings
+from ledger.settings import RepoSettings, ResolvedRepo
 from ledger.work import short_host
 
 DOC_COMMAND = "doc"
@@ -84,6 +84,9 @@ def run_doc(
     err: TextIO,
     documents: Optional[OutlineDocuments] = None,
 ) -> int:
+    config_error = settings.repo.config_error if isinstance(settings.repo, ResolvedRepo) else None
+    if config_error is not None:  # 기본 프로필에서 삼켜진 ledger.yml 원래 오류를 그대로 보인다
+        raise ValueError(config_error)
     if settings.docs != "outline":
         raise FlowError("docs: outline 설정이 필요함 (.ledger/ledger.yml의 docs·outline.collection)")
     docs = documents if documents is not None else make_outline(settings, env)
@@ -149,7 +152,9 @@ def run_doc(
 
     if command == "stamp":
         doc, written = docs.stamp(ref, args.commit, args.work)
-        say(f"{'반영 기록' if written else '이미 기록됨'}: {doc.url_id}@{doc.revision} {args.commit[:7]} {args.work}")
+        say(
+            f"{'반영 기록' if written else '이미 기록됨'}: {doc.url_id}@{doc.revision} {args.commit.strip().lower()[:7]} {args.work}"
+        )
         return 0
 
     raise FlowError(f"지원하지 않는 doc 명령: {command}")

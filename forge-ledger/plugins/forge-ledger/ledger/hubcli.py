@@ -236,7 +236,9 @@ def _run_dashboard(args: argparse.Namespace, env: Mapping[str, str], now: _Now, 
 def _redact_hub_error(message: str, env: Mapping[str, str]) -> str:
     try:
         profiles = load_profiles(env).profiles.values()
-        connections = [conn for profile in profiles for conn in (profile.tracker_conn, profile.forge_conn)]
+        connections = [
+            conn for profile in profiles for conn in (profile.tracker_conn, profile.forge_conn, profile.docs_conn)
+        ]
     except (ValueError, OSError):
         connections = []
     return redact_connection_error(message, env, connections)

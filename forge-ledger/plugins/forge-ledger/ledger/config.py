@@ -101,7 +101,11 @@ def load_settings_config_text(text: str) -> LedgerConfig:
 def _load_config_text(text: str, *, future: bool) -> LedgerConfig:
     raw = loads(text)
     if future:
-        for key, allowed in (("tracker", ("plane", "linear")), ("forge", ("gitea", "gitlab"))):
+        for key, allowed in (
+            ("tracker", ("plane", "linear")),
+            ("forge", ("gitea", "gitlab")),
+            ("docs", ("plane", "outline")),
+        ):
             if key in raw and raw[key] not in allowed:
                 raise UnknownAdapterKind(f"알 수 없는 값: {key}")
     _check_allowed_keys(raw, _SETTINGS_TOP_KEYS if future else _TOP_KEYS, "")
