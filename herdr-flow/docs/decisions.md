@@ -71,3 +71,39 @@
 **저장 위치·환경 변수**: `HFLOW_DIR` > 원본 저장소 `.herdr-flow/` > 현재 폴더 `.herdr-flow/`. 분리된 git 폴더·맨 저장소는 git 폴더 안 `herdr-flow/`. `HFLOW_ROOT`(경로 검사 기준), `HFLOW_TASK`(다른 작업 id 거부), `HFLOW_WORKER`(낡은 작업자 거부)는 데몬이 서브를 띄울 때 넣는다. 결정 문서·인계 노트·명세는 서브의 worktree 안에 있고 DB에는 `/` 구분 상대 경로만 저장되므로, worktree를 지우기 전에 데몬이 보존해야 한다(5단계).
 
 **파라미터**: 13장 15개 + `REASON_MAX`(60)·`DECISION_MAX`(200)·`PERMIT_TTL`(900초)·`BUSY_TIMEOUT`(30초)·`REPEAT_FATAL`(2). `SUMMARY_MAX`·`REASON_MAX`는 스키마 CHECK(30·60)와 맞춰야 해서 낮출 수만 있다.
+
+## 3단계(병합 관문·worktree)에서 정한 것
+
+사용법과 표는 [`queue.md`](../plugins/herdr-flow/skills/herdr-flow-main/references/queue.md) 8~11절이다. 여기에는 선택과 이유만 적는다.
+
+**2단계 결정을 고친 것**
+- `cancel --cascade`를 메인 전용 CLI로 추가했다(설계서 4.5). 2단계의 "연쇄 취소는 데몬 전용"은 잘못이었다. 서브는 `cancel` 자체가 거부돼 그대로 못 쓴다. 데몬 루프용 `DaemonQueue.cancel_cascade`는 그대로 둔다. 후속 중 취소할 수 없는 것(진행 중 등)은 건드리지 않고 `skipped`로 알리고, 연쇄는 한 트랜잭션이다.
+- `hflow queue lease`를 메인 전용으로 추가했다. 손으로 돌리는 흐름에 리스 획득이 빠져 있었다. 이것만 CLI가 `DaemonQueue`를 연다(`Queue`에는 여전히 없다). 작업자 id 기본값은 `hand-<작업 id>`다.
+- `reclaim_expired`는 종료 보고(`report_kind`)를 낸 작업을 회수하지 않는다. 관문이 보류 중일 때 `TIMEOUT`으로 되돌아가면 안 된다.
+
+**worktree**
+- 상태는 따로 저장하지 않고 `git worktree list`에서 읽는다. 관리 대상은 `<WORKTREE_ROOT>/T-<n>`과 `T-<n>.kept-<n>`뿐이다. 보존은 폴더·브랜치 이름 바꾸기(`.kept-N`·`-kept-N`)로 표현한다.
+- 통합 브랜치 이름은 설정값이다. 비었으면 `main`, 그것도 없으면 `master`. 사용자가 지금 어느 브랜치에 있는지로 정하지 않는다(다른 브랜치로 옮겨 가 있어도 엉뚱한 곳에 병합되지 않게).
+- worktree 위치 기본값은 저장소 옆 `<저장소>.hflow-wt`다. 저장소 안이면 거부한다. 기준은 로컬 통합 브랜치 끝이고 fetch하지 않는다.
+- 재시도는 새 worktree, `CONTEXT_HANDOFF`만 재사용, `CONTEXT_KILLED`는 `.kept-N` 보존이다. 이전 시도 정리는 `force` 제거라 안 모인 미커밋 변경이 사라지지만, 문서는 먼저 큐 폴더로 복사하고 병합 안 된 커밋이 있는 브랜치는 이름만 바꿔 남긴다.
+- **`.hflow/` 문서 폴더**: 서브가 `git add -A`로 커밋하면 명세 복사본·로그·결정 문서가 범위 밖 변경이 된다. worktree 안에 `.hflow/`(안의 `.gitignore`가 `*`)를 만들어 git에서 숨기고, 서브는 문서를 여기에 쓴다. 커밋되지 않은 명세는 `.hflow/spec/<명세 경로>`로 복사한다. 서브 스킬이 이 규칙을 안내한다.
+- 보존: 지우거나 옮기기 전, 그리고 관문 시작 때 `spec_path`·`decision_doc`·`handoff_note`·`detail_log`를 `<큐 폴더>/artifacts/<작업>/files/<상대 경로>`로 복사한다. DB의 경로 열은 바꾸지 않는다(`queue show`가 보존 폴더를 알려 준다). 작업 폴더 밖을 가리키는 링크는 복사하지 않는다.
+
+**병합 관문**
+- 1~3단계(범위·보정·검증)는 잠금 밖, 4단계(rebase·재검증·ff)만 파일 잠금(`merge.lock`) 안이다. 설계서가 rebase 뒤 재검증을 두므로 병렬 검증이 안전하고, "병합은 한 번에 하나"는 4단계가 지킨다. 잠금 방식은 forge-ledger `filelock.py`를 따르되 시간 제한을 더했다(플러그인끼리 import하지 않으려고 복사).
+- **범위 검사 대상**: `base..HEAD`의 모든 커밋이 건드린 경로의 합집합 + 미커밋·스테이징·삭제·미추적 변경. `base`는 통합 브랜치와의 merge-base다. 이름 바꿈은 `--no-renames`로 옛·새 경로를 따로 받아 둘 다 검사한다. 합집합으로 보는 이유는 중간에 범위 밖을 건드렸다 되돌려도 그 커밋이 통합 브랜치 이력으로 들어가기 때문이다.
+- **미커밋 변경 방침**: 범위 안이면 관문이 한 커밋으로 모아 병합하고(`--no-verify`, 저장소 훅 비활성), 범위 밖이면 `SCOPE_VIOLATION`. 서브가 보고한 문서가 **미추적**이면 위반으로 세지 않고 보존 뒤 worktree에서 지운다(acceptance가 기대지 못하게). `assume-unchanged`·`skip-worktree`는 검사 전에 풀어 숨긴 변경을 드러낸다. 무시 규칙(.gitignore)에 걸린 파일은 검사하지 않는다(알려진 한계).
+- **RESEARCH·PLAN**: 설계서의 "`outputs/` 아래 산출물"을 저장소 최상위 `OUTPUTS_DIR`(기본 `outputs`)로 읽었고, `target_scope` 안이라는 조건도 함께 건다. acceptance는 건너뛰고 병합은 한다.
+- **원본 폴더 보호**: 통합 브랜치가 어디에도 체크아웃돼 있지 않으면 `update-ref`(옛 값 확인)만, 체크아웃돼 있으면 그 폴더에서 `merge --ff-only`만 쓴다. 병합이 건드릴 경로와 겹치는 미커밋·스테이징·미추적·무시된 기존 파일이 있거나 병합·rebase가 멈춰 있으면 보류한다. 모든 미커밋 변경에서 거부하지 않은 이유는 이 저장소처럼 원본 폴더에 항상 미추적 파일이 있어서다. `reset --hard`·`clean`·`checkout --force`·`stash`·강제 ref 갱신은 쓰지 않고, 시험이 호출한 git 명령 목록으로 확인한다.
+- **보류(DEFERRED)**: 작업 탓이 아닌 이유(사용자 변경·잠금·멈춘 병합)로는 작업을 실패시키지 않는다. 상태·`report_kind`는 그대로 두고 `gate_deferred` 이벤트만 남기며, 같은 `gate`를 다시 부르면 이어진다. error_code 10종에 맞는 것이 없고, 실패 처리하면 시도 횟수와 새 worktree 비용을 낭비하기 때문이다. 5단계 데몬은 보류를 주기적으로 다시 시도하고 사용자에게 알려야 한다.
+- **통합 중 브랜치가 움직이면** `MERGE_ROUNDS`(3)까지 rebase부터 다시 하고, 넘으면 `MERGE_CONFLICT`(재시도). rebase가 필요 없었으면 재검증하지 않는다. rebase 충돌은 `rebase --abort` 뒤 `MERGE_CONFLICT`.
+- **복구**: 병합(ff) 직후 `gate_merged` 이벤트(커밋·`outputs`)를 남기고 `mark_done`을 한다. 그 사이에 죽으면 다음 `gate`가 이 이벤트를 보고 DONE 기록만 이어 간다(`outputs`가 빈 diff로 덮이지 않는다).
+- **기록**: 성공은 `mark_done(outputs=실제 diff)`, 실패는 `fail_task`. 실패 상세는 큐 폴더의 `gate-<attempt>.log`이고 `detail_log`에는 `@flow/<큐 폴더 기준 경로>`로 저장한다(작업 폴더 밖이라 `rel_path` 검사를 못 거치므로 데몬 전용 `log_stored`로 넣는다). 재시도하는 서브에게는 이 로그를 넘긴다(5단계가 읽는다).
+- **acceptance 실행기**: `runner(command, cwd, timeout) -> AcceptanceResult`를 주입한다. 기본 실행기는 `HERDR_CREW_ROLE`·`HFLOW_TASK`·`HFLOW_WORKER`를 지운 환경에서 셸로 실행하고 시간이 넘으면 프로세스 트리를 끊는다(Windows `taskkill /T`, POSIX 프로세스 그룹). 실행기가 예외를 내면 `TOOL_ERROR`, 시간 초과·0 아닌 종료는 `ACCEPTANCE_FAILED`다. 컨테이너 어댑터(6단계)가 같은 시그니처로 감싼다.
+- **CLI 종료 코드**: `hflow gate`는 0 `DONE`, 6 실패 기록, 7 보류. 서브 거부는 4(큐 CLI와 같다).
+
+**알려진 한계·위험**
+- 서브가 쓴 `acceptance`나 심볼릭 링크 내용은 검사하지 않는다(링크는 경로만 본다). 실행 격리는 4단계 훅·6단계 컨테이너의 몫이다.
+- `.gitignore`로 무시된 파일의 변경은 범위 검사를 받지 않는다. 병합되지 않으므로 통합 브랜치에는 영향이 없지만 acceptance 결과에는 영향을 줄 수 있다.
+- 서브가 worktree 밖(예: 저장소의 공통 `.git`)을 건드리는 것은 이 단계가 막지 못한다(4단계 L1 훅 범위).
+- 원본 폴더에서 `merge --ff-only`가 사용자의 작업 폴더 파일을 갱신한다. 통합 브랜치를 체크아웃한 폴더라면 피할 수 없고, 겹치는 변경은 보류로 지킨다.
