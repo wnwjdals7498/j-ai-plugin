@@ -1,0 +1,452 @@
+"""agy·여러 Claude 계정(필요하면 Codex)에 스킬 링크와 세션 시작 훅을 등록하고, 옛 herdr-crew 링크·훅을 해제한다.
+
+사용: hflow install-hosts [--apply] [--host claude|codex|agy]... [--python 경로] [--keep-legacy | --legacy-only]
+
+- 기본은 dry-run이다. 바꿀 내용만 출력하고 아무것도 쓰지 않는다. `--apply`가 있어야 바꾼다.
+- 설치 대상 기본값은 Claude 계정(`local.json`까지 반영)과 agy다. Claude·Codex 마켓플레이스로 플러그인을 설치한 호스트는 훅이
+  이미 있으므로 대상에서 뺀다(중복 훅 방지). Codex가 필요하면 `--host codex`.
+- 옛 herdr-crew의 스킬 링크(`herdr-crew`, `herdr-crew-claude|codex|agy`)와 세션 시작 훅은 설치된 모든 호스트에서 찾아 해제한다.
+  링크는 링크 자체만 지운다. 링크가 가리키는 원본 폴더는 지우지 않는다. 링크가 아닌 실제 폴더는 건드리지 않고 알린다.
+- 바꾸는 설정 파일은 먼저 `<파일>.bak-<시각>-herdr-flow`로 백업한다.
+- 모든 대상의 링크·설정 파일·쓰기 가능 여부를 먼저 검사해 하나라도 걸리면 아무것도 바꾸지 않고 STOP한다.
+- Windows: 심볼릭 링크 권한이 없으면 디렉터리 연결(junction)을 쓴다.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import time
+
+from . import models
+from .util import WINDOWS, expand
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+HOOK_SCRIPT = PLUGIN_ROOT / 'hooks' / 'session_start.py'
+SKILL_NAMES = ('herdr-flow-main', 'herdr-flow-sub')
+LEGACY_LINKS = ('herdr-crew', 'herdr-crew-claude', 'herdr-crew-codex', 'herdr-crew-agy')
+HOST_CHOICES = ('claude', 'codex', 'agy')
+DEFAULT_HOSTS = ('claude', 'agy')
+NEW_HOOK_RE = re.compile(r'herdr-flow.*session_start\.py')
+LEGACY_HOOK_RE = re.compile(
+    r'(?:^|[\s"\'/\\])'
+    r'(?:herdr-crew|herdr-crew-core|herdr-crew-(?:claude|codex|agy)[/\\]core)'
+    r'[/\\]hooks[/\\]session-start\.(?:py|sh)'
+    r'(?=$|[\s"\'])'
+)
+
+
+class Stop(Exception):
+    pass
+
+
+def is_legacy_hook_cmd(cmd):
+    return isinstance(cmd, str) and bool(LEGACY_HOOK_RE.search(cmd))
+
+
+def is_new_hook_cmd(cmd):
+    return isinstance(cmd, str) and bool(NEW_HOOK_RE.search(cmd))
+
+
+def hook_cmd(python, host):
+    script = HOOK_SCRIPT.as_posix() if WINDOWS else str(HOOK_SCRIPT)
+    if WINDOWS:
+        return subprocess.list2cmdline([python, script, host])  # 공백이 있을 때만 따옴표를 붙인다
+    return shlex.join([python, script, host])
+
+
+class Installer:
+    def __init__(self, apply=False, hosts=DEFAULT_HOSTS, python=None, install=True, legacy=True):
+        self.apply = apply
+        self.hosts = tuple(hosts)
+        self.python = python or sys.executable
+        self.install = install
+        self.legacy = legacy
+        self.ts = time.strftime('%Y%m%d-%H%M%S')
+        self.home = Path.home()
+
+    def say(self, *parts):
+        print(('' if self.apply else '[dry-run] ') + ' '.join(str(p) for p in parts), flush=True)
+
+    # ---- 파일·권한 ----
+    def backup(self, path):
+        if not path.exists():
+            return
+        dest = path.with_name(path.name + f'.bak-{self.ts}-herdr-flow')
+        n = 1
+        while dest.exists():
+            dest = path.with_name(path.name + f'.bak-{self.ts}-{n}-herdr-flow')
+            n += 1
+        if self.apply:
+            shutil.copy2(path, dest)
+        self.say('backup', dest)
+
+    @staticmethod
+    def load(path, default):
+        if path.exists():
+            try:
+                raw = path.read_text(encoding='utf-8')
+            except (OSError, UnicodeDecodeError) as exc:
+                raise Stop(f'설정 파일 읽기 실패 {path}: {exc}') from exc
+            if raw.strip():
+                try:
+                    data = json.loads(raw)
+                except ValueError as exc:
+                    raise Stop(f'설정 JSON 오류 {path}: {exc}') from exc
+                if not isinstance(data, dict):
+                    raise Stop(f'설정 파일 최상위가 JSON 객체가 아님 {path}')
+                return data
+        return json.loads(json.dumps(default))
+
+    def save(self, path, data):
+        if not self.apply:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+
+    @staticmethod
+    def nearest_existing(path):
+        cur = Path(path)
+        while not cur.exists():
+            if cur.parent == cur:
+                break
+            cur = cur.parent
+        return cur
+
+    def check_dir_writable(self, path):
+        cur = self.nearest_existing(path)
+        if not cur.is_dir():
+            raise Stop(f'디렉터리가 아님 {cur}')
+        if not os.access(cur, os.W_OK):
+            raise Stop(f'쓰기 권한 없음 {cur}')
+
+    def check_file_writable(self, path):
+        self.check_dir_writable(path.parent)
+        if path.exists():
+            if not path.is_file():
+                raise Stop(f'파일이 아님 {path}')
+            if not os.access(path, os.W_OK):
+                raise Stop(f'쓰기 권한 없음 {path}')
+            try:  # os.access는 Windows 읽기 전용 속성을 놓치므로 실제로 열어 본다
+                with open(path, 'r+b'):
+                    pass
+            except OSError as exc:
+                raise Stop(f'쓰기 권한 없음 {path}: {exc}') from exc
+
+    # ---- 링크 ----
+    @staticmethod
+    def same(a, b):
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+    @staticmethod
+    def is_link(path):
+        if os.path.islink(path):
+            return True
+        isjunction = getattr(os.path, 'isjunction', None)
+        if isjunction and isjunction(path):
+            return True
+        if WINDOWS:
+            try:
+                st = os.lstat(path)
+            except OSError:
+                return False
+            tag = getattr(st, 'st_reparse_tag', 0)
+            if tag and tag == getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', -1):
+                return True
+        return False
+
+    @staticmethod
+    def path_basename(raw):
+        cleaned = str(raw).rstrip('/\\')
+        return re.split(r'[\\/]', cleaned)[-1] if cleaned else ''
+
+    @staticmethod
+    def remove_link(path):
+        try:
+            os.unlink(path)
+        except PermissionError:
+            if not WINDOWS:
+                raise
+            os.rmdir(path)  # junction은 rmdir로 링크만 지운다
+
+    def make_dir_link(self, dst, src):
+        try:
+            os.symlink(src, dst, target_is_directory=True)
+            return 'symlink'
+        except OSError:
+            if not WINDOWS:
+                raise
+        proc = subprocess.run(['cmd', '/c', 'mklink', '/J', str(dst), str(src)],
+                              capture_output=True, text=True, errors='replace', check=False)
+        if proc.returncode or not self.same(dst, src):
+            raise Stop(f'junction 생성 실패 {dst}: {proc.stdout.strip()} {proc.stderr.strip()}')
+        return 'junction'
+
+    def plan_new_links(self, skills_dir):
+        plans = []
+        for name in SKILL_NAMES:
+            dst, src = skills_dir / name, PLUGIN_ROOT / 'skills' / name
+            if os.path.lexists(dst):
+                if not self.same(dst, src):
+                    raise Stop(f'다른 대상이 이미 있음 {dst} -> {os.path.realpath(dst)}')
+                plans.append({'dst': dst, 'src': src, 'action': 'ok'})
+            else:
+                self.check_dir_writable(skills_dir)
+                plans.append({'dst': dst, 'src': src, 'action': 'create'})
+        return plans
+
+    def plan_legacy_links(self, skills_dir):
+        """옛 herdr-crew 링크를 찾는다. (제거할 링크, 알릴 말) 목록. 링크가 아니면 건드리지 않는다."""
+        remove, notes = [], []
+        for name in LEGACY_LINKS:
+            path = skills_dir / name
+            if not os.path.lexists(path):
+                continue
+            if not self.is_link(path):
+                notes.append(f'옛 이름이지만 링크가 아니라 건드리지 않음 {path}')
+                continue
+            try:
+                target = os.readlink(path)
+            except OSError as exc:
+                notes.append(f'링크 대상을 읽을 수 없어 건드리지 않음 {path}: {exc}')
+                continue
+            if os.path.normcase(self.path_basename(target)) != os.path.normcase(name):
+                notes.append(f'링크 대상 이름이 달라 건드리지 않음 {path} -> {target}')
+                continue
+            self.check_dir_writable(skills_dir)
+            remove.append((path, target))
+        return remove, notes
+
+    # ---- 훅 ----
+    @staticmethod
+    def strip_nested(starts, matcher):
+        """중첩 형식(claude·codex)에서 matcher에 맞는 훅을 뺀다. 빈 항목은 지운다. 뺀 개수를 돌려준다."""
+        removed = 0
+        for entry in list(starts):
+            hooks = entry.get('hooks') if isinstance(entry, dict) else None
+            if not isinstance(hooks, list):
+                continue
+            kept = [h for h in hooks if not (isinstance(h, dict) and matcher(h.get('command')))]
+            if len(kept) != len(hooks):
+                removed += len(hooks) - len(kept)
+                if kept:
+                    entry['hooks'] = kept
+                else:
+                    starts.remove(entry)
+        return removed
+
+    @staticmethod
+    def sync_nested(starts, cmd, new_entry):
+        found = changed = False
+        for entry in starts:
+            for hook in (entry.get('hooks') if isinstance(entry, dict) and isinstance(entry.get('hooks'), list) else []):
+                if isinstance(hook, dict) and is_new_hook_cmd(hook.get('command')):
+                    found = True
+                    if hook['command'] != cmd:
+                        hook['command'] = cmd
+                        changed = True
+        if not found:
+            starts.append(new_entry)
+            return 'added'
+        return 'updated' if changed else 'ok'
+
+    def plan_nested_hook(self, path, default, host, cmd, install, legacy):
+        data = self.load(path, default)
+        if 'hooks' in data and not isinstance(data['hooks'], dict):
+            raise Stop(f'hooks 항목이 JSON 객체가 아님 {path}')
+        hooks = data.setdefault('hooks', {})
+        if 'SessionStart' in hooks and not isinstance(hooks['SessionStart'], list):
+            raise Stop(f'SessionStart 항목이 배열이 아님 {path}')
+        starts = hooks.setdefault('SessionStart', [])
+        removed = self.strip_nested(starts, is_legacy_hook_cmd) if legacy else 0
+        state = None
+        if install:
+            entry = {'hooks': [{'type': 'command', 'command': cmd, 'timeout': 5}]}
+            if host == 'claude':
+                entry = {'matcher': '^(startup|resume|clear|compact)$', **entry}
+            state = self.sync_nested(starts, cmd, entry)
+        return self.finish_hook_plan(path, data, state, removed, cmd)
+
+    def plan_agy_hook(self, path, cmd, install, legacy):
+        data = self.load(path, {})
+        removed = 0
+        if legacy and 'herdr-crew' in data:
+            old = data['herdr-crew']
+            if not isinstance(old, dict):
+                raise Stop(f'herdr-crew 항목이 JSON 객체가 아님 {path}')
+            starts = old.get('SessionStart')
+            if starts is not None:
+                if not isinstance(starts, list):
+                    raise Stop(f'SessionStart 항목이 배열이 아님 {path}')
+                kept = [h for h in starts if not (isinstance(h, dict) and is_legacy_hook_cmd(h.get('command')))]
+                removed = len(starts) - len(kept)
+                if removed:
+                    if kept:
+                        old['SessionStart'] = kept
+                    else:
+                        del old['SessionStart']
+                    if not old:
+                        del data['herdr-crew']
+        state = None
+        if install:
+            entry = data.setdefault('herdr-flow', {})
+            if not isinstance(entry, dict):
+                raise Stop(f'herdr-flow 항목이 JSON 객체가 아님 {path}')
+            starts = entry.setdefault('SessionStart', [])
+            if not isinstance(starts, list):
+                raise Stop(f'SessionStart 항목이 배열이 아님 {path}')
+            new_hook = {'type': 'command', 'command': cmd, 'timeout': 5}
+            existing = [h for h in starts if isinstance(h, dict) and is_new_hook_cmd(h.get('command'))]
+            if not existing:
+                starts.append(new_hook)
+                state = 'added'
+            elif existing[0]['command'] != cmd:
+                existing[0]['command'] = cmd
+                state = 'updated'
+            else:
+                state = 'ok'
+        return self.finish_hook_plan(path, data, state, removed, cmd)
+
+    def finish_hook_plan(self, path, data, state, removed, cmd):
+        changed = state in ('added', 'updated') or removed
+        if changed:
+            self.check_file_writable(path)
+        return {'path': path, 'data': data, 'state': state, 'removed': removed, 'cmd': cmd, 'changed': bool(changed)}
+
+    def apply_hook(self, plan):
+        path = plan['path']
+        if plan['state'] == 'ok' and not plan['removed']:
+            self.say('hook ok', path)
+            return
+        if plan['changed']:
+            self.backup(path)
+            self.save(path, plan['data'])
+        if plan['state'] in ('added', 'updated'):
+            self.say('hook ' + plan['state'], path, '->', plan['cmd'])
+        elif plan['state'] == 'ok':
+            self.say('hook ok', path)
+        if plan['removed']:
+            self.say('old hook removed', path, f"({plan['removed']})")
+
+    # ---- 계획 ----
+    def targets(self):
+        """(이름, 호스트, 스킬 폴더, 설정 파일 경로, 기본 JSON) 목록. 설치된 도구만."""
+        found, seen = [], []
+        tiers = models.load_tiers()
+        for agent, config in models.claude_agents(tiers).items():
+            exe_name = models.launch_spec(config)[1][0]
+            if not config.get('config_dir') or not shutil.which(exe_name):
+                found.append({'note': f'{agent}: 실행 파일 없음, 건너뜀 {exe_name}'})
+                continue
+            folder = expand(config['config_dir'])
+            if not folder.is_dir():
+                found.append({'note': f'{agent}: 설정 폴더 없음, 건너뜀 {folder}'})
+                continue
+            if any(self.same(folder, s) for s in seen):
+                continue
+            seen.append(folder)
+            found.append({'label': f'{agent}: 설정 폴더 {folder}', 'host': 'claude', 'skills': folder / 'skills',
+                          'settings': folder / 'settings.json', 'default': {}})
+        if shutil.which('codex'):
+            found.append({'label': 'codex', 'host': 'codex', 'skills': self.home / '.codex' / 'skills',
+                          'settings': self.home / '.codex' / 'hooks.json', 'default': {'hooks': {}}})
+        else:
+            found.append({'note': 'codex 없음, 건너뜀'})
+        if shutil.which('agy'):
+            found.append({'label': 'agy', 'host': 'agy', 'skills': self.home / '.gemini' / 'config' / 'skills',
+                          'settings': self.home / '.gemini' / 'config' / 'hooks.json', 'default': {}})
+        else:
+            found.append({'note': 'agy 없음, 건너뜀'})
+        return found
+
+    def plan(self):
+        actions = []
+        for target in self.targets():
+            if 'note' in target:
+                actions.append({'kind': 'note', 'parts': (target['note'],)})
+                continue
+            install = self.install and target['host'] in self.hosts
+            action = {'kind': 'target', 'label': target['label'], 'links': [], 'legacy_links': [], 'notes': [], 'hook': None}
+            if install:
+                action['links'] = self.plan_new_links(target['skills'])
+            if self.legacy:
+                action['legacy_links'], action['notes'] = self.plan_legacy_links(target['skills'])
+            cmd = hook_cmd(self.python, target['host'])
+            if target['host'] == 'agy':
+                action['hook'] = self.plan_agy_hook(target['settings'], cmd, install, self.legacy)
+            else:
+                action['hook'] = self.plan_nested_hook(target['settings'], target['default'], target['host'], cmd, install, self.legacy)
+            if not install and not self.legacy:
+                continue
+            actions.append(action)
+        return actions
+
+    def run(self):
+        # 1단계(사전 검사): 어떤 링크·파일도 바꾸기 전에 모든 대상을 검사한다.
+        actions = self.plan()
+        # 2단계(적용): 새 링크 → 훅 → 옛 링크 순서. 새 것이 자리 잡은 뒤에 옛 것을 지운다.
+        for action in actions:
+            if action['kind'] == 'note':
+                self.say(*action['parts'])
+                continue
+            self.say(action['label'])
+            for link in action['links']:
+                self.apply_new_link(link)
+            if action['hook']:
+                self.apply_hook(action['hook'])
+            for note in action['notes']:
+                self.say('주의:', note)
+            for path, target in action['legacy_links']:
+                self.apply_legacy_link(path, target)
+        if not self.apply:
+            self.say('실제로 바꾸려면 --apply를 붙인다.')
+
+    def apply_new_link(self, link):
+        dst, src = link['dst'], link['src']
+        if link['action'] == 'ok':
+            self.say('link ok', dst)
+        elif not self.apply:
+            self.say('link create', dst, '->', src)
+        elif os.path.lexists(dst):
+            if not self.same(dst, src):
+                raise Stop(f'다른 대상이 이미 있음 {dst} -> {os.path.realpath(dst)}')
+            self.say('link ok', dst)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            kind = self.make_dir_link(dst, src)
+            self.say('link created', f'({kind})', dst, '->', src)
+
+    def apply_legacy_link(self, path, target):
+        if not self.apply:
+            self.say('old link remove', path, '->', target)
+        elif os.path.lexists(path):
+            self.remove_link(path)
+            self.say('old link removed', path, '->', target, '(원본 폴더는 그대로)')
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
+    parser = argparse.ArgumentParser(prog='hflow install-hosts', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--apply', action='store_true', help='실제로 바꾼다(없으면 dry-run)')
+    parser.add_argument('--host', action='append', choices=HOST_CHOICES, help='설치할 호스트(여러 번 가능). 기본: claude, agy')
+    parser.add_argument('--python', help='훅이 쓸 Python 실행 파일(기본: 지금 실행 중인 것)')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--keep-legacy', action='store_true', help='옛 herdr-crew 링크·훅을 그대로 둔다')
+    group.add_argument('--legacy-only', action='store_true', help='새로 설치하지 않고 옛 herdr-crew 링크·훅만 해제한다')
+    args = parser.parse_args(argv)
+    installer = Installer(args.apply, args.host or DEFAULT_HOSTS, args.python, install=not args.legacy_only, legacy=not args.keep_legacy)
+    try:
+        installer.run()
+    except (Stop, ValueError, OSError) as exc:
+        print('STOP:', exc, flush=True)
+        return 2
+    return 0

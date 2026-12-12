@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "^(startup|resume|clear|compact)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python_path}",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py", "claude"],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
