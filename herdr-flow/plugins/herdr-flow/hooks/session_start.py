@@ -14,7 +14,22 @@ HOSTS = ('claude', 'codex', 'agy')
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def daemon_message(env):
+    """데몬이 띄운 세션(HERDR_ENV와 무관). 비상주 메인은 `HFLOW_ROLE=daemon-main`, 데몬 모드 서브는 `HFLOW_TASK`가 있다."""
+    if env.get('HFLOW_ROLE') == 'daemon-main':
+        return ('[herdr-flow] 이 세션은 제어 데몬이 이벤트 때문에 띄운 비상주 메인이다(HFLOW_ROLE=daemon-main). '
+                '지시문의 입력(이벤트·스냅샷·판단 이력)이 맥락의 전부다. herdr-flow-main 스킬의 references/daemon.md를 따르고, '
+                '위임하지 않고 `hflow queue`로 직접 판단을 반영한 뒤 끝낸다.')
+    if env.get('HFLOW_TASK') and env.get('HERDR_CREW_ROLE') == 'sub':
+        return ('[herdr-flow] 이 세션은 데몬 모드 서브 세션이다(작업 %s). 위임하지 않는다. herdr-flow-sub 스킬의 "큐 작업(데몬 모드)" 절과 '
+                '받은 지시문을 따르고, 작업 하나만 한 뒤 `hflow queue`로 보고하고 끝낸다.' % env['HFLOW_TASK'])
+    return ''
+
+
 def message(host, env, root=ROOT):
+    daemon = daemon_message(env)
+    if daemon:
+        return daemon
     if env.get('HERDR_ENV') != '1':
         return ''
     if env.get('HERDR_CREW_ROLE') == 'sub':

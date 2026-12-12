@@ -195,6 +195,20 @@ class RestartRecoveryTest(dsupport.DaemonCase):
         second.tick()
         self.assertEqual(second.q.task(tid)['status'], 'DONE')
 
+    def test_clean_shutdown_lets_the_next_start_reclaim_immediately_without_killing_by_stale_ref(self):
+        tid = self.commit_spec_task()
+
+        def hang(ctx):
+            yield HANG
+        self.backend.subs[tid] = [hang]
+        self.tick()
+        self.d.shutdown()
+        self.assertTrue(self.backend.killed)
+        second, backend2 = self.new_daemon()
+        self.assertEqual(second.recover(), [tid], '리스가 살아 있어도 정상 종료로 끝낸 세션은 바로 회수한다')
+        self.assertEqual(backend2.terminated, [], '이미 끝낸 세션을 낡은 참조로 다시 죽이지 않는다(프로세스 id 재사용 위험)')
+        self.assertEqual(second.q.task(tid)['error_code'], 'TIMEOUT')
+
     def test_state_file_records_sessions(self):
         tid = self.commit_spec_task()
 

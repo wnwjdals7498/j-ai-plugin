@@ -100,7 +100,9 @@ Q show    T-042 [--json]
 | `SPEC_AMBIGUOUS` | 치명 | 서브·데몬 |
 | `PERMISSION_DENIED` | 치명 | 서브·데몬 |
 
-## 7. 데몬 전용 동작(라이브러리만)
+## 7. 데몬 전용 동작(라이브러리만, 5단계 데몬이 부른다)
+
+(제어 데몬 본체와 메인 호출 절차는 [`daemon.md`](daemon.md).)
 
 `hflow/queue_daemon.py`의 `DaemonQueue`에만 있고 CLI에는 없다: 리스 획득·연장·만료 회수, `DONE` 판정, 백오프(1/5/15분) 뒤 `PENDING` 복귀, `MAX_ATTEMPTS`(기본 3)·`MAX_HANDOFFS`(기본 2) 처리, 선행 실패 후속 목록, 취소 연쇄(`cancel_cascade`, 데몬 루프용), L1 훅의 권한 요청과 일회성 허용 소비, 병합 관문 호출(`merge_gate.MergeGate`). 단 메인이 손으로 돌릴 수 있게 `lease`·`cancel --cascade`·`gate`는 메인 전용 CLI로도 둔다. 메인·서브는 이 동작을 부르지 않는다.
 

@@ -143,3 +143,66 @@
 - 위 문서 `security.md`의 "막지 못하는 것" 절 전체. 특히 acceptance·테스트 코드를 통한 임의 실행과 acceptance 비격리.
 - Windows에서 Git Bash 스타일 경로(`/c/...`)는 현재 드라이브 기준 절대 경로로 읽어 worktree 밖(쓰기는 거부, 읽기는 L2)이 된다. Claude Code는 Windows에서 백슬래시 경로를 주므로 실사용에는 영향이 적다.
 - Bash 문자열의 따옴표 없는 백슬래시는 셸처럼 이스케이프로 읽는다(`C:\x` → `C:x`는 드라이브 상대 경로로 거부).
+
+## 5단계(제어 데몬·데몬 모드 진입점)에서 정한 것
+
+사용법은 [`daemon.md`](../plugins/herdr-flow/skills/herdr-flow-main/references/daemon.md)다. 여기에는 선택과 이유만 적는다.
+
+**구조**
+- 데몬은 `Daemon.tick()` 한 바퀴를 `DAEMON_TICK`초마다 돈다(`hflow/daemon.py`). 시계·잠자기·세션 백엔드·모델 선택·훅 점검·병합 관문 실행기를 모두 주입할 수 있어서 시험은 가짜 시계와 가짜 세션으로 전 수명주기를 돌린다(실제 LLM·herdr 없음).
+- 저장소당 하나: `<큐 폴더>/daemon.lock`(파일 잠금, 프로세스가 죽으면 OS가 푼다). 상태는 `daemon-state.json`(메인 커서, 세션 참조, 보류 횟수, 배정 대기 사유, 최근 오류).
+- 병합 관문은 데몬 `run`에서는 스레드(`GATE_WORKERS`)로 돌려 다른 세션의 리스 관리가 막히지 않게 한다. 스레드마다 자기 `DaemonQueue`를 연다. 시험·`run-once`는 같은 코드를 동기로 돌린다.
+- `hflow daemon start`는 분리된 자식 프로세스(`daemon start --foreground`)를 띄운다(Windows `DETACHED_PROCESS`, POSIX `start_new_session`). Windows에서 실제로 띄우고 멈추는 시험이 있다.
+
+**서브 종료 뒤 분기** (2·3단계가 넘긴 규칙)
+- 세션이 끝나면 작업을 다시 읽어 `IN_PROGRESS`이고 `report_kind='FINISH'`면 병합 관문, 보고가 없으면 실패를 **데몬이 기록**한다: `IDLE_TIMEOUT`으로 죽였으면 `TIMEOUT`, 사용량 한도면 `TOOL_ERROR`(재시도, 에이전트 쿨다운), 그 밖은 `TOOL_ERROR("보고 없이 종료")`. `FAIL|HANDOFF|HUMAN`은 서브가 이미 전이시켰다.
+- 종료 보고를 냈는데 세션이 안 끝나면 `REPORT_GRACE`(30초) 뒤 강제 종료한다(서브 지시문이 "보고 뒤 바로 끝낸다"이므로 정상 경로는 기다리지 않는다).
+- 보고(`FINISH`)만 남고 살아 있는 세션이 없는 작업(데몬 재시작 뒤·보류 재시도)은 매 바퀴 관문에 보낸다. 보류는 `GATE_RETRY`초 간격, 연달아 `GATE_DEFER_NOTIFY`번이면 `GATE_STUCK` 이벤트(설계서 7개 신호에 **더한** 신호)로 메인·사용자에게 알린다. 설계서의 신호 목록에 보류가 없지만 사용자 조치가 필요한 상태라 숨기면 작업이 영영 `IN_PROGRESS`로 남는다.
+- `NEEDS_HUMAN`으로 끝난 작업은 결정 문서를 큐 폴더로 보존한다(`preserve_artifacts`). 메인 지시문에는 보존본 경로를 준다. worktree는 지우지 않는다(재시작할 때 `worktree add`가 깨끗이 바꾼다).
+- 제안을 낸 작업이 끝나면(설계서 10장) 열린 제안이 `PROPOSAL_BATCH` 미만이어도 `PROPOSALS_PENDING`을 데몬이 낸다(큐 쪽은 개수 조건만 낸다).
+
+**멈춤 감지·복구**
+- 활동 = 백엔드 핸들의 `activity()` 값이 바뀜(headless는 stdout 줄 수, herdr는 화면 해시). 활동이 있는 바퀴마다 `extend_lease`. **L2 허용을 기다리는 서브(`permission_requests`에 열린 요청이 있는 작업)는 조용해도 활동으로 친다**(훅이 최대 `MAIN_PERMISSION_WAIT`초 동기로 기다린다, 4단계가 넘긴 요구).
+- 리스가 만료됐는데 세션이 남아 있으면 죽이고 기록만 정리한다(`reclaim_expired`가 이미 `TIMEOUT`으로 회수).
+- 시작할 때 `recover()`: ① 이전 데몬이 남긴 세션 참조로 세션을 끝내고 보고 없는 작업을 **리스가 안 만료됐어도** 즉시 `TIMEOUT`으로 회수한다(설계서는 "만료된 리스 회수"만 적었지만, 세션을 직접 끝냈으니 15분 기다릴 이유가 없다) ② 상태 파일에 없는 작업은 만료된 리스만 회수한다(`reclaim_expired`). ③ 정상 `shutdown`이 끝내 둔 세션은 참조를 남기지 않고(프로세스 id 재사용 위험) 작업 정보만 남겨 바로 회수한다. 종료 보고가 있는 작업은 회수하지 않는다.
+- 죽은 데몬이 남긴 세션을 참조(`pid:`·`pane:`)로 끝내는 것은 프로세스 id 재사용 때문에 완전히 안전하지는 않다(headless 자식은 파이프가 끊겨 대개 같이 끝난다).
+
+**메인 호출**
+- 신호: `PERMISSION_ESCALATED`, `PROPOSALS_PENDING`, `DEPENDENCY_FAILED`, `HUMAN_DECISION_RECEIVED`, `QUEUE_DRAINED`, 추가한 `DOCUMENT_REGISTERED`(설계서 12장 1단계 "메인을 띄워 검토를 맡긴다")·`GATE_STUCK`, 그리고 `transition` 이벤트 중 `to`가 `NEEDS_HUMAN`·`FAILED_FATAL`인 것. **메인 자신의 전이와 그 부수 이벤트(`DEPENDENCY_FAILED`)는 신호가 아니다**(메인이 `human`으로 넘길 때 메인을 또 부르는 되먹임 방지, 시험이 고정).
+- 일반 이벤트는 가장 오래된 처리 대기 신호 시각부터 `EVENT_COALESCE` 동안 모아 **세션 하나**로 보낸다. 메인 한 번이 끝나면(종료 코드 0) 그 묶음의 마지막 이벤트까지 커서를 옮긴다. 실패하면 `EVENT_COALESCE`초 뒤 다시, `MAIN_MAX_RETRY`번 실패하면 `main_failed`를 기록하고 포기한다(메인이 계속 죽을 때 데몬이 같은 호출을 영원히 되풀이하지 않게; 상태는 다음 메인의 스냅샷에 그대로 보인다).
+- **L2 권한 요청은 기다리지 않고 따로 부른다**(`perm` 세션, 일반 메인과 동시에 하나 더). 열린 요청이 있고 이미 `MAIN_MAX_RETRY`번 부르지 않은 것만 대상이라 메인이 답하지 않아도 무한 호출하지 않는다(요청은 서브 훅이 시간 초과로 닫는다).
+- `QUEUE_DRAINED`는 실행 가능·진행 중·백오프 대기·보류 작업이 없고 처리 대기 신호도 없고 메인이 안 돌 때 낸다. **사람 결정을 기다리는 작업이 남아 있어도** 설계서 정의(실행 가능한 작업도 진행 중인 작업도 없음)대로 낸다 — 최종 보고에 "미해결 항목"으로 적히므로 의도된 동작이다. 같은 상태에서 다시 내지 않고, 그 뒤 `task_added`·`transition`·`requeue`가 있어야 다시 낸다.
+- 메인 지시문 = 이벤트 원문 + `snapshot`(상태별 개수·진행·실패·사람 대기·열린 제안·열린 허용 요청) + `decisions.log` 최근 `DECISIONS_TAIL`줄 + 상세 자료 **경로**. 상세 본문은 넣지 않는다(설계서 3.2).
+- 메인 세션에는 `HFLOW_ROLE=daemon-main`을 주고 `HERDR_CREW_ROLE`을 해제한다(없으면 큐 CLI가 메인으로 본다). 세션 시작 훅이 이 값을 알아 "상주 메인(위임)" 안내 대신 비상주 메인 안내를 낸다. 데몬 모드 서브는 `HERDR_ENV` 없이도 안내를 받는다(`HFLOW_TASK` + `HERDR_CREW_ROLE=sub`).
+- 보고서는 메인이 지시문이 알려 준 경로(`<큐 폴더>/reports/`)에 쓰고 `hflow decide`·`hflow status`가 보여 준다. 메인이 사용자에게 직접 말을 거는 통로는 없다(비상주이므로).
+
+**세션 백엔드** (`hflow/sessions.py`: 인터페이스 하나 + 구현 둘)
+- 핸들은 `activity()`·`exited()`·`kill()`·`close()`·`limit_hit()`만 노출한다. `herdr`(1단계 `herdr_backend`의 `allocate_slot`·`launch_agent`를 `crew_cli`에서 꺼내 재사용; `HERDR_ENV=1`이면 기본)와 `headless`(`claude -p --output-format stream-json --verbose`, 자식 프로세스, 프롬프트는 stdin).
+- **훅이 반드시 로드되게**: 두 백엔드 모두 `--plugin-dir <플러그인 폴더>`를 준다(`claude --help`로 `--plugin-dir`·`-p`·`--output-format stream-json`·`--verbose`·`--allowedTools` 존재를 로컬 Claude Code 2.1.346에서 확인했다). **`--bare`는 훅을 끄므로 쓰지 않는다.** 이 인자가 실제로 훅·`${user_config.python_path}`를 로드하는지는 실제 Claude Code로 확인해야 한다(미확인 항목).
+- 서브에 넣는 환경: `HERDR_CREW_ROLE=sub`, `HFLOW_TASK`, `HFLOW_WORKER`, `HFLOW_ROOT`(= worktree), `HFLOW_DIR`(큐 폴더, 컨테이너 마운트 지점), 계정이 있으면 `CLAUDE_CONFIG_DIR`. 시험은 가짜 서브가 이 환경으로 **실제 `hflow queue` CLI와 실제 L1 훅(`guard.run`)** 을 부르게 해서 환경이 충분한지 확인한다(`HFLOW_WORKER`가 다르면 훅이 막는다).
+- 사용량 한도 판정은 headless에서 **실패로 끝난 프로세스의 마지막 출력**만 본다(성공한 세션의 작업 내용에 "rate limit"이 있어도 한도가 아니다). herdr는 화면이 2번 연속 같고 한도 문구가 있을 때만.
+- herdr 패널의 빈 패널 재사용 때 작업 폴더가 다를 수 있어 실행 줄 앞에 `cd`/`Set-Location`을 붙인다. 승인·폴더 신뢰 창에서 멈추면(`BLOCKED`) 자동 승인하지 않고 기동 실패(`TOOL_ERROR`)로 기록한다.
+- `HEADLESS_COMMAND`로 실행 명령을 바꿀 수 있다(JSON 배열 권장). 시험은 가짜 `claude`(`tests/_fake_claude.py`)를 실제 자식 프로세스로 띄워 인자·환경·stdin·출력 활동·강제 종료·한도 판정을 확인한다.
+- **메인 세션의 도구 허용**: `--allowedTools Read Glob Grep Write Edit Bash(<hflow 명령>:*)`. 메인은 L1 훅이 적용되지 않으므로(`HFLOW_TASK` 없음) 이 목록이 유일한 제한이다. `Write`·`Edit`가 넓은 것은 명세 수정·보고서 쓰기 때문이며, 신뢰할 수 없는 입력을 메인이 읽는 구조라면 L0(6단계)가 필요하다. `Bash(...)` 패턴 문법이 이 인자 형식으로 맞는지는 실제 확인 항목이다.
+
+**모델 선택** (`hflow/dispatch.py`)
+- 작업 유형 → 모델 작업 종류: `PLAN·VERIFY → review`, `RESEARCH → lookup`, `EDIT → impl`, `DELETE → edit`, 이미 2번 시도했으면(`attempt >= 2`, `CONTEXT_HANDOFF` 제외) `hard`, 비상주 메인은 `review`. **`size_budget`(컨텍스트 예산 S/M/L)은 읽지 않는다**(별개 필드; 시험이 같은 크기·다른 유형의 선택이 크기와 무관함을 고정한다). 분석 보고서의 "EDIT/DELETE → edit/impl"은 크기로 가르는 해석이 될 수 있어 유형으로만 정했다.
+- `crew pick`과 같은 계산(`models.rank → select_candidates`)을 호출 가능한 함수로 감쌌다. STALE(168시간)이면 `STALE_CATALOG=block`(기본)에서 배정을 기다리고 `allow`면 그대로 쓴다. 후보가 없거나 95%·쿨다운이면 작업을 `PENDING`에 두고 기다린다(시도 횟수를 쓰지 않음, `assign_waiting` 이벤트는 사유가 바뀔 때만).
+- 배정 불가 호스트: `guard_hosts.unassignable_hosts()` + 에이전트의 호스트가 `SUPPORT`에 없는 것(opencode)을 후보 제외(`avoid`)로 넘긴다. 서브를 띄우기 직전 `guard_hosts.check(host)`(훅을 실제로 실행해 차단 신호 확인 + 설정 파일의 `disableAllHooks`)를 `GUARD_CHECK_TTL`초 재사용해서 부르고, 통과하지 못하면 그 에이전트를 빼고 다시 고른다. 모두 실패하면 `GUARD_FAILED`로 기다린다. 결과적으로 **데몬 모드 서브는 claude 계정만** 쓴다(L0 컨테이너 어댑터가 생기면 재결정, 6단계).
+- 사용량 한도를 만난 에이전트는 `LIMIT_COOLDOWN`초 쿨다운(`state.json`, `hflow crew cooldown`과 같은 파일)에 넣어 다음 선택에서 다른 계정으로 넘어가게 한다.
+
+**요구 문서 분할** (`hflow/plan_docs.py`, `hflow start`)
+- 마크다운을 가장 얕은 제목 단계로 자르고, `PLAN_SECTION_CHARS`를 넘는 구역은 더 깊은 제목으로, 그래도 크면 빈 줄(없으면 글자 수)에서 자른다. 코드 블록 안의 `#`은 제목이 아니다. LLM을 쓰지 않는다.
+- 구역마다 `PLAN` 작업 하나와 명세 파일(`<저장소>/.hflow-input/<문서>-<해시>/plan-NN.md`, 안의 `.gitignore`가 `*`)을 만든다. 구역 본문은 명세에 **원문 그대로 넣는다**: 서브의 L1 훅이 큐 폴더(`.herdr-flow`) 읽기를 막으므로 큐 폴더 밖에 둔다. 범위는 `outputs/<문서>-<해시>/plan-NN/**`(구역끼리 겹치지 않고 RESEARCH·PLAN 예외 규칙에 맞는다). `size_budget`은 구역 글자 수(<4000 S, <9000 M, 그 이상 L)로 정한다.
+
+**사용자 진입점**
+- `hflow start|decide|status|daemon`은 서브 세션(`HERDR_CREW_ROLE=sub` 또는 `HFLOW_TASK`)에서 종료 코드 4로 거부하고, L1 훅의 메인 전용 `hflow` 거부 목록에도 넣었다(훅 시험이 고정).
+- `hflow decide <작업> "<결정>"`은 `receive_human_decision`을 부르기만 한다(상태는 `NEEDS_HUMAN` 그대로). 작업을 되살리는 `requeue`는 메인이 `HUMAN_DECISION_RECEIVED`를 받아 한다(설계서 9장).
+- `run-once`는 지금 할 수 있는 일이 없어질 때까지 이 터미널에서 도는 진단·수동 실행이다(`--max-ticks 1`이면 한 바퀴). 백오프만 남은 작업은 기다리지 않는다.
+
+**스스로 정한 그 밖의 것**
+- `sessions` 테이블에 데몬이 쓰는 `session_start`·`session_end`와 6단계용 `session_usage`(최고 사용률은 낮아지지 않는다)를 `DaemonQueue`에 더했다. 서브·메인·권한 전용 메인 모두 기록하고(`role`은 main|sub), 모델·에이전트·크기·시도는 `session_started` 이벤트 payload에 둔다.
+- `queue_cli.main`에 `clock` 인자를 더했다(시험이 같은 가짜 시계로 서브의 CLI 호출을 돌리려고).
+- `herdr_backend.shell_command`가 추가 환경 변수·변수 해제·인자·시작 폴더를 받는다(없으면 기존 줄 그대로).
+- 서브가 시작하자마자 죽는 환경 문제(승인 창·실행 파일 없음)는 `TOOL_ERROR`로 시도 횟수를 쓴다. 같은 이유로 3번 실패하면 치명이라 메인이 보게 된다. 대기만 하는 것이 낫다는 판단도 가능하지만, 기동 실패는 원인을 모른 채 기다릴 수 없어 시도로 셌다.
+- `graphify`는 이 환경에 없어 `graphify update .`를 실행하지 못했다(2~4단계와 같다).

@@ -184,11 +184,15 @@ class Daemon:
     def recover(self):
         """데몬이 (재)시작될 때: 이전 데몬이 남긴 세션을 끝내고, 보고 없이 남은 작업과 만료된 리스를 회수한다."""
         recovered = []
-        for session_id, rec in list(self.state.get('runs', {}).items()):
-            with contextlib.suppress(Exception):
-                self.backend.terminate(rec.get('ref', ''))
-            with contextlib.suppress(Exception):
-                self.q.session_end(session_id, 'daemon_restart')
+        # 비정상 종료로 남은 세션(핸들 참조 `ref`가 있어 끝낸다)과, 정상 `shutdown`이 이미 끝내 둔 세션(참조 없음)
+        leftovers = list(self.state.get('runs', {}).items()) + [('', dict(rec, ref='')) for rec in self.state.get('stopped', [])]
+        for session_id, rec in leftovers:
+            if rec.get('ref'):
+                with contextlib.suppress(Exception):
+                    self.backend.terminate(rec['ref'])
+            if session_id:
+                with contextlib.suppress(Exception):
+                    self.q.session_end(session_id, 'daemon_restart')
             tid = rec.get('task')
             if rec.get('kind') == 'sub' and tid:
                 task = self.q.task(tid)
@@ -196,6 +200,7 @@ class Daemon:
                     self.q.fail_task(tid, 'TIMEOUT', summary='데몬 재시작으로 회수', extra={'restart_recovered': True})
                     recovered.append(tid)
         self.state['runs'] = {}
+        self.state['stopped'] = []
         recovered += self.q.reclaim_expired()
         self.state['pid'] = os.getpid()
         self.state['started_at'] = db.to_iso(self.clock())
@@ -282,6 +287,7 @@ class Daemon:
 
     def shutdown(self, reason='daemon_stop'):
         """세션을 모두 끝낸다. 작업 행은 그대로 두고, 다음 시작의 `recover()`가 회수한다."""
+        stopped = self.state.setdefault('stopped', [])
         for run in list(self.runs.values()):
             with contextlib.suppress(Exception):
                 run.handle.kill()
@@ -289,6 +295,8 @@ class Daemon:
                 run.handle.close()
             with contextlib.suppress(Exception):
                 self.q.session_end(run.session_id, reason)
+            if run.kind == 'sub':
+                stopped.append({'kind': 'sub', 'task': run.task_id, 'worker': run.worker})
         self.runs.clear()
         if self._pool:
             self._pool.shutdown(wait=False)
