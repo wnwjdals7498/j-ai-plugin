@@ -12,6 +12,18 @@ from . import db, scope as scope_mod
 from .queue_ops import DAEMON, ERROR_CODES, PATH_ACTIONS, Queue, TransitionError, ValidationError
 
 
+def _path_key(path):
+    text = path.replace('\\', '/')
+    return text.casefold() if len(text) > 1 and text[1] == ':' else text
+
+
+def _path_permitted(target, items):
+    key = _path_key(target)
+    if key.startswith('/') or (len(key) > 1 and key[1] == ':'):
+        return any(_path_key(item) == key for item in items)
+    return scope_mod.in_scope(target, items)
+
+
 class LeaseError(TransitionError):
     """리스를 잡지 못했다(이미 다른 작업자가 잡았거나 실행 가능 상태가 아님)."""
 
@@ -122,18 +134,48 @@ class DaemonQueue(Queue):
             rows = self.conn.execute("SELECT * FROM tasks WHERE status = 'FAILED_RETRYABLE' ORDER BY updated_at, task_id").fetchall()
             for row in rows:
                 task = dict(row)
-                handoff = task['error_code'] == 'CONTEXT_HANDOFF'
-                if handoff and task['handoff_count'] > self.params['MAX_HANDOFFS']:
-                    self.move(task['task_id'], 'FAILED_FATAL', DAEMON,
-                              {'error_code': 'TASK_TOO_LARGE', 'summary': '인계 한도 초과: 재분할 필요'}, {'handoffs': task['handoff_count']})
-                    fatal.append(task['task_id'])
-                elif not handoff and task['attempt'] >= task['max_attempts']:
-                    self.move(task['task_id'], 'FAILED_FATAL', DAEMON, None, {'retries_exhausted': True})
-                    fatal.append(task['task_id'])
-                elif not task['next_attempt_at'] or task['next_attempt_at'] <= stamp:
-                    self.move(task['task_id'], 'PENDING', DAEMON, None, {'retry': True})
-                    pending.append(task['task_id'])
+                outcome = self._settle(task, stamp)
+                if outcome:
+                    (pending if outcome == 'PENDING' else fatal).append(task['task_id'])
         return {'pending': pending, 'fatal': fatal}
+
+    def _settle(self, task, stamp):
+        """FAILED_RETRYABLE 하나를 정리한다. 옮긴 상태(PENDING|FAILED_FATAL), 백오프가 남았으면 None."""
+        handoff = task['error_code'] == 'CONTEXT_HANDOFF'
+        if handoff and task['handoff_count'] > self.params['MAX_HANDOFFS']:
+            self.move(task['task_id'], 'FAILED_FATAL', DAEMON,
+                      {'error_code': 'TASK_TOO_LARGE', 'summary': '인계 한도 초과: 재분할 필요'}, {'handoffs': task['handoff_count']})
+            return 'FAILED_FATAL'
+        if not handoff and task['attempt'] >= task['max_attempts']:
+            self.move(task['task_id'], 'FAILED_FATAL', DAEMON, None, {'retries_exhausted': True})
+            return 'FAILED_FATAL'
+        if not task['next_attempt_at'] or task['next_attempt_at'] <= stamp:
+            self.move(task['task_id'], 'PENDING', DAEMON, None, {'retry': True})
+            return 'PENDING'
+        return None
+
+    def reclaim(self, task_id, *, force=False):
+        """데몬 없이 손으로 돌릴 때 멈춘 작업을 되돌린다(`hflow queue reclaim`, 메인 전용).
+
+        보고 없이 끝난 서브의 IN_PROGRESS는 리스가 만료됐거나 `force`면 TIMEOUT 실패로 기록한다. FAILED_RETRYABLE은
+        백오프가 끝났으면 PENDING(횟수를 다 썼으면 FAILED_FATAL)으로 옮긴다.
+        """
+        with self.txn():
+            task = self._get(task_id)
+            if task['status'] == 'IN_PROGRESS':
+                if task['report_kind']:
+                    raise TransitionError('ALREADY_REPORTED', '%s는 종료 보고(%s)가 있다. `hflow gate`로 처리한다' % (
+                        task_id, task['report_kind']))
+                if not force and task['lease_expires_at'] and task['lease_expires_at'] > self.now():
+                    raise TransitionError('LEASE_ACTIVE', '%s의 리스가 %s까지 살아 있다. 서브가 끝난 것을 확인했으면 --force' % (
+                        task_id, task['lease_expires_at']))
+                self.fail_task(task_id, 'TIMEOUT', summary='메인이 회수', extra={'reclaimed': True, 'forced': bool(force)})
+            elif task['status'] != 'FAILED_RETRYABLE':
+                raise TransitionError('NOT_RECLAIMABLE', '%s: %s 상태는 reclaim 대상이 아니다' % (task_id, task['status']))
+            task = self._get(task_id)
+            if task['status'] == 'FAILED_RETRYABLE':
+                self._settle(dict(task), self.now())
+            return self._parsed(self._get(task_id))
 
     # ---- 실패 전파·취소 연쇄 --------------------------------------------------
 
@@ -249,7 +291,8 @@ class DaemonQueue(Queue):
     def consume_permit(self, task_id, *, action, target):
         """허용 토큰이 있으면 1회 소비하고 token_id를 돌려준다. 없으면 None(= 허용 아님).
 
-        경로 작업(read/write/edit/delete)은 범위 glob에, 그 밖(명령 등)은 문자열 완전 일치에 맞아야 한다.
+        문자열이 같으면 맞다. 경로 작업(read/write/edit/delete)은 그 밖에 상대 경로면 범위 glob에, 작업 폴더 밖의 절대 경로면
+        구분자(Windows 경로는 대소문자도)를 맞춘 같은 경로여야 한다. 절대 경로 허용은 glob으로 넓어지지 않는다.
         """
         stamp = self.now()
         with self.txn():
@@ -258,7 +301,7 @@ class DaemonQueue(Queue):
                 (task_id, str(action), stamp)).fetchall()
             for row in rows:
                 items = json.loads(row['scope'])
-                hit = scope_mod.in_scope(target, items) if action in PATH_ACTIONS else str(target) in items
+                hit = str(target) in items or (action in PATH_ACTIONS and _path_permitted(str(target), items))
                 if hit:
                     self.conn.execute('UPDATE permit_tokens SET uses_left = uses_left - 1, used_at = ? WHERE token_id = ? AND uses_left > 0',
                                       (stamp, row['token_id']))

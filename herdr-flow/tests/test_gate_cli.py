@@ -147,8 +147,9 @@ class ManualFlowTest(CliFlowCase):
         for fn, args in ((self.gate, (tid,)), (self.worktree, ('add', tid)), (self.worktree, ('list',))):
             code, _, err = fn(*args, role='sub')
             self.assertEqual((code, 'ROLE_FORBIDDEN' in err), (4, True), args)
-        code, _, err = self.gate(tid, HFLOW_TASK='T-777')
-        self.assertEqual((code, 'TASK_MISMATCH' in err), (4, True))
+        for task in ('T-777', tid):  # 역할 변수가 없어도 작업 세션은 메인 명령(관문)을 쓰지 못한다
+            code, _, err = self.gate(tid, HFLOW_TASK=task)
+            self.assertEqual((code, 'ROLE_FORBIDDEN' in err), (4, True))
 
 
 class WorktreeCommandTest(CliFlowCase):

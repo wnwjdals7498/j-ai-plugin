@@ -178,7 +178,7 @@ def _summarize_call(payload):
     return '%s: %s' % (tool, guard_secrets.redact(detail)) if detail else str(tool)
 
 
-def _decision_doc(ctx, verdict, payload):
+def _decision_doc(ctx, verdict, payload, dependents):
     folder = Path(ctx.worktree) / '.hflow' / 'decisions'
     folder.mkdir(parents=True, exist_ok=True)
     name = '%s-L1.md' % ctx.task_id
@@ -192,10 +192,14 @@ def _decision_doc(ctx, verdict, payload):
         '- 도구 호출: `%s`' % _summarize_call(payload).replace('`', "'"),
         '- 적용 규칙: `%s`' % verdict.rule,
         '- 사유: %s' % verdict.reason, '',
+        '## 결정할 질문',
+        '작업 %s에 이 행동 없이 계속하게 할 것인가?' % ctx.task_id, '',
         '## 선택지',
-        '1. 작업 명세·`target_scope`를 고쳐 같은 작업을 다시 등록한다(`requeue`).',
-        '2. 이 행동이 꼭 필요하면 사람이 직접 하거나, 허용 범위를 정해 메인에게 일회성 허용을 맡긴다.',
-        '3. 작업을 취소한다.', '',
+        '1. 작업 명세·`target_scope`를 고쳐 같은 작업을 다시 등록한다(`requeue`). 영향: 이 행동 없이 처음부터 다시 돈다.',
+        '2. 이 행동이 꼭 필요하면 사람이 직접 한 뒤 다시 등록한다. 영향: 사람 손이 필요하고, 서브의 거부 규칙은 그대로다.',
+        '3. 작업을 취소한다. 영향: 아래 막히는 작업도 선행 실패로 남는다(`cancel --cascade`면 함께 취소).', '',
+        '## 막히는 작업',
+        '\n'.join('- %s (%s)' % (d['task_id'], d['status']) for d in dependents) or '- 없음', '',
         '## 추천안',
         '거부 목록에 걸린 행동은 L2(메인)가 아니라 사람이 정한다. 작업이 왜 이 행동을 하려 했는지 `.hflow/logs`와 이력을 보고, '
         '필요 없으면 1번으로 명세를 고쳐 다시 등록하는 것을 권한다.', ''])
@@ -209,7 +213,7 @@ def _level3(queue, ctx, verdict, payload):
     if queue.task(ctx.task_id).get('report_kind'):
         return block('%s [규칙 %s] 종료 보고 뒤의 호출이라 막기만 한다' % (verdict.reason, verdict.rule))
     try:
-        path = _decision_doc(ctx, verdict, payload)
+        path = _decision_doc(ctx, verdict, payload, queue.dependents(ctx.task_id))
         rel = os.path.relpath(str(path), ctx.worktree).replace('\\', '/')
         queue.human(ctx.task_id, doc=rel, summary=('L1 거부: %s' % verdict.rule)[:queue.params['SUMMARY_MAX']], actor=DAEMON)
         note = '작업 %s을(를) NEEDS_HUMAN으로 기록했다(결정 문서 %s). 지금 하던 일을 멈추고 세션을 종료하라.' % (ctx.task_id, rel)

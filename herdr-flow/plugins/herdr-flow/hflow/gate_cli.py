@@ -47,12 +47,9 @@ def build_worktree_parser():
     return parser
 
 
-def _guard(env, target=None):
-    if current_role(env) == 'sub':
+def _guard(env):
+    if current_role(env) == 'sub':  # HFLOW_TASK가 있는 작업 세션을 포함한다
         raise RoleError('ROLE_FORBIDDEN', '서브 세션은 이 명령을 쓸 수 없다(메인용 명령)')
-    mine = env.get('HFLOW_TASK')
-    if mine and target and mine != target:
-        raise RoleError('TASK_MISMATCH', '이 세션의 작업은 %s다. 다른 작업(%s)은 건드릴 수 없다' % (mine, target))
 
 
 def _short(value, size=10):
@@ -78,7 +75,7 @@ def render_gate(result):
 
 
 def run_gate(args, env, cwd, runner=None):
-    _guard(env, args.task_id)
+    _guard(env)
     queue = DaemonQueue.open(cwd=cwd, env=env)
     try:
         result = MergeGate(queue, cwd=cwd, runner=runner).run(args.task_id)
@@ -96,12 +93,12 @@ def render_worktree_add(info):
         lines.append('이전 worktree는 %s' % ('조사용으로 보존했다(.kept-N)' if info['replaced'] == 'kept' else '지웠다(문서는 큐 폴더에 보존)'))
     lines.append('명세: %s' % (info['spec_file'] or '없음(원본 폴더에도 없다)'))
     lines.append('문서 폴더: %s (결정 문서·인계 노트·로그는 여기에 쓴다. git이 무시한다)' % info['local_dir'])
-    lines.append('서브 환경: ' + ' '.join('%s=%s' % pair for pair in sorted(info['env'].items())) + ' HERDR_CREW_ROLE=sub')
+    lines.append('서브 환경: ' + ' '.join('%s=%s' % pair for pair in sorted(info['env'].items())))
     return '\n'.join(lines)
 
 
 def run_worktree(args, env, cwd):
-    _guard(env, getattr(args, 'task_id', None))
+    _guard(env)
     queue = DaemonQueue.open(cwd=cwd, env=env)
     try:
         wts = Worktrees(queue, cwd=cwd)

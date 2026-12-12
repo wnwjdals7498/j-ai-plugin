@@ -271,6 +271,8 @@ class Queue:
             new.update(fields or {})
             new['status'] = to
             new['updated_at'] = now
+            if to == 'NEEDS_HUMAN':
+                new['human_decision'] = None  # 앞 질문의 답으로 새 질문을 되살리지 않는다(값은 events에 남긴다)
             if task['status'] == 'IN_PROGRESS':
                 new['worker_id'] = (fields or {}).get('worker_id')
                 new['lease_expires_at'] = (fields or {}).get('lease_expires_at')
@@ -282,6 +284,8 @@ class Queue:
             if cursor.rowcount != 1:
                 raise TransitionError('STATE_CHANGED', '%s 상태가 그 사이에 바뀌었다' % task_id)
             payload = {'from': task['status'], 'to': to}
+            if to == 'NEEDS_HUMAN' and task.get('human_decision'):
+                payload['previous_decision'] = task['human_decision']
             if new.get('error_code'):
                 payload['error_code'] = new['error_code']
             payload.update(extra or {})

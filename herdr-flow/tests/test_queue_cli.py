@@ -243,11 +243,11 @@ class RoleEnforcementTest(CliCase):
         self.assertEqual(self.run_cli('finish', t1, '--summary', '끝', role='sub', task=t1)[0], 0)
         self.assertIsNone(self.daemon().task(t2)['report_kind'])
 
-    def test_hflow_task_applies_to_main_too(self):
+    def test_a_session_with_hflow_task_is_a_sub_even_without_the_role_variable(self):
         t1 = self.add_task('a/**')
         t2 = self.add_task('b/**')
         self.assertEqual(self.run_cli('cancel', t2, task=t1)[0], 4)
-        self.assertEqual(self.run_cli('cancel', t1, task=t1)[0], 0)
+        self.assertEqual(self.run_cli('cancel', t1, task=t1)[0], 4)
 
     def test_sub_may_read_init_and_path(self):
         self.assertEqual(self.run_cli('init', role='sub', task='T-001')[0], 0)

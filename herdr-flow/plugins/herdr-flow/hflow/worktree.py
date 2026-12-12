@@ -192,7 +192,8 @@ class Worktrees:
         spec_file = [p for p in (Path(path) / spec, Path(path) / LOCAL_DIR / 'spec' / spec) if p.is_file()] if spec else []
         return {'spec_file': str(spec_file[0]) if spec_file else None, 'local_dir': str(Path(path) / LOCAL_DIR),'task_id': task_id, 'path': str(path), 'branch': branch, 'integration': integration, 'reused': reused,
                 'base': base or gitutil.merge_base(path, 'HEAD', 'refs/heads/' + integration),
-                'env': {'HFLOW_TASK': task_id, 'HFLOW_WORKER': task['worker_id'] or '', 'HFLOW_ROOT': str(path)}}
+                'env': {'HERDR_CREW_ROLE': 'sub', 'HFLOW_TASK': task_id, 'HFLOW_WORKER': task['worker_id'] or '',
+                        'HFLOW_ROOT': str(path), 'HFLOW_DIR': str(self.q.flow)}}
 
     # ---- 정리·보존 ----------------------------------------------------------
 

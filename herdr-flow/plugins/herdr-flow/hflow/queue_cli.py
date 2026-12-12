@@ -14,13 +14,13 @@ import sys
 from . import queue_ops
 from .queue_ops import MAIN, Queue, QueueError, RoleError, sub_actor
 
-MAIN_ONLY = ('add', 'lease', 'accept', 'reject', 'requeue', 'cancel', 'permit', 'deny', 'snapshot', 'log')
+MAIN_ONLY = ('add', 'lease', 'reclaim', 'accept', 'reject', 'requeue', 'cancel', 'permit', 'deny', 'snapshot', 'log')
 SUB_COMMANDS = ('finish', 'fail', 'handoff', 'human', 'propose')
 
 DESCRIPTION = """작업 큐 쓰기 경로(SQLite WAL). HERDR_CREW_ROLE=sub이면 메인용 명령은 거부된다.
 
 서브용: finish fail handoff human propose
-메인용: add lease accept reject requeue cancel permit deny snapshot log (human은 FAILED_FATAL 작업에 한해 메인도 쓴다)
+메인용: add lease reclaim accept reject requeue cancel permit deny snapshot log (human은 FAILED_FATAL 작업에 한해 메인도 쓴다)
         lease는 데몬 없이 손으로 돌릴 때 리스를 잡는 용도다(`hflow worktree add` → 서브 → `hflow gate`가 이어진다)
 공용:   init show path
 """
@@ -61,6 +61,10 @@ def build_parser():
     p = sub('lease', '리스를 잡아 IN_PROGRESS로(메인, 데몬 없이 손으로 돌릴 때)')
     p.add_argument('task_id')
     p.add_argument('--worker', help='작업자 id(기본 hand-<작업 id>). 서브의 HFLOW_WORKER와 같아야 보고를 받는다')
+
+    p = sub('reclaim', '보고 없이 멈춘 작업 되돌리기(메인, 데몬 없이 손으로 돌릴 때)')
+    p.add_argument('task_id')
+    p.add_argument('--force', action='store_true', help='리스가 남아 있어도 회수(서브가 끝난 것을 확인한 뒤)')
 
     p = sub('accept', '제안 승인(메인)')
     p.add_argument('proposal_id')
@@ -143,7 +147,8 @@ def build_parser():
 
 
 def current_role(env):
-    return 'sub' if env.get('HERDR_CREW_ROLE') == 'sub' else 'main'
+    # HFLOW_TASK가 있는 세션은 작업 서브다. 역할 변수가 빠져도 메인 명령을 쓰지 못한다.
+    return 'sub' if env.get('HERDR_CREW_ROLE') == 'sub' or env.get('HFLOW_TASK') else 'main'
 
 
 def scope_list(values):
@@ -212,6 +217,14 @@ def render_show(task):
     return '\n'.join(lines)
 
 
+def _worktree_path(queue, task_id):
+    from .worktree import Worktrees, WorktreeError
+    try:
+        return str(Worktrees(queue).path_for(task_id))
+    except (WorktreeError, OSError):
+        return '<hflow worktree add가 출력하는 path>'
+
+
 def run(queue, args, role, env):
     """명령 하나를 실행하고 (데이터, 출력 문장)을 돌려준다."""
     cmd = args.cmd
@@ -234,8 +247,16 @@ def run(queue, args, role, env):
     if cmd == 'lease':
         worker = args.worker or 'hand-%s' % args.task_id
         task = queue.acquire_lease(args.task_id, worker)
-        return task, _task_text(task, '작업자=%s 리스 만료=%s\n서브 환경: HFLOW_TASK=%s HFLOW_WORKER=%s' % (
-            worker, task['lease_expires_at'], task['task_id'], worker))
+        return task, _task_text(task, '작업자=%s 리스 만료=%s\n서브 환경: HERDR_CREW_ROLE=sub HFLOW_TASK=%s HFLOW_WORKER=%s '
+                                      'HFLOW_DIR=%s HFLOW_ROOT=%s' % (
+                                          worker, task['lease_expires_at'], task['task_id'], worker, queue.flow,
+                                          _worktree_path(queue, task['task_id'])))
+    if cmd == 'reclaim':
+        task = queue.reclaim(args.task_id, force=args.force)
+        note = ''
+        if task['status'] == 'FAILED_RETRYABLE':
+            note = '백오프 %s까지. 그 뒤 reclaim을 다시 부르면 PENDING이 된다' % (task['next_attempt_at'] or '-')
+        return task, _task_text(task, note)
     if cmd == 'accept':
         task = queue.accept(args.proposal_id, edit_spec=args.edit_spec, scope=scope_list(args.scope), size=args.size,
                             deps=args.deps, acceptance=args.acceptance, priority=args.priority, actor=actor)
@@ -307,8 +328,8 @@ def main(argv=None, env=None, cwd=None, out=None, err=None, clock=None):
         target = getattr(args, 'task_id', None) or getattr(args, 'from_task', None) or getattr(args, 'task', None)
         if mine and target and target != mine:
             raise RoleError('TASK_MISMATCH', '이 세션의 작업은 %s다. 다른 작업(%s)은 건드릴 수 없다' % (mine, target))
-        if args.cmd == 'lease':
-            from .queue_daemon import DaemonQueue as opener  # 리스는 데몬 동작이다. 메인이 손으로 쓸 때만 CLI에 연다
+        if args.cmd in ('lease', 'reclaim'):
+            from .queue_daemon import DaemonQueue as opener  # 리스·회수는 데몬 동작이다. 메인이 손으로 쓸 때만 CLI에 연다
         else:
             opener = Queue
         queue = opener.open(cwd=cwd, env=env, clock=clock)
