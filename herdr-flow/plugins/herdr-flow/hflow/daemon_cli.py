@@ -266,8 +266,8 @@ def build_start_parser():
     return parser
 
 
-def run_start(args, env, cwd, out):
-    queue = DaemonQueue.open(cwd=cwd, env=env)
+def run_start(args, env, cwd, out, clock=None):
+    queue = DaemonQueue.open(cwd=cwd, env=env, clock=clock)
     try:
         result = plan_docs.register(queue, args.doc, args.section_chars, args.priority)
         flow = queue.flow
@@ -297,8 +297,8 @@ def build_decide_parser():
     return parser
 
 
-def run_decide(args, env, cwd, out):
-    queue = DaemonQueue.open(cwd=cwd, env=env)
+def run_decide(args, env, cwd, out, clock=None):
+    queue = DaemonQueue.open(cwd=cwd, env=env, clock=clock)
     try:
         info = collect_status(queue, queue.flow)
         waiting = {item['task_id']: item for item in info['needs_human']}
@@ -347,7 +347,7 @@ def build_status_parser():
 
 # ---- 진입 ---------------------------------------------------------------------------------
 
-def _main(kind, argv, env, cwd, out, err):
+def _main(kind, argv, env, cwd, out, err, clock=None):
     env = os.environ if env is None else env
     out = out or sys.stdout
     err = err or sys.stderr
@@ -358,9 +358,9 @@ def _main(kind, argv, env, cwd, out, err):
         if kind == 'daemon':
             return run_daemon(args, env, cwd, out, err)
         if kind == 'start':
-            return run_start(args, env, cwd, out)
+            return run_start(args, env, cwd, out, clock)
         if kind == 'decide':
-            return run_decide(args, env, cwd, out)
+            return run_decide(args, env, cwd, out, clock)
         return _print_status(args.json, env, cwd, out)
     except daemon_mod.DaemonRunning as exc:
         print('ERROR [DAEMON_RUNNING] %s' % exc, file=err)
@@ -377,12 +377,12 @@ def main_daemon(argv=None, env=None, cwd=None, out=None, err=None):
     return _main('daemon', sys.argv[1:] if argv is None else argv, env, cwd, out, err)
 
 
-def main_start(argv=None, env=None, cwd=None, out=None, err=None):
-    return _main('start', sys.argv[1:] if argv is None else argv, env, cwd, out, err)
+def main_start(argv=None, env=None, cwd=None, out=None, err=None, clock=None):
+    return _main('start', sys.argv[1:] if argv is None else argv, env, cwd, out, err, clock)
 
 
-def main_decide(argv=None, env=None, cwd=None, out=None, err=None):
-    return _main('decide', sys.argv[1:] if argv is None else argv, env, cwd, out, err)
+def main_decide(argv=None, env=None, cwd=None, out=None, err=None, clock=None):
+    return _main('decide', sys.argv[1:] if argv is None else argv, env, cwd, out, err, clock)
 
 
 def main_status(argv=None, env=None, cwd=None, out=None, err=None):

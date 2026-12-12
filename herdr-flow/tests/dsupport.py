@@ -136,11 +136,12 @@ class FakeBackend(SessionBackend):
         self.killed = []
         self.terminated = []
         self.fail_start = set()
+        self.default_sub = None   # 스크립트를 따로 정하지 않은 작업이 쓸 스크립트(없으면 good_sub)
         self.counts = {}
 
     def script_for(self, spec):
         if spec.role == 'sub':
-            scripts = self.subs.get(spec.task_id) or [good_sub()]
+            scripts = self.subs.get(spec.task_id) or [self.default_sub or good_sub()]
             index = self.counts.get(spec.task_id, 0)
             self.counts[spec.task_id] = index + 1
             return scripts[min(index, len(scripts) - 1)]
