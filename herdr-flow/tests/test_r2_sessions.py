@@ -8,10 +8,11 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import gsupport
 import support
-from hflow import guard_hosts, sessions, util
+from hflow import guard_hosts, herdr_backend, sessions, util
 from hflow.merge_gate import MergeGate
 from test_sessions import COMMAND, FakeHerdr, SpecMixin
 
@@ -76,6 +77,12 @@ class HerdrScreenTest(SpecMixin, unittest.TestCase):
         now[0] += sessions.LIMIT_STILL
         handle.activity()
         self.assertTrue(handle.limit_hit())
+
+    def test_no_free_pane_is_a_wait(self):
+        full = herdr_backend.NoSlot('full')
+        with mock.patch.object(herdr_backend, 'allocate_slot', side_effect=full), self.assertRaises(sessions.SessionWait) as caught:
+            sessions.HerdrBackend(FakeHerdr()).start(self.make_spec())
+        self.assertEqual(caught.exception.reason, 'NO_SLOT')
 
     def test_blocked_start_is_a_wait_and_names_the_trust_prompt(self):
         for screen, reason in (('Accessing workspace: x\n Yes, I trust this folder', 'TRUST_PROMPT'), ('Allow this?', 'BLOCKED')):
