@@ -10,7 +10,20 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
-from ledger.adapters import IssueInfo, PullInfo, RepoInfo, RunInfo, parse_run_path, to_utc_iso
+from ledger.adapters import (
+    COMMIT_PAGE_SIZE,
+    DEFAULT_MAX_COMMIT_PAGES,
+    CommitInfo,
+    CommitList,
+    IssueInfo,
+    PullInfo,
+    RepoInfo,
+    RunInfo,
+    is_valid_commit_ref,
+    parse_run_path,
+    to_utc_iso,
+    walk_commit_pages,
+)
 from ledger.ratelimit import RateLimiter
 from ledger.forge_http import ForgeHTTP
 from ledger.secrets import find_secrets
@@ -23,6 +36,10 @@ _FORMAT_ERROR = "Gitea 응답 형식 오류"
 
 class GiteaError(ServiceError):
     """Gitea API 요청 중 발생한 일반 오류."""
+
+
+class GiteaConflict(GiteaError):
+    """Gitea가 HTTP 409로 답했다. 커밋 목록에서는 빈 저장소를 뜻한다."""
 
 
 class GiteaAuthError(GiteaError, AuthError):
@@ -105,6 +122,25 @@ def _pull_info(data: dict[str, Any]) -> PullInfo:
         title=_text(data, "title"),
         draft=bool(data.get("draft")),
         created_at=_time(data, "created_at"),
+        body=_text(data, "body"),
+    )
+
+
+def _commit_info(data: dict[str, Any]) -> CommitInfo:
+    sha = _text(data, "sha")
+    if not sha:
+        raise GiteaError(_FORMAT_ERROR)
+    detail = data.get("commit")
+    commit = _object(detail) if detail is not None else {}
+    author = commit.get("author")
+    author_data = _object(author) if author is not None else {}
+    return CommitInfo(
+        sha=sha,
+        message=_text(commit, "message"),
+        author=_text(author_data, "name"),
+        authored_at=_time(author_data, "date"),
+        parents=tuple(_text(parent, "sha") for parent in _objects(data.get("parents"))),
+        url=_text(data, "html_url"),
     )
 
 
@@ -146,6 +182,8 @@ class GiteaClient(ForgeHTTP):
             return GiteaAuthError("Gitea 토큰 확인 필요")
         if status == 429 or 500 <= status <= 599:
             return GiteaUnavailable(f"Gitea 요청 실패: HTTP {status}")
+        if status == 409:
+            return GiteaConflict("Gitea 요청 오류: HTTP 409")
         return GiteaError(f"Gitea 요청 오류: HTTP {status}")
 
     def _connection_error(self, exc: Exception) -> Exception:
@@ -217,3 +255,44 @@ class GiteaClient(ForgeHTTP):
     def list_runs(self, owner: str, name: str, limit: int = 50) -> list[RunInfo]:
         data, _ = self._get(f"{self._repo_path(owner, name)}/actions/runs", {"limit": str(limit)})
         return [_run_info(d) for d in _objects(_object(data).get("workflow_runs"))]
+
+    def list_default_branch_commits(
+        self, owner: str, name: str, since_sha: str = "", max_pages: int = DEFAULT_MAX_COMMIT_PAGES
+    ) -> CommitList:
+        if max_pages <= 0:
+            return CommitList(truncated=True)
+        path = f"{self._repo_path(owner, name)}/commits"
+        fetched = 0
+        head = ""  # 1쪽 첫 커밋. 2쪽부터 이 커밋에서 시작해 순회 중 push로 쪽이 밀리지 않게 한다.
+
+        def fetch_page(page: int) -> tuple[list[CommitInfo], bool]:
+            nonlocal fetched, head
+            query = {"stat": "false", "verification": "false", "files": "false"}
+            if head:
+                query["sha"] = head  # 1쪽은 sha를 생략해 저장소 조회 없이 기본 브랜치를 읽는다
+            query["page"] = str(page)
+            query["limit"] = str(COMMIT_PAGE_SIZE)
+            try:
+                data, total = self._get(path, query)
+            except GiteaConflict:
+                if page == 1:
+                    return [], False  # 빈 저장소
+                raise
+            batch = [_commit_info(d) for d in _objects(data)]
+            if page == 1 and batch:
+                head = batch[0].sha
+            fetched += len(batch)
+            if not batch:
+                return batch, False
+            if total is not None and total.isascii() and total.isdecimal():
+                return batch, fetched < int(total)
+            return batch, len(batch) >= COMMIT_PAGE_SIZE
+
+        return walk_commit_pages(fetch_page, since_sha, max_pages)
+
+    def get_commit(self, owner: str, name: str, sha: str) -> CommitInfo:
+        if not is_valid_commit_ref(sha):
+            raise GiteaError("커밋 sha 형식 오류")
+        query = {"stat": "false", "verification": "false", "files": "false"}
+        data, _ = self._get(f"{self._repo_path(owner, name)}/git/commits/{_seg(sha)}", query)
+        return _commit_info(_object(data))

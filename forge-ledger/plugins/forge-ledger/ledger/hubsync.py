@@ -254,7 +254,11 @@ def _sync_forge(store: HubStore, repo_id: int, ref: RepoRef, forge: ForgeAdapter
 
     def pull_rows() -> list[EntityRow]:
         pulls = forge.list_open_pulls(ref.owner, ref.name)
-        return [EntityRow("pull", str(pull.number), "open", asdict(pull)) for pull in pulls]
+        # body(PR 본문)는 허브 DB에 저장하지 않는다. 저장 여부는 4단계에서 정한다.
+        return [
+            EntityRow("pull", str(pull.number), "open", {k: v for k, v in asdict(pull).items() if k != "body"})
+            for pull in pulls
+        ]
 
     def run_rows() -> list[EntityRow]:
         runs = forge.list_runs(ref.owner, ref.name)

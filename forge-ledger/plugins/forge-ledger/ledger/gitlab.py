@@ -7,7 +7,19 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
-from ledger.adapters import IssueInfo, PullInfo, RepoInfo, RunInfo, to_utc_iso
+from ledger.adapters import (
+    COMMIT_PAGE_SIZE,
+    DEFAULT_MAX_COMMIT_PAGES,
+    CommitInfo,
+    CommitList,
+    IssueInfo,
+    PullInfo,
+    RepoInfo,
+    RunInfo,
+    is_valid_commit_ref,
+    to_utc_iso,
+    walk_commit_pages,
+)
 from ledger.errors import AuthError, ServiceError, UnavailableError
 from ledger.forge_http import ForgeHTTP
 from ledger.gitlab_runs import translate_run
@@ -197,7 +209,15 @@ class GitLabClient(ForgeHTTP):
                 draft = False
             if not isinstance(draft, bool):
                 raise ServiceError("GitLab 초안 형식 오류")
-            result.append(PullInfo(self._number(row), self._text(row, "title"), draft, self._created_at(row)))
+            result.append(
+                PullInfo(
+                    self._number(row),
+                    self._text(row, "title"),
+                    draft,
+                    self._created_at(row),
+                    self._text(row, "description"),
+                )
+            )
         return result
 
     def list_runs(self, owner: str, name: str, limit: int = 50) -> list[RunInfo]:
@@ -256,3 +276,56 @@ class GitLabClient(ForgeHTTP):
                     collected.setdefault((branch, sha), []).append(self._number(mr))
             heads = {key: tuple(sorted(set(values))) for key, values in collected.items()}
         return [translate_run(row, heads) for row in rows]
+
+    def _commit_info(self, row: dict[str, Any]) -> CommitInfo:
+        sha = self._text(row, "id")
+        if not sha:
+            raise ServiceError("GitLab 응답 형식 오류")
+        parents = row.get("parent_ids")
+        if parents is None:
+            parents = []
+        if not isinstance(parents, list) or any(not isinstance(parent, str) for parent in parents):
+            raise ServiceError("GitLab 커밋 부모 형식 오류")
+        try:
+            authored_at = to_utc_iso(self._text(row, "authored_date"))
+        except ValueError:
+            raise ServiceError("GitLab 시각 형식 오류") from None
+        return CommitInfo(
+            sha=sha,
+            message=self._text(row, "message"),
+            author=self._text(row, "author_name"),
+            authored_at=authored_at,
+            parents=tuple(parents),
+            url=self._text(row, "web_url"),
+        )
+
+    def list_default_branch_commits(
+        self, owner: str, name: str, since_sha: str = "", max_pages: int = DEFAULT_MAX_COMMIT_PAGES
+    ) -> CommitList:
+        if max_pages <= 0:
+            return CommitList(truncated=True)
+        project = urllib.parse.quote(owner + "/" + name, safe="")
+        # ref_name을 생략하면 기본 브랜치를 읽는다. 빈 저장소는 빈 목록이 온다.
+        path = "/projects/" + project + "/repository/commits"
+
+        def fetch_page(page: int) -> tuple[list[CommitInfo], bool]:
+            data, next_page = self._get(path, {"per_page": str(COMMIT_PAGE_SIZE), "page": str(page)})
+            if not isinstance(data, list):
+                raise ServiceError("GitLab 목록 응답 형식 오류")
+            batch = [self._commit_info(self._object(row)) for row in data]
+            if next_page is None:
+                return batch, len(batch) >= COMMIT_PAGE_SIZE
+            if next_page == "":
+                return batch, False
+            if not next_page.isascii() or not next_page.isdecimal() or int(next_page) != page + 1:
+                raise ServiceError("GitLab 다음 쪽 번호 오류")
+            return batch, True
+
+        return walk_commit_pages(fetch_page, since_sha, max_pages)
+
+    def get_commit(self, owner: str, name: str, sha: str) -> CommitInfo:
+        if not is_valid_commit_ref(sha):
+            raise ServiceError("커밋 sha 형식 오류")
+        project = urllib.parse.quote(owner + "/" + name, safe="")
+        data, _ = self._get("/projects/" + project + "/repository/commits/" + urllib.parse.quote(sha, safe=""))
+        return self._commit_info(self._object(data))

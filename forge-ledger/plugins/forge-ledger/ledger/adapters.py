@@ -6,11 +6,15 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from typing import Literal, Optional, Protocol
+from typing import Callable, Literal, Optional, Protocol
 
 from ledger.worklog import Entry, RemoteEntry
 
 _FRACTION_RE = re.compile(r"(?<=:\d{2})\.\d+")
+
+COMMIT_PAGE_SIZE = 50
+# 쪽당 50건 × 40쪽 = 커밋 2000건. 넘으면 결과를 잘림(truncated)으로 표시한다.
+DEFAULT_MAX_COMMIT_PAGES = 40
 
 
 class WorklogStore(Protocol):
@@ -45,6 +49,35 @@ class PullInfo:
     title: str
     draft: bool
     created_at: str
+    body: str = ""
+
+
+@dataclass(frozen=True)
+class CommitInfo:
+    """기본 브랜치 커밋 한 건. 작성자 이메일은 담지 않는다.
+
+    authored_at은 UTC `YYYY-MM-DDTHH:MM:SSZ`, parents는 부모 커밋 sha 목록이다.
+    """
+
+    sha: str
+    message: str
+    author: str
+    authored_at: str
+    parents: tuple[str, ...]
+    url: str
+
+
+@dataclass(frozen=True)
+class CommitList:
+    """커밋 목록 조회 결과. commits는 최신 커밋이 앞이다.
+
+    since_found: since_sha를 만나 그 앞에서 멈췄다(since_sha 자신은 담지 않는다).
+    truncated: 쪽 수 상한에 닿아 더 오래된 커밋을 읽지 못했다. since_sha를 만났으면 항상 False다.
+    """
+
+    commits: tuple[CommitInfo, ...] = ()
+    since_found: bool = False
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -161,6 +194,14 @@ class ForgeAdapter(Protocol):
 
     def list_runs(self, owner: str, name: str, limit: int = 50) -> list[RunInfo]: ...
 
+    def list_default_branch_commits(
+        self, owner: str, name: str, since_sha: str = "", max_pages: int = DEFAULT_MAX_COMMIT_PAGES
+    ) -> CommitList:
+        """기본 브랜치 커밋을 최신 순으로 쪽마다 읽는다. since_sha를 만나면 그 앞에서 멈춘다."""
+        ...
+
+    def get_commit(self, owner: str, name: str, sha: str) -> CommitInfo: ...
+
 
 class PmAdapter(Protocol):
     """작업 관리 도구 읽기 규격."""
@@ -172,6 +213,37 @@ class PmAdapter(Protocol):
     def list_project_infos(self) -> list[ProjectInfo]: ...
 
     def current_cycle(self, project_id: str) -> Optional[CycleInfo]: ...
+
+
+@dataclass(frozen=True)
+class DocSummary:
+    """문서 목록의 한 줄. doc_id는 문서 서비스가 정한 짧은 고정 ID(Outline의 urlId)다."""
+
+    doc_id: str
+    uuid: str
+    title: str
+    revision: int
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class DocDetail:
+    doc_id: str
+    uuid: str
+    title: str
+    revision: int
+    updated_at: str
+    text: str
+
+
+class DocHubSource(Protocol):
+    """허브가 문서 서비스 메타데이터를 읽는 규격(읽기 전용)."""
+
+    calls: int
+
+    def list_documents(self, collection_id: str) -> list[DocSummary]: ...
+
+    def get_document(self, doc_id: str) -> DocDetail: ...
 
 
 class WorkTracker(Protocol):
@@ -189,6 +261,39 @@ class WorkTracker(Protocol):
     def add_comment(self, item: ItemRef, lines: Sequence[str]) -> str: ...
     def resolve_state(self, project_id: str, kind: StateKind) -> StateRef: ...
     def apply_change(self, item: ItemRef, change: ItemChange) -> None: ...
+
+
+def is_valid_commit_ref(sha: str) -> bool:
+    """커밋 조회 경로에 넣을 수 있는 값인가. 빈 값과 `.`·`..`은 경로가 달라지므로 거부한다."""
+    return bool(sha.strip()) and sha not in (".", "..")
+
+
+def walk_commit_pages(
+    fetch_page: Callable[[int], tuple[list[CommitInfo], bool]], since_sha: str, max_pages: int
+) -> CommitList:
+    """쪽 번호(1부터)로 한 쪽씩 읽어 CommitList를 만든다.
+
+    fetch_page(page)는 그 쪽의 커밋과 "다음 쪽이 더 있는가"를 돌려준다.
+    max_pages가 0 이하이면 fetch_page를 부르지 않고 잘림으로 돌려준다.
+    빈 쪽을 만나면 더 있다고 해도 끝으로 본다. 쪽이 밀려 같은 sha가 다시 나오면 한 번만 담는다.
+    """
+    if max_pages <= 0:
+        return CommitList(truncated=True)
+    commits: list[CommitInfo] = []
+    seen: set[str] = set()
+    for page in range(1, max_pages + 1):
+        batch, has_more = fetch_page(page)
+        if not batch:
+            return CommitList(tuple(commits))
+        for commit in batch:
+            if since_sha and commit.sha == since_sha:
+                return CommitList(tuple(commits), since_found=True)
+            if commit.sha not in seen:
+                seen.add(commit.sha)
+                commits.append(commit)
+        if not has_more:
+            return CommitList(tuple(commits))
+    return CommitList(tuple(commits), truncated=True)
 
 
 def parse_run_path(path: str) -> tuple[str, str]:
