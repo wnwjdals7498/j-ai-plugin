@@ -97,6 +97,15 @@ def _marked(marker):
         return False
 
 
+def _load_cause(output):
+    """점검 세션의 출력에서 알려진 원인을 찾는다(출력 원문은 사유에 옮기지 않는다)."""
+    output.seek(0)
+    text = output.read(200000).decode('utf-8', 'replace')
+    if "Git Bash wasn't found" in text or 'no_bash_shell' in text:
+        return ' — 원인: Git Bash를 찾지 못해 훅이 PowerShell에서 돌았다. Git Bash가 보이는 셸에서 데몬을 띄우거나 CLAUDE_CODE_GIT_BASH_PATH를 지정한다'
+    return ''
+
+
 def load_probe(argv, env, cwd, timeout=LOAD_TIMEOUT):
     """대상 계정의 claude를 배정할 때와 같은 인자로 띄워, 이 플러그인의 훅이 실제로 실행되는지 본다. 문제 목록.
 
@@ -105,14 +114,17 @@ def load_probe(argv, env, cwd, timeout=LOAD_TIMEOUT):
     """
     from .merge_gate import _kill_tree
     failed = '대상 계정에서 플러그인 훅이 로드되는 것을 확인하지 못했다(%s). L1 없이는 배정하지 않는다'
-    with tempfile.TemporaryDirectory(prefix='hflow-load-') as tmp:
+    tmp = tempfile.mkdtemp(prefix='hflow-load-')
+    output = None
+    try:
         marker = Path(tmp) / 'loaded'
+        output = open(os.path.join(tmp, 'output'), 'w+b')
         env = dict(env, HFLOW_HOOK_PROBE_FILE=str(marker), ANTHROPIC_BASE_URL=NO_ENDPOINT,
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1')
         kwargs = {'creationflags': getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)} if os.name == 'nt' else \
             {'start_new_session': True}
         try:
-            proc = subprocess.Popen(list(argv), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            proc = subprocess.Popen(list(argv), stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT,
                                     cwd=cwd, env=env, **kwargs)
         except OSError as exc:
             return [failed % ('claude를 실행하지 못함: %s' % type(exc).__name__)]
@@ -133,7 +145,12 @@ def load_probe(argv, env, cwd, timeout=LOAD_TIMEOUT):
             pass
         if _marked(marker):
             return []
-        return [failed % ('%d초 안에 표지 없음' % timeout if code is None else '종료 코드 %s' % code)]
+        why = '%d초 안에 표지 없음' % timeout if code is None else '종료 코드 %s' % code
+        return [failed % why + _load_cause(output)]
+    finally:
+        if output:
+            output.close()
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _plugin_problems():

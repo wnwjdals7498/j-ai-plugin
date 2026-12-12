@@ -71,7 +71,7 @@ class CommandTest(unittest.TestCase):
     def test_no_host_environment_reaches_the_container(self):
         argv = self.argv()
         env = pairs(argv, '--env')
-        self.assertEqual(sorted(e.split('=')[0] for e in env), ['HFLOW_CONTAINER', 'HOME', 'TMPDIR'])
+        self.assertEqual(sorted(e.split('=')[0] for e in env), ['HFLOW_CONTAINER', 'HOME', 'PYTHONDONTWRITEBYTECODE', 'TMPDIR'])
         self.assertTrue(all(e.split('=', 1)[1] in ('/tmp', '1') for e in env))
         self.assertNotIn('-e', argv, '이름만 적은 `-e NAME`은 호스트 값을 그대로 넘긴다')
 

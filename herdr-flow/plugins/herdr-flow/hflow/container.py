@@ -27,7 +27,7 @@ from .merge_gate import AcceptanceResult, SandboxRefused, _kill_tree
 RUNTIMES = ('docker', 'podman')
 WORKDIR = '/work'
 GIT_ROOT = '/repo-git'       # POSIX가 아닐 때(경로를 그대로 쓸 수 없을 때)의 읽기 전용 git 폴더 위치(참고용, 링크는 따라가지 못한다)
-SAFE_ENV = (('HOME', '/tmp'), ('TMPDIR', '/tmp'), ('HFLOW_CONTAINER', '1'))
+SAFE_ENV = (('HOME', '/tmp'), ('TMPDIR', '/tmp'), ('HFLOW_CONTAINER', '1'), ('PYTHONDONTWRITEBYTECODE', '1'))
 RUNTIME_ERROR_CODE = 125     # `docker run`·`podman run` 자신의 실패(이미지 없음·데몬 오류) 종료 코드
 CLIENT_ENV = ('PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
               'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'DBUS_SESSION_BUS_ADDRESS', 'DOCKER_HOST', 'DOCKER_CONTEXT',

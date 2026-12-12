@@ -114,6 +114,7 @@ def default_runner(command, cwd, timeout):
     컨테이너 어댑터는 같은 시그니처 `runner(command, cwd, timeout) -> AcceptanceResult`로 이것을 감싸 바꿔 끼운다.
     """
     env = {k: v for k, v in os.environ.items() if k not in STRIP_ENV}
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
     kwargs = {'cwd': str(cwd), 'shell': True, 'stdout': subprocess.PIPE, 'stderr': subprocess.STDOUT,
               'stdin': subprocess.DEVNULL, 'env': env}
     if os.name == 'nt':
@@ -132,6 +133,30 @@ def default_runner(command, cwd, timeout):
         except subprocess.TimeoutExpired:
             raw = b''
     return AcceptanceResult(proc.returncode, (raw or b'').decode('utf-8', errors='replace'), timed_out)
+
+
+# ---- Python 바이트코드 -----------------------------------------------------------
+
+def purge_bytecode(path):
+    """worktree의 `__pycache__` 안에서 git이 추적하지 않는 바이트코드를 지운다. 지운 수.
+
+    시험 실행이 남긴 것이 범위 위반이 되지 않게 하고, 무시된 폴더에 심어 둔 `.pyc`가 소스 대신 실행돼 검증을 속이지 못하게 한다.
+    """
+    tracked = set(gitutil.nul_list(gitutil.run(path, 'ls-files', '-z', '--', '*.pyc', '*.pyo').stdout))
+    removed = 0
+    for root, dirs, files in os.walk(str(path)):
+        dirs[:] = [d for d in dirs if d != '.git']
+        if os.path.basename(root) != '__pycache__':
+            continue
+        for name in files:
+            full = os.path.join(root, name)
+            if name.endswith(('.pyc', '.pyo')) and os.path.relpath(full, str(path)).replace('\\', '/') not in tracked:
+                try:
+                    os.remove(full)
+                    removed += 1
+                except OSError:
+                    pass
+    return removed
 
 
 # ---- 사용자 폴더의 git에 없는 파일 ------------------------------------------------
@@ -270,6 +295,9 @@ class MergeGate:
         flagged = gitutil.clear_index_flags(path)
         if flagged:
             run.say('assume-unchanged/skip-worktree로 숨긴 변경 %d건을 드러냈다' % len(flagged))
+        purged = purge_bytecode(path)
+        if purged:
+            run.say('추적하지 않는 Python 바이트코드 %d건을 지웠다' % purged)
         dirty = gitutil.status_entries(path)
         documents = {task[c] for c in ARTIFACT_COLUMNS if task[c] and not task[c].startswith(FLOW_PREFIX)}
         exempt = sorted({rel for code, rel in dirty if code == '??' and rel in documents})
@@ -328,6 +356,7 @@ class MergeGate:
             run.acceptance = 'none'
             run.say('%s: acceptance가 없다' % label)
             return
+        purge_bytecode(path)
         timeout = self.p['ACCEPTANCE_TIMEOUT']
         run.say('%s: %s' % (label, command))
         try:
