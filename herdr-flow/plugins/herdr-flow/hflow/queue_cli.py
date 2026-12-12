@@ -14,13 +14,14 @@ import sys
 from . import queue_ops
 from .queue_ops import MAIN, Queue, QueueError, RoleError, sub_actor
 
-MAIN_ONLY = ('add', 'accept', 'reject', 'requeue', 'cancel', 'permit', 'deny', 'snapshot', 'log')
+MAIN_ONLY = ('add', 'lease', 'accept', 'reject', 'requeue', 'cancel', 'permit', 'deny', 'snapshot', 'log')
 SUB_COMMANDS = ('finish', 'fail', 'handoff', 'human', 'propose')
 
 DESCRIPTION = """작업 큐 쓰기 경로(SQLite WAL). HERDR_CREW_ROLE=sub이면 메인용 명령은 거부된다.
 
 서브용: finish fail handoff human propose
-메인용: add accept reject requeue cancel permit deny snapshot log (human은 FAILED_FATAL 작업에 한해 메인도 쓴다)
+메인용: add lease accept reject requeue cancel permit deny snapshot log (human은 FAILED_FATAL 작업에 한해 메인도 쓴다)
+        lease는 데몬 없이 손으로 돌릴 때 리스를 잡는 용도다(`hflow worktree add` → 서브 → `hflow gate`가 이어진다)
 공용:   init show path
 """
 
@@ -56,6 +57,10 @@ def build_parser():
     p.add_argument('--priority', type=int, default=100)
     p.add_argument('--parent')
     p.add_argument('--max-attempts', type=int, dest='max_attempts')
+
+    p = sub('lease', '리스를 잡아 IN_PROGRESS로(메인, 데몬 없이 손으로 돌릴 때)')
+    p.add_argument('task_id')
+    p.add_argument('--worker', help='작업자 id(기본 hand-<작업 id>). 서브의 HFLOW_WORKER와 같아야 보고를 받는다')
 
     p = sub('accept', '제안 승인(메인)')
     p.add_argument('proposal_id')
@@ -226,6 +231,11 @@ def run(queue, args, role, env):
                               acceptance=args.acceptance, priority=args.priority, parent=args.parent,
                               max_attempts=args.max_attempts, actor=actor)
         return task, _task_text(task)
+    if cmd == 'lease':
+        worker = args.worker or 'hand-%s' % args.task_id
+        task = queue.acquire_lease(args.task_id, worker)
+        return task, _task_text(task, '작업자=%s 리스 만료=%s\n서브 환경: HFLOW_TASK=%s HFLOW_WORKER=%s' % (
+            worker, task['lease_expires_at'], task['task_id'], worker))
     if cmd == 'accept':
         task = queue.accept(args.proposal_id, edit_spec=args.edit_spec, scope=scope_list(args.scope), size=args.size,
                             deps=args.deps, acceptance=args.acceptance, priority=args.priority, actor=actor)
@@ -297,7 +307,11 @@ def main(argv=None, env=None, cwd=None, out=None, err=None):
         target = getattr(args, 'task_id', None) or getattr(args, 'from_task', None) or getattr(args, 'task', None)
         if mine and target and target != mine:
             raise RoleError('TASK_MISMATCH', '이 세션의 작업은 %s다. 다른 작업(%s)은 건드릴 수 없다' % (mine, target))
-        queue = Queue.open(cwd=cwd, env=env)
+        if args.cmd == 'lease':
+            from .queue_daemon import DaemonQueue as opener  # 리스는 데몬 동작이다. 메인이 손으로 쓸 때만 CLI에 연다
+        else:
+            opener = Queue
+        queue = opener.open(cwd=cwd, env=env)
         try:
             data, text = run(queue, args, role, env)
         finally:

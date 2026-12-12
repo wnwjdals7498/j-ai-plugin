@@ -322,9 +322,10 @@ class CliSurfaceTest(unittest.TestCase):
     def test_cli_has_no_daemon_commands(self):
         parser = queue_cli.build_parser()
         names = set(next(a for a in parser._actions if getattr(a, 'choices', None)).choices)
-        self.assertEqual(names, {'init', 'path', 'show', 'add', 'accept', 'reject', 'requeue', 'cancel', 'permit', 'deny',
+        # `lease`는 데몬 없이 손으로 돌리는 메인을 위한 메인 전용 예외다(역할 강제는 test_queue_cli·test_gate_cli).
+        self.assertEqual(names, {'init', 'path', 'show', 'add', 'lease', 'accept', 'reject', 'requeue', 'cancel', 'permit', 'deny',
                                  'snapshot', 'log', 'finish', 'fail', 'handoff', 'human', 'propose'})
-        for name in ('lease', 'done', 'reclaim', 'settle', 'cascade', 'claim', 'extend'):
+        for name in ('done', 'reclaim', 'settle', 'cascade', 'claim', 'extend'):
             self.assertNotIn(name, names)
 
     def test_cli_fail_has_no_daemon_codes(self):
