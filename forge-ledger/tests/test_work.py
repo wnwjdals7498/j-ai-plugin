@@ -995,7 +995,14 @@ class HandoffGitStateTest(unittest.TestCase):
 
     def test_branch_with_a_secret_like_value_is_refused(self) -> None:
         with self.assertRaises(SecretFound):
-            work.note(self.w, "FL-1", "작성", "시험", NOW, work.GitState("feat/" + ".".join(["10", "0", "0", "5"]), HEAD, True))
+            work.note(
+                self.w,
+                "FL-1",
+                "작성",
+                "시험",
+                NOW,
+                work.GitState("feat/" + ".".join(["10", "0", "0", "5"]), HEAD, True),
+            )
         self.assertEqual(self.t.writes(), [])
 
 
