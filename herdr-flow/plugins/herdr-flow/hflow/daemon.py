@@ -743,6 +743,7 @@ class Daemon:
     def _assign(self):
         free = self.p['MAX_WORKERS'] - self._live_subs()
         waiting = {}
+        details = {}
         holds = self.state['holds']
         pending = {t['task_id'] for t in self.q.tasks('PENDING')}
         for key in [k for k in holds if k != 'main' and k not in pending]:
@@ -769,6 +770,7 @@ class Daemon:
                 outcome = self._pick_and_start(task, tiers, static_avoid)
                 if isinstance(outcome, dispatch.Wait):
                     waiting[tid] = outcome.reason
+                    details[tid] = outcome.detail
                     self._note_waiting(tid, outcome)
                 elif isinstance(outcome, sessions.SessionWait):
                     if outcome.parked is None:
@@ -780,6 +782,7 @@ class Daemon:
                     holds.pop(tid, None)
                     free -= 1
         self.state['waiting'] = waiting
+        self.state['waiting_detail'] = details
 
     def _due(self, hold):
         return self.now() >= db.from_iso(hold['retry_at'])
@@ -804,6 +807,7 @@ class Daemon:
         if self.state['waiting'].get(tid) != wait.reason:
             self.q.note_event(tid, 'assign_waiting', {'reason': wait.reason, 'detail': wait.detail})
         self.last.setdefault('waiting', {})[tid] = wait.reason
+        self.last.setdefault('waiting_detail', {})[tid] = wait.detail
 
     def _pick_and_start(self, task, tiers, static_avoid):
         avoid = set(static_avoid)
@@ -815,6 +819,8 @@ class Daemon:
             if isinstance(pick, dispatch.Wait):
                 if problems_seen:
                     return dispatch.Wait('GUARD_FAILED', '; '.join(problems_seen)[:300])
+                if crew == 'hard' and dispatch.CREW_TASK[task['type']] != 'hard':
+                    return dispatch.Wait(pick.reason, '%s (지난 시도 %d번째 이후라 hard로 올렸다: 성능 L 모델이 필요하다)' % (pick.detail, task['attempt']))
                 return pick
             problems = self._guard_problems(hosts.get(pick.agent, pick.agent), self._settings_files(tiers, pick.agent),
                                             pick.agent, self._probe_account(tiers, pick.agent))

@@ -127,7 +127,8 @@ def done_marker(label):
 
 
 KIND_GUIDE = {
-    'NEEDS_HUMAN': '사람의 결정이 필요한 작업이다. 결정 문서를 읽고 여러 건을 하나의 보고로 묶어 사용자에게 전달할 보고서를 쓴다. 대신 결정하지 않는다.',
+    'NEEDS_HUMAN': '사람의 결정이 필요한 작업이다. 결정 문서를 읽고 여러 건을 하나의 보고로 묶어 사용자에게 전달할 보고서를 쓴다. 대신 결정하지 않는다. '
+                   '보고서를 쓴 뒤에도 `queue log`와 `queue ack`는 해야 끝난 것이다(결정하지 않는 것과 기록하지 않는 것은 다르다).',
     'FAILED_FATAL': '`error_code`와 상세 로그를 보고 재분할·명세 수정 뒤 `queue requeue`, `queue cancel`, 사람에게 보고 중 하나를 고른다.',
     'DEPENDENCY_FAILED': '선행 작업 실패로 막힌 후속 작업 목록이다. 우회·재설계·취소를 판단한다.',
     'PROPOSALS_PENDING': '열린 제안을 모두 `queue accept`(필요하면 수정)·`queue reject`로 처리한다. 묶어서 한꺼번에 본다. 승인 전에 스냅샷의 '
@@ -190,7 +191,9 @@ def main_prompt(queue, bundle, snapshot, decisions, hflow, report_path, marker, 
         '- 내린 판단마다 `%s queue log "<한 줄>" [--task T-id]`로 `decisions.log`에 한 줄을 남긴다.' % hflow,
         '- 사용자에게 알릴 것이 있으면 `%s`에 마크다운으로 쓴다(여러 건은 한 보고로 묶는다).' % report_path,
         '- 파일은 보고서 폴더와 저장소의 `.hflow-input/`(새 명세·결정 문서)에만 쓸 수 있다. 그 밖의 편집은 거부된다.',
-        '- 이벤트 하나를 끝낼 때마다 `%s queue ack <그 이벤트의 event_id>`를 부른다(처리한 이벤트를 데몬에 알린다).' % hflow,
+        '- 이벤트 하나를 끝낼 때마다 `%s queue ack <그 이벤트의 event_id>`를 부른다(처리한 이벤트를 데몬에 알린다). '
+        '판단을 보류하거나 사람에게 넘기는 이벤트도 `queue log`와 `queue ack`는 똑같이 부른다.' % hflow,
+        '- 명령이 거부되면 거부 원문을 보고서에 그대로 옮긴다. 실제로 시도하지 않은 명령을 못 했다고 쓰지 않는다.',
         '- 데몬이 컨텍스트 사용률을 실측한다(묻지 않는다). 60%%를 넘으면 도구 결과 옆에 `%s`로 시작하는 안내가 붙는다. '
         '그러면 지금 이벤트만 마무리하고 끝낸다. ack하지 않은 이벤트는 데몬이 새 세션에 다시 넘긴다.' % NOTICE_MARK,
         '',

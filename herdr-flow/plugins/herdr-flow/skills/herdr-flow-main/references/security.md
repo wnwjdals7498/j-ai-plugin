@@ -13,7 +13,15 @@
 
 ## 데몬 메인의 제한
 
-데몬이 띄우는 메인은 작업 서브가 아니라 위 판정을 받지 않는다. 대신 `--permission-mode dontAsk`와 `--allowedTools Read Glob Grep Edit(//<큐 폴더>/reports/**) Edit(//<저장소>/.hflow-input/**) Bash(<hflow> queue:*)`로 띄운다(`Edit` 규칙은 `Write`에도 걸린다. Claude Code 2.1.346에서 확인). CLI도 `HFLOW_ROLE=daemon-main`이면 `queue` 밖의 명령을 거부한다(종료 코드 4). 서브에는 `--disallowedTools Monitor`를 준다. 훅도 `HFLOW_ROLE=daemon-main`이면 두 폴더 밖의 `Write`·`Edit`를 막는다(계정 설정의 allow 규칙이 넓어도 걸리게 하는 2차 방어). 셸 명령은 권한 규칙만 거른다.
+데몬이 띄우는 메인은 작업 서브가 아니라 위 판정을 받지 않는다. 대신 `--permission-mode dontAsk`와 `--allowedTools Read Glob Grep Edit(//<큐 폴더>/reports/**) Edit(//<저장소>/.hflow-input/**) Bash(<hflow> queue:*) PowerShell(<hflow> queue *)`로 띄운다(herdr 패널의 셸은 PowerShell이라 메인이 PowerShell 도구를 고를 수 있다. 공식 문서상 PowerShell 규칙은 Bash 규칙과 같은 모양이고 연결은 하위 명령마다 허용돼야 한다. 실제 `dontAsk` 실행에서 `queue *` 형태가 `; 명령`·`| 쓰기 명령`·`&&`·`> 파일`·앞의 변수 대입을 거부함을 확인했다. 허용 목록에 있는 읽기 전용 cmdlet(`Get-Date`·`Out-String` 등)을 덧붙인 연결은 통과한다)(`Edit` 규칙은 `Write`에도 걸린다. Claude Code 2.1.346에서 확인). CLI도 `HFLOW_ROLE=daemon-main`이면 `queue` 밖의 명령을 거부한다(종료 코드 4). 서브에는 `--disallowedTools Monitor`를 준다. 훅도 `HFLOW_ROLE=daemon-main`이면 두 폴더 밖의 `Write`·`Edit`를 막는다(계정 설정의 allow 규칙이 넓어도 걸리게 하는 2차 방어). 셸 명령은 권한 규칙만 거른다.
+
+## 큐 폴더 읽기 예외(hf-f5 D1)
+
+큐 폴더 `.herdr-flow/` 접근은 거부 목록이지만, **지시문이 읽으라고 하는 문서만** 읽기로 허용한다(herdr 백엔드는 서브에게 `<큐 폴더>/runs/<세션>/prompt.md`를 읽으라고 시키고, 사람 결정으로 재개하면 보존된 결정 문서를 읽으라고 한다). 허용은 자기 것으로만 좁다(`guard.own_flow_reads`).
+- 내 세션의 지시문 `runs/<HFLOW_SESSION>/prompt.md`(세션 id 형식이 맞을 때만)
+- 내 작업의 보존 문서 폴더 `artifacts/<작업>/files/` 안(`.git`·비밀 이름·중첩된 큐 폴더 이름은 그 안에서도 거부)
+- 내 작업 명세가 큐 폴더 사본(`@flow/proposals/...`)이면 그 파일 하나(`proposals/` 밖을 가리키면 허용하지 않는다)
+읽기 도구(`Read`·`Grep`의 파일 경로)만 해당한다. 다른 세션·작업의 문서, DB(`queue.db*`), `runs/<세션>/`의 다른 파일, 보고서, 데몬 로그, 쓰기·삭제, 셸(`cat` 등), 와일드카드, 링크·`..`로 돌아가는 경로는 그대로 거부한다(경로는 실제 경로로 푼 뒤 비교한다). `test_f5_flow_reads`가 진짜 훅으로 허용·거부를 고정하고, 데몬이 만든 지시문이 가리키는 큐 폴더 경로가 전부 훅을 통과하는지 자동으로 검사한다.
 
 ## 훅이 데몬과 주고받는 것(6단계)
 

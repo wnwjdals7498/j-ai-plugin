@@ -445,7 +445,7 @@ class MainDecisionTest(qsupport.QueueCase):
         self.assertEqual(ctx.exception.code, 'HUMAN_DECISION_REQUIRED')
         task = self.q.requeue(tid, decision='A안으로 진행', actor=MAIN)
         self.assertEqual((task['status'], task['human_decision'], task['attempt'], task['decision_doc']),
-                         ('PENDING', 'A안으로 진행', 1, 'd.md'))
+                         ('PENDING', 'A안으로 진행', 0, 'd.md'))   # 사람이 답한 작업은 시도 횟수를 새로 센다(hf-f5 D4)
 
     def test_requeue_only_fatal_or_needs_human(self):
         tid = self.add()['task_id']

@@ -220,7 +220,7 @@ def collect_status(queue, flow, sandbox=None):
                                                         queue.params['MAIN_MAX_RETRY']),
         'parked': state.get('parked', {}), 'permission_open': snap['permission_open'],
         'sandbox': _sandbox_info(queue, flow, state, sandbox),
-        'waiting': state.get('waiting', {}), 'holds': state.get('holds', {}), 'gate_defer': state.get('gate_defer', {}), 'stuck': state.get('stuck', []),
+        'waiting': state.get('waiting', {}), 'waiting_detail': state.get('waiting_detail', {}), 'holds': state.get('holds', {}), 'gate_defer': state.get('gate_defer', {}), 'stuck': state.get('stuck', []),
         'sessions': [_session_item(s, state.get('runs', {}).get(s['session_id'], {})) for s in sessions],
         'reports': state.get('reports', [])[-3:], 'errors': state.get('errors', [])[-3:],
     }
@@ -254,7 +254,8 @@ def render_status(info):
     for item in info['needs_human']:
         lines.append('사람 결정 대기: %s %s%s → `hflow decide %s`' % (item['task_id'], item['summary'] or '', ' (결정 입력됨, 메인이 반영 중)' if item['has_decision'] else '', item['task_id']))
     for tid, reason in info['waiting'].items():
-        lines.append('배정 대기: %s (%s)' % (tid, reason))
+        detail = (info.get('waiting_detail') or {}).get(tid)
+        lines.append('배정 대기: %s (%s)%s' % (tid, reason, ' — %s' % detail if detail and reason == 'NO_CANDIDATE' else ''))
     for key, hold in (info.get('holds') or {}).items():
         lines.append('기다리는 중: %s %s — %s → 할 일: %s' % (key, hold['reason'], hold.get('detail', ''), hold.get('action') or '-'))
     for key, item in (info.get('parked') or {}).items():

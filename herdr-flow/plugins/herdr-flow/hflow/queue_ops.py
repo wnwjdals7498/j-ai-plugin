@@ -743,7 +743,9 @@ class Queue:
                 fields['human_decision'] = self._text(decision, 'decision', 500)
             if task['status'] == 'FAILED_FATAL':
                 self._requeue_limit(task_id)
-                fields.update(attempt=0, handoff_count=0)
+            # NEEDS_HUMAN은 모델의 실패가 아니라 사람에게 묻는 일이다. 결정이 있어야만 되살아나므로(HUMAN_DECISION_REQUIRED) 끝없이 돌지 않고,
+            # 시도 횟수를 이어받으면 사람이 답한 작업이 `hard`(성능 L)로 올라가 배정이 막히거나 시도 상한을 먼저 쓴다.
+            fields.update(attempt=0, handoff_count=0)
             if deps is not None:
                 dep_ids = self._deps(deps, task_id)
                 self.conn.execute('DELETE FROM task_deps WHERE task_id = ?', (task_id,))
