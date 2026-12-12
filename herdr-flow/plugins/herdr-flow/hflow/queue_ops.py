@@ -26,6 +26,7 @@ TRANSITIONS = {
     ('PENDING', 'IN_PROGRESS'): {'daemon'},
     ('PENDING', 'CANCELLED'): {'daemon', 'main'},
     ('IN_PROGRESS', 'DONE'): {'daemon'},
+    ('IN_PROGRESS', 'PENDING'): {'daemon'},   # 세션을 띄우지 못하고 기다릴 때(시도 횟수를 쓰지 않는다)
     ('IN_PROGRESS', 'FAILED_RETRYABLE'): {'sub', 'daemon'},
     ('IN_PROGRESS', 'FAILED_FATAL'): {'sub', 'daemon'},
     ('IN_PROGRESS', 'NEEDS_HUMAN'): {'sub', 'daemon'},

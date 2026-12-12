@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 
 WINDOWS = os.name == 'nt'
 TEXT = {'text': True, 'encoding': 'utf-8', 'errors': 'replace'}
@@ -25,6 +26,37 @@ def same_path(a, b):
 def process_name(value):
     name = re.split(r'[\\/]', str(value))[-1].lower()
     return name[:-4] if name.endswith('.exe') else name
+
+
+def process_start(pid):
+    """프로세스가 시작된 시각을 나타내는 토큰. PID는 다시 쓰이므로 죽이기 전에 이 값이 같은지 본다. 알 수 없으면 ''."""
+    try:
+        pid = int(pid)
+        if WINDOWS:
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return ''
+            try:
+                times = [wintypes.FILETIME() for _ in range(4)]
+                if not kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+                    return ''
+                return str((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime)
+            finally:
+                kernel.CloseHandle(handle)
+        stat = Path('/proc/%d/stat' % pid)
+        if stat.exists():
+            return stat.read_text(encoding='utf-8', errors='replace').rsplit(')', 1)[1].split()[19]
+        out = subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, timeout=10, **TEXT).stdout
+        return re.sub(r'\s+', '-', out.strip())
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return ''
 
 
 def now():

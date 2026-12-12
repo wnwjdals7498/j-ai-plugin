@@ -189,9 +189,12 @@ class PermissionTest(dsupport.DaemonCase):
             self.d.q.request_permission(tid, action='command', target='make')
             yield HANG
         self.backend.subs[tid] = [asks]
-        self.backend.perms = [None, None, None, None, None]
-        self.tick(count=40, advance=5)
+        def crash(ctx):
+            yield EXIT(1)
+        self.backend.perms = [crash] * 5
+        self.tick(count=10, advance=5)   # IDLE_TIMEOUT(60초) 안: 거부 뒤에도 같은 서브가 살아 있다
         self.assertEqual([k for k, _s in self.main_signals()], ['perm'] * 3)
+        self.assertEqual(self.d.q.permission_request('REQ-001')['status'], 'DENIED', '시도를 다 쓰면 바로 거부한다')
 
 
 class DependencyFailureTest(dsupport.DaemonCase):

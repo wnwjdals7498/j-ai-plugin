@@ -15,6 +15,7 @@ STATUSES = ['PENDING', 'IN_PROGRESS', 'DONE', 'FAILED_RETRYABLE', 'FAILED_FATAL'
 EXPECTED = {
     ('PENDING', 'IN_PROGRESS'): {'daemon'},
     ('PENDING', 'CANCELLED'): {'daemon', 'main'},
+    ('IN_PROGRESS', 'PENDING'): {'daemon'},   # 설계 표에 더한 전이: 세션을 띄우지 못하고 기다릴 때
     ('IN_PROGRESS', 'DONE'): {'daemon'},
     ('IN_PROGRESS', 'FAILED_RETRYABLE'): {'sub', 'daemon'},
     ('IN_PROGRESS', 'FAILED_FATAL'): {'sub', 'daemon'},
@@ -53,7 +54,7 @@ class TransitionTableTest(qsupport.QueueCase):
 
     def test_table_is_exactly_the_design_table(self):
         self.assertEqual(queue_ops.TRANSITIONS, EXPECTED)
-        self.assertEqual(len(EXPECTED), 13)
+        self.assertEqual(len(EXPECTED), 14)
 
     def test_every_allowed_transition_works_for_its_actors_only(self):
         for (src, dst), roles in EXPECTED.items():

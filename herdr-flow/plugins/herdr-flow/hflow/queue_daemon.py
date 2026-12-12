@@ -56,6 +56,15 @@ class DaemonQueue(Queue):
                             'resume': resume})
         return result
 
+    def release_lease(self, before, worker_id, *, reason):
+        """`acquire_lease` 직후 세션을 띄우지 못하고 기다려야 할 때 되돌린다. `before`는 잡기 전의 작업이다."""
+        with self.txn():
+            task = self._get(before['task_id'])
+            if task['status'] != 'IN_PROGRESS' or task['worker_id'] != worker_id:
+                raise LeaseError('LEASE_LOST', '%s의 리스를 잃었다' % task['task_id'])
+            fields = {'attempt': before['attempt'], 'error_code': before['error_code']}
+            return self.move(task['task_id'], 'PENDING', DAEMON, fields, {'released': reason})
+
     def claim_next(self, worker_id):
         """실행 가능한 작업 중 우선순위가 가장 높은 것의 리스를 잡는다. 없으면 None."""
         with self.txn():

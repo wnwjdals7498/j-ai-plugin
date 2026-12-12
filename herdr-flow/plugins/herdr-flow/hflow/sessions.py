@@ -13,18 +13,35 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import threading
+import time
 
-from . import context, herdr_backend, models, watcher
+from . import context, herdr_backend, models, util, watcher
 
 TAIL_LINES = 200
 OUTPUT_LOG = 'output.log'
+# herdr 패널 화면에는 작업 내용이 섞이므로, 호스트가 한도에 걸렸을 때 내는 문장만 본다(마지막 몇 줄, 화면이 멈춘 뒤).
+HOST_LIMIT_RE = re.compile(r"(?i)you(?:'|’)?ve hit your (?:[\w-]+ )?limit|claude (?:ai )?usage limit reached|"
+                           r'(?:5-hour|weekly|opus|sonnet) limit reached|/upgrade to increase your usage limit')
+LIMIT_LINES = 8
+LIMIT_STILL = 60        # 초
+TRUST_RE = re.compile(r'(?i)trust this folder|Accessing workspace')
 
 
 class SessionStartError(RuntimeError):
     """세션을 띄우지 못했다(패널이 없다·승인 창에서 멈췄다·실행 파일이 없다)."""
+
+
+class SessionWait(SessionStartError):
+    """지금은 띄울 수 없지만 실패는 아니다. `reason`: NO_SLOT(빈 패널 없음)·TRUST_PROMPT(폴더 신뢰 창)·BLOCKED(그 밖의 창)."""
+
+    def __init__(self, reason, detail=''):
+        super().__init__('%s: %s' % (reason, detail))
+        self.reason = reason
+        self.detail = detail
 
 
 class SessionSpec:
@@ -116,7 +133,7 @@ def claude_command(config, command=None):
 class HeadlessHandle(SessionHandle):
     def __init__(self, proc, spec):
         self.proc = proc
-        self.ref = 'pid:%d' % proc.pid
+        self.ref = 'pid:%d:%s' % (proc.pid, util.process_start(proc.pid))
         self._lines = collections.deque(maxlen=TAIL_LINES)
         self._count = 0
         self._reading = None
@@ -231,12 +248,16 @@ class HeadlessBackend(SessionBackend):
         return handle
 
     def terminate(self, ref):
-        if not ref.startswith('pid:'):
-            return
+        """`pid:<번호>:<시작 토큰>`의 토큰이 지금 그 번호의 프로세스와 같을 때만 끝낸다. 끝냈으면 True."""
+        parts = ref.split(':', 2)
+        if parts[0] != 'pid' or len(parts) != 3 or not parts[2]:
+            return False
         try:
-            pid = int(ref[4:])
+            pid = int(parts[1])
         except ValueError:
-            return
+            return False
+        if util.process_start(pid) != parts[2]:
+            return False
         try:
             if os.name == 'nt':
                 subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, timeout=30)
@@ -244,7 +265,8 @@ class HeadlessBackend(SessionBackend):
                 import signal
                 os.killpg(os.getpgid(pid), signal.SIGKILL)
         except (OSError, subprocess.SubprocessError):
-            pass
+            return False
+        return True
 
 
 # ---- herdr ------------------------------------------------------------------------------
@@ -254,13 +276,14 @@ class HerdrHandle(SessionHandle):
         self.herdr = herdr
         self.pane = pane
         self.name = name
-        self.ref = 'pane:%s' % pane
+        self.ref = 'pane:%s|%s' % (pane, name)
+        self.clock = time.monotonic
+        self._changed_at = None
         self._marker = marker
         self._screen = ''
         self._token = 0
         self._digest = ''
         self._gone = False
-        self._still = 0
         self._label = spec.label
         self._folder = spec.log_dir
         self.unmeasurable = None if (spec.config or {}).get('kind', 'claude') == 'claude' else \
@@ -280,9 +303,7 @@ class HerdrHandle(SessionHandle):
         if digest != self._digest:
             self._digest = digest
             self._token += 1
-            self._still = 0
-        else:
-            self._still += 1
+            self._changed_at = self.clock()
         return self._token
 
     def context(self):
@@ -316,7 +337,10 @@ class HerdrHandle(SessionHandle):
         return watcher.tail(self._screen)
 
     def limit_hit(self):
-        return self._still >= 2 and bool(watcher.LIMIT_RE.search(self._screen))
+        if self._changed_at is None or self.clock() - self._changed_at < LIMIT_STILL:
+            return False
+        lines = [line for line in self._screen.splitlines() if line.strip()][-LIMIT_LINES:]
+        return bool(HOST_LIMIT_RE.search('\n'.join(lines)))
 
 
 class HerdrBackend(SessionBackend):
@@ -329,16 +353,20 @@ class HerdrBackend(SessionBackend):
         try:
             pane = herdr_backend.allocate_slot(self.herdr, spec.cwd, ['HERDR_CREW_ROLE=sub'] if spec.role == 'sub' else [])
         except herdr_backend.NoSlot:
-            raise SessionStartError('subs 탭에 빈 패널이 없다(NO_SLOT)')
+            raise SessionWait('NO_SLOT', 'subs 탭에 빈 패널이 없다')
         except (RuntimeError, OSError) as exc:
             raise SessionStartError('패널을 만들지 못했다: %s' % exc)
-        name = None
         try:
+            # 이름에 세션 id 끝을 넣는다: 패널 id가 다시 쓰여도 이 세션의 패널인지 가릴 수 있다.
+            tail = re.sub(r'[^a-z0-9]', '', spec.session_id.lower())[-6:]
+            name = herdr_backend.generate_name(herdr_backend.workspace(), pane, spec.agent)[:25] + '-' + tail
             state, name, _commands = herdr_backend.launch_agent(
-                self.herdr, spec.tiers, spec.agent, spec.model, pane, extra_env=spec.env_extra, extra_args=spec.extra_args,
-                cwd=spec.cwd)
+                self.herdr, spec.tiers, spec.agent, spec.model, pane, name=name, extra_env=spec.env_extra,
+                extra_args=spec.extra_args, cwd=spec.cwd)
             if state != 'READY':
-                raise SessionStartError('서브가 승인·폴더 신뢰 창에서 멈췄다(BLOCKED %s %s)' % (name, pane))
+                code, screen = self.herdr.run_text(['pane', 'read', pane, '--source', 'recent-unwrapped', '--lines', '40'])
+                reason = 'TRUST_PROMPT' if code == 0 and TRUST_RE.search(screen) else 'BLOCKED'
+                raise SessionWait(reason, '패널에 승인 창이 떴다(자동으로 승인하지 않는다)')
             self.herdr.run(['agent', 'prompt', name, '다음 파일의 지시를 그대로 수행해: ' + spec.prompt_file])
         except SessionStartError:
             self._close(pane)
@@ -355,8 +383,19 @@ class HerdrBackend(SessionBackend):
             pass
 
     def terminate(self, ref):
-        if ref.startswith('pane:'):
-            self._close(ref[5:])
+        """`pane:<패널>|<에이전트 이름>`의 패널에 지금도 그 이름의 에이전트가 있을 때만 닫는다. 닫았으면 True."""
+        pane, _, name = ref[5:].partition('|')
+        if not ref.startswith('pane:') or not name:
+            return False
+        try:
+            answer = self.herdr.run(['agent', 'get', pane])
+        except (RuntimeError, OSError):
+            return False
+        agent = (answer.get('result') or {}).get('agent') or {}
+        if agent.get('name') != name:
+            return False
+        self._close(pane)
+        return True
 
 
 def choose_backend(name, env, command=None, herdr=None):

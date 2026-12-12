@@ -16,6 +16,7 @@ import time
 from . import container, daemon as daemon_mod, db, plan_docs
 from .queue_daemon import DaemonQueue
 from .queue_ops import QueueError, RoleError, TransitionError, ValidationError
+from .util import process_start
 
 LOG_FILE = 'daemon.log'
 
@@ -26,7 +27,7 @@ def _forbid_sub(env):
 
 
 def _say(out, text=''):
-    print(text, file=out)
+    print(text, file=out, flush=True)   # 파이프로 받아도 바로 보이게
 
 
 # ---- hflow daemon ------------------------------------------------------------------------
@@ -99,8 +100,10 @@ def run_daemon(args, env, cwd, out, err):
                 _say(out, '데몬을 멈췄다.')
                 return 0
             time.sleep(0.2)
-        pid = _read_state(flow).get('pid')
-        if pid:
+        state = _read_state(flow)
+        pid = state.get('pid')
+        # PID 재사용으로 남의 프로세스를 죽이지 않는다
+        if pid and state.get('pid_token') and process_start(pid) == state['pid_token']:
             _kill_pid(pid)
             time.sleep(0.5)
         _say(out, '데몬이 제때 멈추지 않아 강제로 끝냈다(pid %s).' % pid if not daemon_mod.is_running(flow) else '데몬을 끝내지 못했다(pid %s).' % pid)
@@ -226,7 +229,7 @@ def collect_status(queue, flow, sandbox=None):
         'in_progress': snap['in_progress'], 'failed': snap['failed'], 'needs_human': needs_human,
         'proposals_open': snap['proposals_open'], 'permission_open': snap['permission_open'],
         'sandbox': _sandbox_info(queue, flow, state, sandbox),
-        'waiting': state.get('waiting', {}), 'gate_defer': state.get('gate_defer', {}), 'stuck': state.get('stuck', []),
+        'waiting': state.get('waiting', {}), 'holds': state.get('holds', {}), 'gate_defer': state.get('gate_defer', {}), 'stuck': state.get('stuck', []),
         'sessions': [_session_item(s, state.get('runs', {}).get(s['session_id'], {})) for s in sessions],
         'reports': state.get('reports', [])[-3:], 'errors': state.get('errors', [])[-3:],
     }
@@ -261,6 +264,8 @@ def render_status(info):
         lines.append('사람 결정 대기: %s %s%s → `hflow decide %s`' % (item['task_id'], item['summary'] or '', ' (결정 입력됨, 메인이 반영 중)' if item['has_decision'] else '', item['task_id']))
     for tid, reason in info['waiting'].items():
         lines.append('배정 대기: %s (%s)' % (tid, reason))
+    for key, hold in (info.get('holds') or {}).items():
+        lines.append('기다리는 중: %s %s — %s → 할 일: %s' % (key, hold['reason'], hold.get('detail', ''), hold.get('action') or '-'))
     for tid in info['stuck']:
         lines.append('병합 관문 보류: %s (사용자 조치 필요) · 보류 %d회' % (tid, info['gate_defer'].get(tid, 0)))
     if info['proposals_open']:

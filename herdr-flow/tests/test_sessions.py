@@ -151,6 +151,8 @@ class FakeHerdr:
             return {'result': {'process_info': {'foreground_processes': [{'name': 'pwsh.exe'}]}}}
         if head == 'agent wait':
             return {'result': {'agent': {'agent_status': 'blocked' if self.blocked else 'idle'}}}
+        if head == 'agent get' and getattr(self, 'agent_name', None):
+            return {'result': {'agent': {'name': self.agent_name}}}
         if head == 'pane close':
             self.panes_alive = False
         return {}
@@ -189,7 +191,7 @@ class HerdrBackendTest(SpecMixin, unittest.TestCase):
         prompt = next(c for c in herdr.commands if c[:2] == ['agent', 'prompt'])
         self.assertIn(str(self.tmp / 'prompt.md'), prompt[3])
         self.assertTrue(any(f.startswith('tab create') for f in flat))
-        self.assertEqual(handle.ref, 'pane:p9')
+        self.assertTrue(handle.ref.startswith('pane:p9|wtest-p9-claude-a-'), handle.ref)
 
     def test_marker_means_done_and_gone_pane_means_exit(self):
         herdr = FakeHerdr()

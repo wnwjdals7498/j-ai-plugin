@@ -67,6 +67,10 @@ def main(argv=None):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8')
     argv = list(sys.argv[1:] if argv is None else argv)
+    # 데몬이 띄운 메인은 `queue`만 쓴다. 권한 규칙과 별개로 여기서도 막는다(설치·관문·데몬 제어로 번지지 않게).
+    if os.environ.get('HFLOW_ROLE') == 'daemon-main' and argv[:1] != ['queue']:
+        print('ERROR: 데몬 메인은 `hflow queue ...`만 쓸 수 있다', file=sys.stderr)
+        return 4
     # crew·queue·gate·worktree·install-hosts는 자기 인자 해석기(--help 포함)에 그대로 넘긴다.
     if argv[:1] == ['crew']:
         from . import crew_cli
