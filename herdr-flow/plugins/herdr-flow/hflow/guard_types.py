@@ -1,0 +1,155 @@
+"""L1 정책 판정의 공용 형식과 경로 접근 판정(`Access`)."""
+from __future__ import annotations
+
+import glob as glob_mod
+import os
+from collections import namedtuple
+from dataclasses import dataclass, field
+from typing import Optional, Tuple
+
+from . import guard_paths as gp, scope as scope_mod
+
+ALLOW, ESCALATE, DENY = 'allow', 'escalate', 'deny'
+SEVERITY = {ALLOW: 0, ESCALATE: 1, DENY: 2}
+
+# kind: allow | escalate | deny. human: deny가 L3(NEEDS_HUMAN)로 이어지는가(아니면 그냥 막는다).
+# needs: escalate일 때 L2에 올릴 (action, target) 목록. rule: 시험·기록용 규칙 이름.
+Verdict = namedtuple('Verdict', 'kind reason rule human needs')
+
+
+def allow(reason='허용', rule='allow'):
+    return Verdict(ALLOW, reason, rule, False, ())
+
+
+def escalate(reason, rule, needs=()):
+    return Verdict(ESCALATE, reason, rule, False, tuple(needs))
+
+
+def deny(reason, rule, human=True):
+    return Verdict(DENY, reason, rule, human, ())
+
+
+def worst(verdicts):
+    """가장 무거운 판정 하나. 같은 무게면 deny는 사람 호출이 필요한 쪽, escalate는 먼저 나온 쪽을 고른다."""
+    best = None
+    for item in verdicts:
+        if best is None or SEVERITY[item.kind] > SEVERITY[best.kind]:
+            best = item
+        elif item.kind == best.kind == DENY and item.human and not best.human:
+            best = item
+    return best or allow()
+
+
+@dataclass
+class Context:
+    task_id: str
+    worktree: str
+    scope: Tuple[str, ...] = ()
+    task_type: str = 'EDIT'
+    acceptance: Optional[str] = None
+    repo_roots: Tuple[str, ...] = ()
+    flow_dir: Optional[str] = None
+    bulk_threshold: int = 20
+    cwd: Optional[str] = None
+    flavor: str = field(default_factory=lambda: os.name)
+    shell: str = 'auto'          # bash | powershell | both | auto(도구 이름으로 정한다)
+    max_glob: int = 2000
+
+
+class Access:
+    """`Context` 기준으로 경로의 읽기·쓰기·삭제 가능 여부를 판정한다."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.flavor = ctx.flavor
+        self.mod = gp.mod_for(ctx.flavor)
+        self.scope = tuple(ctx.scope)
+
+    def base(self):
+        return self.ctx.cwd or self.ctx.worktree
+
+    def resolve(self, raw, glob=False, base=None):
+        return gp.resolve(raw, base or self.base(), self.ctx.worktree, self.flavor, glob=glob)
+
+    def cwd_inside(self):
+        r = self.resolve('.')
+        return r.invalid is None and r.inside
+
+    def _flow_hit(self, path):
+        if not self.ctx.flow_dir:
+            return False
+        flow = gp.real(self.mod.normpath(self.ctx.flow_dir), self.flavor)
+        return gp.contains(flow, path, self.flavor)
+
+    def _in_repo_roots(self, path):
+        for root in self.ctx.repo_roots:
+            if gp.contains(gp.real(self.mod.normpath(root), self.flavor), path, self.flavor):
+                return True
+        return False
+
+    def classify(self, raw, op, glob=False, base=None):
+        """op: read | write | edit | delete. 경로 하나의 판정."""
+        r = self.resolve(raw, glob=glob, base=base)
+        shown = raw if isinstance(raw, str) and len(raw) < 200 else '(긴 경로)'
+        if r.invalid:
+            raw_kind = gp.protected_kind(gp.parts_lower(raw), False) if isinstance(raw, str) else None
+            if raw_kind in ('queue', 'git', 'secret'):
+                return deny('보호 경로(%s) 접근: %s' % (raw_kind, shown), raw_kind)
+            if isinstance(raw, str) and raw.startswith('~'):
+                return escalate('`~` 경로는 해석하지 않으니 메인이 판단한다: %s' % shown, 'tilde_path', [(op, shown)])
+            return deny('경로를 확정할 수 없다(%s): %s' % (r.invalid, shown), 'invalid_path')
+        if r.inside:
+            parts = gp.parts_lower(r.rel)
+        else:
+            parts = gp.parts_lower(self.mod.splitdrive(r.path)[1])
+        kind = gp.protected_kind(parts, self._flow_hit(r.path))
+        label = {'queue': '큐 폴더(.herdr-flow)', 'git': '.git 내부', 'secret': '비밀 경로',
+                 'hookcfg': '훅·설정 파일'}
+        if kind in ('queue', 'git', 'secret'):
+            return deny('%s 접근: %s' % (label[kind], shown), kind)
+        if kind == 'hookcfg' and op != 'read':
+            return deny('%s 수정: %s' % (label[kind], shown), 'hook_config')
+        if not r.inside:
+            if op == 'read':
+                if self._in_repo_roots(r.path):
+                    return allow('원본 저장소 읽기', 'read_repo')
+                return escalate('작업 폴더 밖 읽기: %s' % shown, 'read_outside', [('read', r.path.replace('\\', '/'))])
+            return deny('작업 폴더 밖 %s: %s' % ('삭제' if op == 'delete' else '쓰기', shown), 'outside_worktree')
+        rel = r.rel
+        if rel == gp.FLOW_DOC_DIR or rel.startswith(gp.FLOW_DOC_DIR + '/'):
+            return allow('작업 문서 폴더(.hflow)', 'flow_docs')
+        if op == 'read':
+            return allow('작업 폴더 안 읽기', 'read_inside')
+        if glob:
+            return escalate('와일드카드 경로의 범위를 확정할 수 없다: %s' % shown, 'glob_write', [(op, rel or '.')])
+        if rel and scope_mod.in_scope(rel, self.scope):
+            return allow('target_scope 안', 'in_scope')
+        return escalate('target_scope 밖 %s: %s' % ('삭제' if op == 'delete' else '수정', rel or '.'), 'out_of_scope', [(op, rel or '.')])
+
+    def glob_matches(self, raw):
+        """작업 폴더 안 와일드카드 일치 경로 목록(상한 `max_glob`). 풀 수 없거나 밖이면 None."""
+        r = self.resolve(raw, glob=True)
+        if r.invalid or not r.inside:
+            return None
+        text = raw if self.mod.isabs(raw) else self.mod.join(self.base(), raw)
+        return glob_mod.glob(text, recursive=True)[:self.ctx.max_glob]
+
+    def count(self, targets, recursive):
+        """삭제 대상의 파일 수(디렉터리는 recursive일 때 안의 파일까지). 상한 `max_glob`에서 멈춘다."""
+        total = 0
+        for raw in targets:
+            r = self.resolve(raw)
+            if r.invalid or not r.inside:
+                continue  # 밖의 경로는 파일시스템을 건드리지 않는다(UNC 등은 오래 멈출 수 있다)
+            text = raw if self.mod.isabs(raw) else self.mod.join(self.base(), raw)
+            if os.path.isdir(text) and not os.path.islink(text):
+                if recursive:
+                    for _root, _dirs, files in os.walk(text):
+                        total += len(files)
+                        if total >= self.ctx.max_glob:
+                            return total
+                else:
+                    total += 1
+            elif os.path.lexists(text):
+                total += 1
+        return total
