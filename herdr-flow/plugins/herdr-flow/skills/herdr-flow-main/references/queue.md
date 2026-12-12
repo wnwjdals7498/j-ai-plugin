@@ -10,7 +10,7 @@
 | `HFLOW_DIR` | 큐 폴더를 직접 지정한다. 컨테이너 모드는 이 폴더만 RW로 마운트한다 |
 | `HFLOW_ROOT` | 경로 검사 기준 폴더. 기본은 git 최상위(worktree면 그 worktree) |
 | `HERDR_CREW_ROLE=sub` | 메인용 명령을 거부한다(종료 코드 4) |
-| `HFLOW_TASK` | 설정돼 있으면 다른 작업 id를 거부한다(종료 코드 4). 데몬이 서브를 띄울 때 넣는다 |
+| `HFLOW_TASK` | 설정돼 있으면 서브로 본다(`HERDR_CREW_ROLE`이 없어도 메인용 명령 거부). 다른 작업 id도 거부한다(종료 코드 4). 데몬이 서브를 띄울 때 넣는다 |
 | `HFLOW_WORKER` | 설정돼 있으면 작업의 `worker_id`와 같을 때만 보고를 받는다(리스가 넘어간 낡은 서브 차단) |
 | 파라미터 | 설계서 13장 기본값은 `hflow/params.py` 한 곳에 있다. `<큐 폴더>/config.json`이나 `HFLOW_<이름>`(예: `HFLOW_MAX_ATTEMPTS=5`, `HFLOW_BACKOFF=60,300,900`)으로 덮어쓴다. `SUMMARY_MAX`·`REASON_MAX`는 스키마 제약(30·60자) 때문에 낮출 수만 있다 |
 
@@ -59,7 +59,8 @@ Q accept  P-007 [--edit-spec specs/x.md --scope ... --size ... --deps ...]
 Q reject  P-007 --reason "..."
 Q requeue T-042 [--spec specs/T-042-v2.md --scope ... --deps ... --decision "A안으로 진행"]
 Q cancel  T-042 [--cascade] [--reason "..."]
-Q lease   T-042 [--worker w1]      # 데몬 없이 손으로 돌릴 때만(8절)
+Q lease   T-042 [--worker w1]      # 데몬 없이 손으로 돌릴 때만(8절). 서브에 넣을 환경 변수를 출력한다
+Q reclaim T-042 [--force]          # 손으로 돌리다 보고 없이 멈춘 작업 되돌리기(8절)
 Q permit  REQ-088 --once --scope "docs/**"
 Q deny    REQ-088 --reason "..."
 Q snapshot [--decisions 20] [--all] [--json]
@@ -68,8 +69,8 @@ Q show    T-042 [--json]
 ```
 
 - `--scope`는 glob(`*` `?` `[a-z]` `**`)이고 여러 번 쓰거나 JSON 배열 하나로 준다. 상대 경로만 된다(`..`·절대 경로 거부). 끝이 `/`면 `/**`다.
-- `requeue`: `FAILED_FATAL`이면 `attempt`를 0으로 되돌린다. `NEEDS_HUMAN`은 `--decision`(사람 결정 요약·경로)이 있어야 한다. 의존성을 바꾸면 순환을 거부한다(`DEP_CYCLE`).
-- `permit`은 `--once --scope`가 둘 다 있어야 한다(범위·횟수를 한정한 일회성 허용만). 15분 안에 쓰지 않으면 만료된다. 확신이 없으면 허용하지 말고 `human`으로 사람에게 넘긴다. 요청의 `target`(파일은 상대 경로, 셸은 명령 전체)과 L1 훅의 규칙은 `security.md`다.
+- `requeue`: `FAILED_FATAL`이면 `attempt`를 0으로 되돌린다. `NEEDS_HUMAN`이 될 때 이전 `human_decision`은 비운다(이력은 `events`). 따라서 질문마다 결정을 새로 받아야 한다. `NEEDS_HUMAN`은 `--decision`(사람 결정 요약·경로)이 있어야 한다. 의존성을 바꾸면 순환을 거부한다(`DEP_CYCLE`).
+- `permit`은 `--once --scope`가 둘 다 있어야 한다(범위·횟수를 한정한 일회성 허용만). 15분 안에 쓰지 않으면 만료된다. 확신이 없으면 허용하지 말고 `human`으로 사람에게 넘긴다. 요청의 `target`(파일은 상대 경로, 작업 폴더 밖 읽기는 절대 경로, 셸은 명령 원문 전체)과 L1 훅의 규칙은 `security.md`다.
 - `cancel`은 기본으로 그 작업 하나만 취소하고, 후속은 `PENDING`으로 남아 `BLOCKED(선행 실패)`다. `--cascade`를 주면 후속 `PENDING`을 한 트랜잭션으로 함께 취소하고(각각 이벤트 기록), 취소할 수 없는 후속(진행 중 등)은 건드리지 않고 알려 준다. 서브는 `cancel`을 쓸 수 없다.
 - 판단을 내릴 때마다 `log`로 한 줄을 남기고 종료한다(다음 메인 세션의 입력이다).
 
@@ -117,6 +118,8 @@ hflow worktree add T-050               # 작업 worktree를 만들고 서브 환
 hflow gate T-050                       # 병합 관문: 범위 검사 → 출력 보정 → acceptance → rebase·재검증 → fast-forward → DONE
 ```
 
+서브가 보고 없이 끝나면 작업이 `IN_PROGRESS`로 남는다. `Q reclaim T-050`은 리스가 만료된 작업을 `TIMEOUT` 실패로 기록하고, 백오프가 끝난 `FAILED_RETRYABLE`을 `PENDING`(횟수를 다 썼으면 `FAILED_FATAL`)으로 옮긴다. 백오프 중이면 시간이 지난 뒤 한 번 더 부른다. 리스가 남아 있으면 거부하므로, 서브가 끝난 것을 확인한 경우에만 `--force`를 준다. 종료 보고가 있는 작업은 `gate`로 처리한다.
+
 `gate`는 종료 보고(`finish`)를 낸 `IN_PROGRESS` 작업만 처리한다. 종료 코드: 0 `DONE` / 3 보고 없음·상태 아님 / 4 서브는 불가 / 6 실패로 기록함(`ERROR_CODE`와 로그 경로 출력) / 7 **보류**(상태 그대로, 원인을 고친 뒤 같은 명령을 다시 실행). `--json`으로 전체 결과를 받는다.
 
 ## 9. 병합 관문(설계서 7장)
@@ -126,16 +129,17 @@ hflow gate T-050                       # 병합 관문: 범위 검사 → 출력
 | 1 범위 검사 | `base..HEAD`의 **모든 커밋**이 건드린 경로 + 미커밋·미추적 변경이 `target_scope` 안인가. 이름 바꿈·삭제는 옛 경로·새 경로 모두 | `SCOPE_VIOLATION`(첫 위반은 재시도, 두 번째는 치명) |
 | 2 출력 보정 | 서브가 보고한 `outputs`와 실제 diff 비교. 다르면 diff로 고치고 `outputs_corrected` 이벤트 | (실패 없음) |
 | 3 검증 | worktree에서 `acceptance` 실행(제한 `ACCEPTANCE_TIMEOUT`, 기본 900초) | `ACCEPTANCE_FAILED`(연속 2번째는 치명) |
-| 4 통합 | **병합 잠금**(`<큐 폴더>/merge.lock`) 아래 통합 브랜치 최신으로 rebase → 바뀌었으면 3 재실행 → fast-forward | 충돌·계속 움직임은 `MERGE_CONFLICT`(재시도) |
+| 4 통합 | **병합 잠금**(`<큐 폴더>/merge.lock`) 아래 통합 브랜치 최신으로 rebase → 바뀌었으면 3 재실행 → 범위 재검사 → 저장소 `pre-commit` → 검사한 커밋 해시로 fast-forward | 충돌·계속 움직임은 `MERGE_CONFLICT`(재시도) |
 | 5 완료 | `mark_done`(차단 풀린 후속 목록 `unblocked`) → worktree 정리 | |
 
+- 검증 전에 병합할 커밋을 고정한다. 검증 중에 작업 브랜치에 커밋이 생기거나 브랜치가 바뀌면 병합하지 않는다(범위 밖이면 `SCOPE_VIOLATION`, 아니면 `TOOL_ERROR`). 같은 작업의 관문은 하나만 돈다(`GATE_BUSY` 보류). 종료 보고 뒤에는 L1 훅이 서브의 모든 도구 호출을 막는다.
 - 1~3은 병렬로 돌 수 있고, 4만 한 번에 하나다. 통합 브랜치가 그새 움직이면 `MERGE_ROUNDS`(3)번까지 rebase부터 다시 한다. rebase가 필요 없었으면(브랜치가 안 움직였으면) 3을 다시 돌리지 않는다.
 - `RESEARCH`·`PLAN`: 모든 변경이 `target_scope` 안이면서 `outputs/`(설정 `OUTPUTS_DIR`) 아래여야 하고, acceptance는 건너뛴다. 병합은 같다.
 - acceptance 실행기는 주입한다: `MergeGate(queue, runner=fn)`, `fn(command, cwd, timeout) -> AcceptanceResult(returncode, output, timed_out)`. 컨테이너 어댑터는 기본 실행기(`default_runner`)를 감싸 바꿔 끼운다. 기본 실행기는 `HERDR_CREW_ROLE`·`HFLOW_TASK`·`HFLOW_WORKER`를 지우고 셸로 실행하며 시간이 넘으면 프로세스 트리를 끊는다.
 - 실패 상세는 `<큐 폴더>/artifacts/<작업>/gate-<attempt>.log`에 쓰고 `detail_log`에는 `@flow/artifacts/<작업>/gate-<attempt>.log`(**`@flow/`는 큐 폴더 기준**)로 저장한다. 재시도하는 서브에게 이 로그와 `error_code`를 넘긴다.
 
 ### 워크트리 안의 미커밋·미추적 변경
-- 범위 **안**의 미커밋·미추적 변경: 관문이 한 커밋(`hflow: T-xxx 미커밋 변경 수집`)으로 모아 함께 병합한다. 저장소에 깔린 훅은 실행하지 않는다.
+- 범위 **안**의 미커밋·미추적 변경: 관문이 한 커밋(`hflow: T-xxx 미커밋 변경 수집`)으로 모아 함께 병합한다. 그 커밋을 만들 때는 저장소 훅을 실행하지 않고, 병합 직전에 저장소의 `pre-commit`을 병합할 변경 전체에 돌린다(임시 worktree에 통합 브랜치를 두고 변경을 스테이지에 올린다). 실패하면 `ACCEPTANCE_FAILED`다. `pre-commit` 밖의 훅은 돌리지 않는다.
 - 범위 **밖**의 미커밋·미추적·스테이징·삭제 변경: `SCOPE_VIOLATION`. `assume-unchanged`·`skip-worktree`로 숨겨도 검사 전에 풀어서 찾는다. 범위 밖을 건드렸다 되돌린 커밋도 위반이다(이력이 통합 브랜치로 들어가므로).
 - 서브가 보고한 문서(명세·결정 문서·인계 노트·상세 로그)가 **미추적 파일**이면 위반으로 세지 않는다. 큐 폴더로 복사한 뒤 worktree에서 지우고 병합하지 않는다(acceptance가 기대지 못하게). 추적 파일이면 일반 규칙이다.
 - `.gitignore`에 걸린 파일은 검사하지 않는다(빌드 산출물·가상환경 등). 병합되지 않으니 통합 브랜치에는 영향이 없다.
@@ -144,7 +148,7 @@ hflow gate T-050                       # 병합 관문: 범위 검사 → 출력
 - 통합 브랜치가 어느 worktree에도 체크아웃돼 있지 않으면 `update-ref`(옛 값 확인)로 포인터만 옮긴다.
 - 체크아웃돼 있으면(보통 원본 폴더) 그 폴더에서 `merge --ff-only`만 쓴다. 병합이 건드릴 경로와 겹치는 **미커밋 수정·스테이징·미추적 파일·무시된 기존 파일**(디렉터리와 파일의 충돌 포함)이 있거나, 그 폴더에서 병합·rebase·cherry-pick이 멈춰 있으면 **아무것도 건드리지 않고 보류**(`gate_deferred` 이벤트, 종료 코드 7)한다. 겹치지 않는 사용자 변경은 그대로 남는다.
 - `reset --hard`·`clean`·`checkout --force`·`stash`·강제 ref 갱신은 쓰지 않는다(시험이 호출 목록으로 확인).
-- 보류 사유: `INTEGRATION_DIRTY` `INTEGRATION_BUSY` `INTEGRATION_REFUSED` `LOCK_BUSY`. 보류 중인 작업은 `IN_PROGRESS`·`report_kind=FINISH`로 남고 리스 회수(`reclaim_expired`) 대상이 아니다.
+- 보류 사유: `INTEGRATION_DIRTY` `INTEGRATION_BUSY` `INTEGRATION_REFUSED` `LOCK_BUSY` `GATE_BUSY`. 보류 중인 작업은 `IN_PROGRESS`·`report_kind=FINISH`로 남고 리스 회수(`reclaim_expired`) 대상이 아니다.
 
 ## 10. worktree(`hflow worktree`, 메인 전용)
 

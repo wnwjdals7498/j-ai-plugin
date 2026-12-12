@@ -113,12 +113,12 @@
 사용법과 판정표는 [`security.md`](../plugins/herdr-flow/skills/herdr-flow-main/references/security.md)다. 여기에는 선택과 이유만 적는다.
 
 **적용 범위**
-- 훅은 환경 변수 `HFLOW_TASK`가 있는 세션에만 적용한다. 훅 스크립트는 이것만 확인하고 입력도 읽지 않은 채 종료 코드 0으로 나간다(약 20ms). `hflow`도 불러오지 않으므로 플러그인 폴더가 깨져 있어도 일반 세션은 영향이 없다. 시험이 일반 세션·herdr-crew 메인·서브·`HFLOW_TASK=''`에서 출력이 비어 있음을 고정한다.
-- 훅을 `hooks.json`(Claude, `matcher: "*"`)과 `codex.json`에 일반 플러그인 훅으로 등록한다. Claude Code의 `onFailure: "block"`은 **쓰지 않았다**: 플러그인 전체에 걸리므로 Python 경로가 틀리면 데몬 모드가 아닌 모든 세션의 모든 도구 호출이 막힌다. 대신 데몬이 배정 전에 `guard_hosts.check`(훅을 실제로 실행해 차단 신호를 확인)로 거른다.
+- 판정표는 `HFLOW_TASK`가 있는 세션에만 적용하고, 데몬 메인(`HFLOW_ROLE=daemon-main`)에는 쓰기 위치 제한만 건다. 그 밖의 세션은 훅 명령이 Python을 띄우지 않고 0으로 끝난다.
+- 훅을 `hooks.json`(Claude, `matcher: "*"`)과 `codex.json`에 일반 플러그인 훅으로 등록한다. Claude Code의 `onFailure`는 `continue`로 명시한다: `block`은 플러그인 전체에 걸려 bash가 없거나 훅이 못 뜨면 일반 세션의 모든 도구 호출이 막힌다. 작업 세션에서 Python 실행이 실패하면 명령이 `exit 2`로 막고, 훅 자체가 못 뜨는 환경은 배정 전 로드 점검으로 거른다.
 
 **호스트 동작(공식 문서, 2026-12 확인)**
 - Claude Code: PreToolUse에서 종료 코드 2만 차단이다. 시간 초과·실행 실패·다른 종료 코드·잘못된 출력은 호출을 막지 않는다(문서: "On most events, when a hook fails or times out, Claude Code still carries out the action"). 그래서 훅 안에서는 어떤 예외도 종료 코드 2로 바꾸고(`BaseException` 포함, import 실패·문법 오류도), 훅이 아예 못 뜨는 경우는 배정 전 점검으로 막는다. 훅 기본 제한은 600초다.
-- `${user_config.python_path}`: hooks 문서는 exec 형식(`command`+`args`)의 `command`와 `args` 모두에서 치환된다고 하고, plugins-reference는 `args`만 적는다. 두 문서가 어긋나므로 현재 등록(`command`가 `${user_config.python_path}`, `args`가 스크립트)을 유지하되 실제 Claude Code에서 확인하지 못한 값으로 적는다. 셸 형식은 `${user_config.*}`를 거부하므로 쓰지 않는다. Windows에서 exec 형식의 `command`는 실제 실행 파일(`.exe`)이어야 하고(`python`·`py`는 해당) `.cmd`는 안 된다. 환경 변수 `CLAUDE_PLUGIN_OPTION_PYTHON_PATH`도 훅 프로세스에 들어가므로 `guard_hosts.python_command`가 배정 전 점검에서 같은 순서(`HFLOW_PYTHON` > 설정 경로 > `python` > `py -3`)로 해소한다. 기본값 `python`은 유지하고 `python3`은 쓰지 않는다.
+- Claude 훅은 `${user_config.*}`를 쓰지 않는다. 실제 Claude Code 2.1.346에서 `--plugin-dir`로 로드하면 `python_path` 기본값이 적용되지 않아 두 훅이 모두 실행되지 않았고 도구 호출이 그대로 진행됐다. 셸(bash) 형식에서 `HFLOW_PYTHON` → `CLAUDE_PLUGIN_OPTION_PYTHON_PATH` → `python` 순으로 고른다(Windows는 Git Bash 필요). `python3`은 쓰지 않는다.
 - Codex: 로컬 명령 훅의 실패·시간 초과 동작이 문서에 없고(클라우드 문서는 오류·시간 초과·잘못된 응답이면 도구가 실행될 수 있다고 적음), 훅 신뢰 승인(`--dangerously-bypass-hook-trust`로 우회)과 "완전한 강제 경계가 아니다"라는 주의, 호스팅 도구 미적용이 있다. **불확실로 보아 배정 불가**다. 이 부분은 문서 요약으로 확인한 것이라(원문 일부만 읽음) 5단계 전에 원문을 한 번 더 보는 편이 안전하다.
 - agy: 훅 형식을 공식 문서로 확인하지 못했다. 배정 불가. `pre_tool_use.py agy`가 불리면 막는다(세션 시작 훅 형식과 달리 차단 형식이 불명).
 
@@ -183,12 +183,12 @@
 - 사용량 한도 판정은 headless에서 **실패로 끝난 프로세스의 마지막 출력**만 본다(성공한 세션의 작업 내용에 "rate limit"이 있어도 한도가 아니다). herdr는 화면이 2번 연속 같고 한도 문구가 있을 때만.
 - herdr 패널의 빈 패널 재사용 때 작업 폴더가 다를 수 있어 실행 줄 앞에 `cd`/`Set-Location`을 붙인다. 승인·폴더 신뢰 창에서 멈추면(`BLOCKED`) 자동 승인하지 않고 기동 실패(`TOOL_ERROR`)로 기록한다.
 - `HEADLESS_COMMAND`로 실행 명령을 바꿀 수 있다(JSON 배열 권장). 시험은 가짜 `claude`(`tests/_fake_claude.py`)를 실제 자식 프로세스로 띄워 인자·환경·stdin·출력 활동·강제 종료·한도 판정을 확인한다.
-- **메인 세션의 도구 허용**: `--allowedTools Read Glob Grep Write Edit Bash(<hflow 명령>:*)`. 메인은 L1 훅이 적용되지 않으므로(`HFLOW_TASK` 없음) 이 목록이 유일한 제한이다. `Write`·`Edit`가 넓은 것은 명세 수정·보고서 쓰기 때문이며, 신뢰할 수 없는 입력을 메인이 읽는 구조라면 L0(6단계)가 필요하다. `Bash(...)` 패턴 문법이 이 인자 형식으로 맞는지는 실제 확인 항목이다.
+- **메인 세션의 도구 허용**: `--permission-mode dontAsk --allowedTools Read Glob Grep Edit(//<큐 폴더>/reports/**) Edit(//<저장소>/.hflow-input/**) Bash(<hflow 명령>:*)`. 훅도 두 폴더 밖의 파일 쓰기를 막는다. 규칙 형식과 거부 동작은 2.1.346에서 임시 HOME·가짜 API로 확인했다. 셸 명령은 권한 규칙만 거르므로 신뢰할 수 없는 입력을 메인이 읽는 구조라면 L0(6단계)가 필요하다.
 
 **모델 선택** (`hflow/dispatch.py`)
 - 작업 유형 → 모델 작업 종류: `PLAN·VERIFY → review`, `RESEARCH → lookup`, `EDIT → impl`, `DELETE → edit`, 이미 2번 시도했으면(`attempt >= 2`, `CONTEXT_HANDOFF` 제외) `hard`, 비상주 메인은 `review`. **`size_budget`(컨텍스트 예산 S/M/L)은 읽지 않는다**(별개 필드; 시험이 같은 크기·다른 유형의 선택이 크기와 무관함을 고정한다). 분석 보고서의 "EDIT/DELETE → edit/impl"은 크기로 가르는 해석이 될 수 있어 유형으로만 정했다.
 - `crew pick`과 같은 계산(`models.rank → select_candidates`)을 호출 가능한 함수로 감쌌다. STALE(168시간)이면 `STALE_CATALOG=block`(기본)에서 배정을 기다리고 `allow`면 그대로 쓴다. 후보가 없거나 95%·쿨다운이면 작업을 `PENDING`에 두고 기다린다(시도 횟수를 쓰지 않음, `assign_waiting` 이벤트는 사유가 바뀔 때만).
-- 배정 불가 호스트: `guard_hosts.unassignable_hosts()` + 에이전트의 호스트가 `SUPPORT`에 없는 것(opencode)을 후보 제외(`avoid`)로 넘긴다. 서브를 띄우기 직전 `guard_hosts.check(host)`(훅을 실제로 실행해 차단 신호 확인 + 설정 파일의 `disableAllHooks`)를 `GUARD_CHECK_TTL`초 재사용해서 부르고, 통과하지 못하면 그 에이전트를 빼고 다시 고른다. 모두 실패하면 `GUARD_FAILED`로 기다린다. 결과적으로 **데몬 모드 서브는 claude 계정만** 쓴다(L0 컨테이너 어댑터가 생기면 재결정, 6단계).
+- 배정 불가 호스트: `guard_hosts.unassignable_hosts()` + 에이전트의 호스트가 `SUPPORT`에 없는 것(opencode)을 후보 제외(`avoid`)로 넘긴다. 서브를 띄우기 직전 `guard_hosts.check`(훅을 실제로 실행해 차단 신호 확인 + 설정의 `disableAllHooks`·`allowManagedHooksOnly` + **그 계정의 claude에서 플러그인 훅이 로드되는지**)를 계정별로 `GUARD_CHECK_TTL`초 재사용해서 부르고, 통과하지 못하면 그 에이전트를 빼고 다시 고른다. 모두 실패하면 `GUARD_FAILED`로 기다린다. 결과적으로 **데몬 모드 서브는 claude 계정만** 쓴다(L0 컨테이너 어댑터가 생기면 재결정, 6단계).
 - 사용량 한도를 만난 에이전트는 `LIMIT_COOLDOWN`초 쿨다운(`state.json`, `hflow crew cooldown`과 같은 파일)에 넣어 다음 선택에서 다른 계정으로 넘어가게 한다.
 
 **요구 문서 분할** (`hflow/plan_docs.py`, `hflow start`)
@@ -206,3 +206,11 @@
 - `herdr_backend.shell_command`가 추가 환경 변수·변수 해제·인자·시작 폴더를 받는다(없으면 기존 줄 그대로).
 - 서브가 시작하자마자 죽는 환경 문제(승인 창·실행 파일 없음)는 `TOOL_ERROR`로 시도 횟수를 쓴다. 같은 이유로 3번 실패하면 치명이라 메인이 보게 된다. 대기만 하는 것이 낫다는 판단도 가능하지만, 기동 실패는 원인을 모른 채 기다릴 수 없어 시도로 셌다.
 - `graphify`는 이 환경에 없어 `graphify update .`를 실행하지 못했다(2~4단계와 같다).
+
+## 검토(hf-r1) 뒤 고치면서 정한 것
+
+- **셸 자동 허용은 좁은 목록이다**: 등록한 `acceptance` 원문, 플러그인 실제 경로의 서브용 `hflow`, 경로 없는 읽기 전용 명령과 아는 옵션. `git commit`·`cd`·리다이렉션·글롭·치환은 L2다. 커밋하지 않은 변경은 관문이 모은다.
+- **`HFLOW_TASK`가 있으면 서브다**(역할 변수가 빠져도 메인 명령을 거부).
+- **옛 herdr-crew 해제는 `--legacy-only`에서만** 한다(`--keep-legacy` 제거).
+- **관문은 저장소 `pre-commit`을 병합할 변경에 돌린다.** 사용자 폴더에 설치된 훅 스크립트를 쓴다. `commit-msg` 등 다른 훅은 돌리지 않는다. 훅이 환경 문제로 실패해도 병합하지 않는다.
+- **로드 점검은 SessionStart 표지로 한다.** 모델을 부르지 않고 확인할 수 있는 신호이고, PreToolUse는 같은 `hooks.json`·같은 방식이다.
