@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import ipaddress
 import json
 import sys
 import time
@@ -31,8 +32,7 @@ PAGE_LIMIT = 100
 _MAX_PAGES = 500
 _RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0)
 _RATE_LIMIT_RETRIES = 3
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-_CREATE_METHODS = frozenset({"documents.create"})
+_CREATE_METHODS = frozenset({"documents.create", "comments.create"})
 _CREATES_PER_MINUTE = 20
 
 
@@ -103,8 +103,44 @@ def _prosemirror_text(node: Any) -> str:
     return ""
 
 
-def _host_key(host: str) -> str:
-    return host.strip().lower()
+def _canon_host(host: str) -> str:
+    """대괄호를 벗기고 IP 리터럴은 정규 표기로 바꾼다(`0:0:0:0:0:0:0:1` → `::1`). 호스트 이름은 소문자."""
+    bare = host.strip().strip("[]").lower()
+    try:
+        return str(ipaddress.ip_address(bare))
+    except ValueError:
+        return bare
+
+
+def _allowed_entry(entry: str) -> Optional[tuple[str, Optional[int]]]:
+    """허용 목록 항목 `host`·`host:port`·`[v6]`·`[v6]:port`·`v6`를 `(정규 호스트, 포트 또는 None)`으로."""
+    text = entry.strip()
+    port: Optional[int] = None
+    if text.startswith("["):
+        host, _, rest = text[1:].partition("]")
+        rest = rest.lstrip(":")
+    elif text.count(":") == 1:
+        host, _, rest = text.partition(":")
+    else:
+        host, rest = text, ""
+    if rest:
+        if not rest.isdigit() or not 1 <= int(rest) <= 65535:
+            return None
+        port = int(rest)
+    return (_canon_host(host), port) if host else None
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _valid_token(token: str) -> bool:
+    return bool(token) and all(0x21 <= ord(ch) <= 0x7E for ch in token)
 
 
 class OutlineClient:
@@ -123,7 +159,7 @@ class OutlineClient:
         self.calls = 0
         self._base_url = base_url.strip().rstrip("/")
         self._token = token.strip()
-        self._allowed = frozenset(_host_key(host) for host in allow_plaintext_hosts if host.strip())
+        self._allowed = frozenset(entry for entry in map(_allowed_entry, allow_plaintext_hosts) if entry is not None)
         self._sleep = sleep
         self._notify = notify if notify is not None else lambda message: print(message, file=sys.stderr)
         self._limiter = limiter if limiter is not None else LocalRateLimiter(per_minute=60, sleep=sleep)
@@ -131,6 +167,8 @@ class OutlineClient:
         self._timeout = timeout
         if not self._token:
             raise OutlineError("Outline 키가 비어 있음")
+        if not _valid_token(self._token):
+            raise OutlineError("Outline 키 형식 오류: 공백·개행·제어문자·ASCII 밖 문자를 쓸 수 없음")
         self._check_plaintext()
         if opener is not None:
             self._opener = opener
@@ -143,14 +181,23 @@ class OutlineClient:
         """주소 형식과 평문 허용을 요청 전에 검사한다. 오류 문구에 주소를 넣지 않는다."""
         try:
             parsed = urllib.parse.urlsplit(self._base_url)
-            hostname = parsed.hostname or ""
-            netloc = parsed.netloc.lower()
+            hostname = _canon_host(parsed.hostname or "")
+            port = parsed.port
         except ValueError:
             raise OutlineError("Outline 주소 형식 오류") from None
-        if parsed.scheme not in ("http", "https") or not hostname or parsed.username or parsed.password:
+        bad = (
+            parsed.scheme not in ("http", "https")
+            or not hostname
+            or "@" in parsed.netloc  # 빈 userinfo(`@`)도 거부
+            or "?" in self._base_url
+            or "#" in self._base_url
+            or any(ch in self._base_url for ch in " \\\t\r\n")
+            or (port is not None and not 1 <= port <= 65535)
+        )
+        if bad:
             raise OutlineError("Outline 주소 형식 오류")
-        if parsed.scheme == "http" and hostname not in _LOOPBACK_HOSTS:
-            if hostname.lower() not in self._allowed and netloc.rsplit("@", 1)[-1] not in self._allowed:
+        if parsed.scheme == "http" and not _is_loopback(hostname):
+            if (hostname, port) not in self._allowed and (hostname, None) not in self._allowed:
                 raise OutlineError("평문(http) 주소는 허용 목록(allow_plaintext_hosts)에 있는 호스트만 쓸 수 있음")
 
     # --- 전송 ---
@@ -204,6 +251,8 @@ class OutlineClient:
                     attempt += 1
                     continue
                 raise OutlineUnavailable("Outline 연결 실패") from None
+            except ValueError:  # 잘못된 헤더 값 등. 원문에 키가 들어 있을 수 있어 메시지를 버린다.
+                raise OutlineError("Outline 요청 오류") from None
 
     @staticmethod
     def _error_code(exc: urllib.error.HTTPError) -> str:
@@ -255,7 +304,10 @@ class OutlineClient:
             raise OutlineError(f"Outline 컬렉션 없음: {wanted}")
         if len(found) > 1:
             raise OutlineError(f"Outline 컬렉션 이름이 겹침: {wanted}")
-        return str(found[0]["id"]), str(found[0].get("name", ""))
+        collection_id = found[0].get("id")
+        if not isinstance(collection_id, str) or not collection_id:
+            raise OutlineError("Outline 컬렉션 응답 형식 오류")
+        return collection_id, str(found[0].get("name", ""))
 
     def list_documents(self, collection_id: str) -> list[OutlineDoc]:
         return [_doc(item) for item in self._pages("documents.list", {"collectionId": collection_id})]
