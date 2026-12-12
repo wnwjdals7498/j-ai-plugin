@@ -85,13 +85,22 @@ def _enforce(host, raw, env, opener, sleep, monotonic, poll):
         queue.close()
 
 
+def _closed(task, worker):
+    """이 세션이 더 이상 도구를 쓸 수 없는 이유(쓸 수 있으면 None).
+
+    종료 보고 뒤에는 병합 관문이 이 작업 폴더를 검사·병합하므로 상태가 아직 IN_PROGRESS여도 막는다.
+    """
+    if task['status'] != 'IN_PROGRESS' or (worker and task.get('worker_id') != worker):
+        return '작업 %s이(가) 진행 중이 아니거나 이 세션의 것이 아니다(%s)' % (task['task_id'], task['status'])
+    if task.get('report_kind'):
+        return '작업 %s은(는) 이미 종료 보고(%s)를 냈다. 세션을 끝낸다' % (task['task_id'], task['report_kind'])
+    return None
+
+
 def build_context(payload, env, queue, host, cwd):
     task_id = env['HFLOW_TASK']
     task = queue.task(task_id)
-    if task['status'] != 'IN_PROGRESS':
-        return None, task
-    worker = env.get('HFLOW_WORKER')
-    if worker and task.get('worker_id') != worker:
+    if _closed(task, env.get('HFLOW_WORKER')):
         return None, task
     flow = Path(queue.flow)
     roots = (str(flow.parent),) if flow.name == db.DIR_NAME else ()
@@ -107,13 +116,12 @@ def build_context(payload, env, queue, host, cwd):
 def _decide(host, payload, env, queue, cwd, sleep, monotonic, poll):
     ctx, task = build_context(payload, env, queue, host, cwd)
     if ctx is None:
-        return block('작업 %s이(가) 진행 중이 아니거나 이 세션의 것이 아니다(%s). 더 이상 도구를 쓸 수 없다' % (
-            env['HFLOW_TASK'], task['status']))
+        return block('%s. 더 이상 도구를 쓸 수 없다' % _closed(task, env.get('HFLOW_WORKER')))
     verdict = policy.decide(policy.Call(payload['tool_name'], payload.get('tool_input', {})), ctx)
     if verdict.kind == ALLOW:
         return allow_output(host, verdict.reason)
     if verdict.kind == ESCALATE:
-        return _level2(host, queue, ctx, verdict, sleep, monotonic, poll)
+        return _level2(host, queue, env, ctx, verdict, sleep, monotonic, poll)
     if verdict.kind == DENY and verdict.human:
         return _level3(queue, ctx, verdict, payload)
     return block('%s [규칙 %s]' % (verdict.reason, verdict.rule))
@@ -121,7 +129,7 @@ def _decide(host, payload, env, queue, cwd, sleep, monotonic, poll):
 
 # ---- L2: 메인의 일회성 허용 ---------------------------------------------------
 
-def _level2(host, queue, ctx, verdict, sleep, monotonic, poll):
+def _level2(host, queue, env, ctx, verdict, sleep, monotonic, poll):
     task_id = ctx.task_id
     deadline = monotonic() + wait_seconds(queue.params)
     pending = []
@@ -150,6 +158,9 @@ def _level2(host, queue, ctx, verdict, sleep, monotonic, poll):
                 queue.expire_request(req)
             return block('메인 판단을 %d초 기다렸지만 응답이 없어 거부한다(%s)' % (wait_seconds(queue.params), verdict.reason))
         sleep(min(poll, remaining))
+    closed = _closed(queue.task(task_id), env.get('HFLOW_WORKER'))  # 기다리는 동안 보고·실패했을 수 있다
+    if closed:
+        return block(closed)
     return allow_output(host, 'L2 일회성 허용: ' + verdict.reason)
 
 
@@ -195,6 +206,8 @@ def _decision_doc(ctx, verdict, payload):
 
 def _level3(queue, ctx, verdict, payload):
     note = ''
+    if queue.task(ctx.task_id).get('report_kind'):
+        return block('%s [규칙 %s] 종료 보고 뒤의 호출이라 막기만 한다' % (verdict.reason, verdict.rule))
     try:
         path = _decision_doc(ctx, verdict, payload)
         rel = os.path.relpath(str(path), ctx.worktree).replace('\\', '/')

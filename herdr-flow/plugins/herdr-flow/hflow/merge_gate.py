@@ -9,13 +9,16 @@
 - 커밋된 이력(`base..HEAD`의 모든 커밋)과 미커밋·미추적 변경을 합쳐 범위를 검사한다. 이름 바꿈·삭제는 옛 경로와 새 경로를 모두 본다.
   중간에 범위 밖을 건드렸다 되돌린 커밋도 위반이다(이력이 통합 브랜치로 들어가기 때문이다).
 - 범위 안의 미커밋 변경은 관문이 한 커밋으로 모아 함께 병합한다. 범위 밖이면 SCOPE_VIOLATION이다.
+- 범위를 검사한 커밋을 고정한다. 검증(acceptance) 중에 HEAD나 브랜치가 바뀌면 병합하지 않고, 병합 직전에 `통합 끝..병합할 해시`를
+  다시 검사한 뒤 **그 해시만** fast-forward한다. 같은 작업의 관문은 한 번에 하나만 돈다.
 - 서브가 보고한 문서(명세·결정 문서·인계 노트·상세 로그)가 **미추적 파일**이면 위반으로 세지 않는다. 큐 폴더로 복사한 뒤
   워크트리에서 지우고 병합하지 않는다(acceptance가 이 파일들에 기대지 못하게 한다).
 - `assume-unchanged`·`skip-worktree`로 숨긴 변경은 검사 전에 풀어서 드러낸다. 무시 규칙(.gitignore)에 걸린 파일은 검사하지 않는다.
 
 사용자의 원본 폴더 보호
 - 통합 브랜치가 어느 worktree에도 체크아웃돼 있지 않으면 `update-ref`(옛 값 확인)로만 옮긴다.
-- 체크아웃돼 있으면 그 폴더에서 `merge --ff-only`만 쓴다. 미커밋·미추적 변경이 이번 병합이 건드릴 경로와 겹치거나, 병합·rebase가
+- 체크아웃돼 있으면 그 폴더에서 `merge --ff-only --no-overwrite-ignore`만 쓴다. git에 없는 파일(무시 파일, 대소문자만 다른 파일,
+  폴더가 들어갈 자리의 파일 포함)이나 미커밋·미추적 변경이 이번 병합이 건드릴 경로와 겹치거나, 병합·rebase가
   도중에 멈춰 있으면 건드리지 않고 보류한다. `reset --hard`·강제 갱신·`checkout --force`는 쓰지 않는다.
 """
 from __future__ import annotations
@@ -126,6 +129,47 @@ def default_runner(command, cwd, timeout):
     return AcceptanceResult(proc.returncode, (raw or b'').decode('utf-8', errors='replace'), timed_out)
 
 
+# ---- 사용자 폴더의 git에 없는 파일 ------------------------------------------------
+
+def _real_dir(full):
+    return os.path.isdir(full) and not os.path.islink(full)
+
+
+def _unknown_to_git(holder, changed):
+    """병합이 덮거나 지울 수 있는, git이 모르는 파일이 있는 경로들(무시 파일 포함).
+
+    git의 무시 검사 대신 파일시스템을 직접 본다. 그래야 대소문자를 구분하지 않는 곳의 다른 표기와,
+    폴더가 들어갈 자리의 파일·파일이 들어갈 자리의 폴더까지 잡는다. 이런 파일은 병합이 지우면 되살릴 수 없다.
+    """
+    known = set(gitutil.nul_list(gitutil.run(holder, 'ls-files', '-z').stdout))
+    replaced = {rel.casefold() for rel in changed if rel in known}  # 병합이 바꾸거나 지우는 추적 파일
+    hit = set()
+    for rel in changed:
+        parts = rel.split('/')
+        blocked = None
+        for i in range(1, len(parts)):
+            prefix = '/'.join(parts[:i])
+            full = os.path.join(str(holder), prefix)
+            if os.path.lexists(full) and not _real_dir(full):
+                blocked = prefix
+                break
+        if blocked is not None:
+            if blocked not in known and blocked.casefold() not in replaced:
+                hit.add(rel)
+            continue
+        full = os.path.join(str(holder), rel)
+        if rel in known or not os.path.lexists(full):
+            continue
+        if _real_dir(full):
+            for root, _dirs, files in os.walk(full):
+                if any(os.path.relpath(os.path.join(root, f), str(holder)).replace(os.sep, '/') not in known for f in files):
+                    hit.add(rel)
+                    break
+        elif rel.casefold() not in replaced:
+            hit.add(rel)
+    return hit
+
+
 # ---- 관문 ---------------------------------------------------------------------
 
 class MergeGate:
@@ -140,6 +184,15 @@ class MergeGate:
 
     def run(self, task_id):
         """종료 보고(FINISH)를 낸 작업 하나를 처리한다. `GateResult`를 돌려준다."""
+        self.q.task(task_id)  # 없는 작업이면 잠금 파일을 만들기 전에 알린다
+        try:
+            with filelock.locked(self.q.flow / ('gate-%s.lock' % task_id), timeout=0):
+                return self._gate(task_id)
+        except filelock.LockTimeout:
+            return GateResult(task_id, 'DEFERRED', status='IN_PROGRESS', reason='GATE_BUSY',
+                              summary='같은 작업의 병합 관문이 이미 돌고 있다')
+
+    def _gate(self, task_id):
         task = self.q.task(task_id)
         if task['status'] != 'IN_PROGRESS':
             raise TransitionError('NOT_IN_PROGRESS', '%s는 진행 중이 아니라 병합 관문에 보낼 수 없다(%s)' % (task_id, task['status']))
@@ -186,12 +239,13 @@ class MergeGate:
         # ① 범위 검사 (미커밋 변경 포함)
         self._scope_check(task, run, path, base)
         # ② 출력 일치 검사는 병합 직전의 실제 diff로 한다(_complete). 여기서는 acceptance까지 먼저 본다.
-        # ③ 검증
-        self._verify(task, run, path, '검증')
+        # ③ 검증. 검사한 커밋을 고정하고 검증이 그것을 바꾸지 않았는지 본다
+        head = gitutil.rev(path, 'HEAD')
+        self._verify_pinned(task, run, path, base, head, '검증')
         # ④ 통합
         try:
             with filelock.locked(self.q.flow / 'merge.lock', timeout=self.p['MERGE_LOCK_TIMEOUT']):
-                commit, merged_base, actual = self._integrate(task, run, path, integ)
+                commit, merged_base, actual = self._integrate(task, run, path, integ, head)
         except filelock.LockTimeout as exc:
             self._defer(task, run, 'LOCK_BUSY', str(exc))
         # ⑤ 완료
@@ -216,18 +270,8 @@ class MergeGate:
         exempt = sorted({rel for code, rel in dirty if code == '??' and rel in documents})
         dirty_paths = {rel for _, rel in dirty if rel not in exempt}
         history = gitutil.history_paths(path, base, 'HEAD')
-        violations = sorted(rel for rel in (history | dirty_paths) if not self._allowed(task, rel))
         run.say('범위 검사: 커밋 이력 %d경로, 미커밋·미추적 %d경로, 보고 문서(제외) %d건' % (len(history), len(dirty_paths), len(exempt)))
-        if violations:
-            run.say('범위 밖 변경 %d건(범위=%s%s):' % (len(violations), ', '.join(task['target_scope']),
-                                                       ', 산출물 폴더=%s' % (self.p['OUTPUTS_DIR'] or 'outputs') if task['type'] in CODE_FREE_TYPES else ''))
-            run.lines.extend('  ' + rel for rel in violations[:MAX_LISTED])
-            if len(violations) > MAX_LISTED:
-                run.say('  … 외 %d건' % (len(violations) - MAX_LISTED))
-            first = violations[0]
-            self._fail(task, run, 'SCOPE_VIOLATION', '범위 밖 변경 %d건' % len(violations),
-                       {'count': len(violations), 'paths': violations[:MAX_LISTED], 'first': first,
-                        'uncommitted': sorted(p for p in violations if p in dirty_paths)[:MAX_LISTED]})
+        self._reject_out_of_scope(task, run, history | dirty_paths, dirty_paths)
         for rel in exempt:
             try:
                 os.remove(str(path / rel))
@@ -240,7 +284,34 @@ class MergeGate:
             self._git(path, 'commit', '-q', '--no-verify', '-m', 'hflow: %s 미커밋 변경 수집' % task['task_id'], gate=True)
             run.say('범위 안의 미커밋 변경 %d건을 커밋 하나로 모았다' % len(dirty_paths))
 
+    def _reject_out_of_scope(self, task, run, paths, uncommitted=()):
+        violations = sorted(rel for rel in paths if not self._allowed(task, rel))
+        if not violations:
+            return
+        run.say('범위 밖 변경 %d건(범위=%s%s):' % (len(violations), ', '.join(task['target_scope']),
+                                                   ', 산출물 폴더=%s' % (self.p['OUTPUTS_DIR'] or 'outputs') if task['type'] in CODE_FREE_TYPES else ''))
+        run.lines.extend('  ' + rel for rel in violations[:MAX_LISTED])
+        if len(violations) > MAX_LISTED:
+            run.say('  … 외 %d건' % (len(violations) - MAX_LISTED))
+        self._fail(task, run, 'SCOPE_VIOLATION', '범위 밖 변경 %d건' % len(violations),
+                   {'count': len(violations), 'paths': violations[:MAX_LISTED], 'first': violations[0],
+                    'uncommitted': sorted(p for p in violations if p in uncommitted)[:MAX_LISTED]})
+
     # ---- ③ 검증 ---------------------------------------------------------------
+
+    def _verify_pinned(self, task, run, path, since, head, label):
+        self._verify(task, run, path, label)
+        self._require_unchanged(task, run, path, since, head)
+
+    def _require_unchanged(self, task, run, path, since, head):
+        """작업 폴더가 검사한 커밋(head)에 그대로 있는가. 바뀌었으면 그 커밋은 병합하지 않는다."""
+        current = gitutil.rev(path, 'HEAD')
+        if current == head and gitutil.current_branch(path) == self.wt.branch_for(task['task_id']):
+            return
+        run.say('검사한 커밋 %s 뒤에 작업 폴더가 바뀌었다(지금 %s)' % (head[:10], (current or '없음')[:10]))
+        if current and current != head:
+            self._reject_out_of_scope(task, run, gitutil.history_paths(path, since, current))
+        self._fail(task, run, 'TOOL_ERROR', '검증 중 작업 브랜치가 바뀜', {'checked': head, 'now': current})
 
     def _verify(self, task, run, path, label):
         command = (task['acceptance'] or '').strip()
@@ -274,7 +345,7 @@ class MergeGate:
 
     # ---- ④ 통합 ---------------------------------------------------------------
 
-    def _integrate(self, task, run, path, integ):
+    def _integrate(self, task, run, path, integ, head):
         main = self.wt.main
         ref = 'refs/heads/' + integ
         rounds = self.p['MERGE_ROUNDS']
@@ -282,13 +353,13 @@ class MergeGate:
             tip = gitutil.rev(main, ref)
             if tip is None:
                 self._fail(task, run, 'TOOL_ERROR', '통합 브랜치를 찾지 못함')
-            rebased = False
-            if not gitutil.is_ancestor(path, tip, 'HEAD'):
+            self._require_unchanged(task, run, path, tip, head)
+            if not gitutil.is_ancestor(path, tip, head):
                 self._rebase(task, run, path, tip)
-                rebased = True
-            if rebased:
-                self._verify(task, run, path, 'rebase 뒤 재검증')
-            head = gitutil.rev(path, 'HEAD')
+                head = gitutil.rev(path, 'HEAD')
+                self._verify_pinned(task, run, path, tip, head, 'rebase 뒤 재검증')
+            # 병합할 해시 자체를 한 번 더 검사한다(rebase 결과 포함)
+            self._reject_out_of_scope(task, run, gitutil.history_paths(path, tip, head) | gitutil.diff_paths(path, tip, head))
             if self._fast_forward(task, run, integ, tip, head):
                 actual = sorted(gitutil.diff_paths(path, tip, head))
                 run.say('통합 브랜치 %s를 %s에서 %s로 fast-forward했다' % (integ, tip[:10], head[:10]))
@@ -333,7 +404,9 @@ class MergeGate:
             self._defer(task, run, 'INTEGRATION_DIRTY',
                         '통합 브랜치가 체크아웃된 폴더(%s)에 이번 병합과 겹치는 미커밋·미추적·무시 파일이 있다: %s' % (
                             holder, ', '.join(clash[:10])), {'paths': clash[:MAX_LISTED]})
-        result = gitutil.run(holder, 'merge', '--ff-only', '--no-edit', new, check=False, timeout=self.timeout)
+        if gitutil.current_branch(holder) != integ:
+            return False
+        result = gitutil.run(holder, 'merge', '--ff-only', '--no-overwrite-ignore', '--no-edit', new, check=False, timeout=self.timeout)
         current = gitutil.rev(main, ref)
         if current == new:
             return True
@@ -356,7 +429,7 @@ class MergeGate:
             parts = key.split('/')
             if key in exact or key in parents or any('/'.join(parts[:i]) in exact for i in range(1, len(parts))):
                 hit.add(rel)
-        hit.update(gitutil.ignored_existing(holder, changed))
+        hit.update(_unknown_to_git(holder, changed))
         return sorted(hit)
 
     # ---- ⑤ 완료 ---------------------------------------------------------------

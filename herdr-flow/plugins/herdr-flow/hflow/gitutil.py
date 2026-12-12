@@ -177,14 +177,3 @@ def clear_index_flags(cwd):
     if flagged:
         run(cwd, 'update-index', '--no-assume-unchanged', '--no-skip-worktree', '-z', '--stdin', input='\0'.join(flagged) + '\0')
     return flagged
-
-
-def ignored_existing(cwd, paths, chunk=200):
-    """`paths` 중 무시 규칙에 걸려 이미 존재하는 미추적 파일(덮어쓰면 사용자 파일이 사라진다)."""
-    found = []
-    items = sorted(paths)
-    for start in range(0, len(items), chunk):
-        part = items[start:start + chunk]
-        text = run(cwd, '--literal-pathspecs', 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', *part).stdout
-        found.extend(nul_list(text))
-    return found
