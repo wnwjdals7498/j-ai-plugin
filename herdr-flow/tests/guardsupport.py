@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 import support  # noqa: F401
+from support import spawn
 from hflow import db, params as params_mod
 from hflow.guard_types import Context
 from hflow.queue_daemon import DaemonQueue
@@ -54,7 +55,7 @@ def make_dir_link(link, target):
         pass
     if os.name == 'nt':
         import subprocess
-        done = subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(target)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        done = spawn.run(['cmd', '/c', 'mklink', '/J', str(link), str(target)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         return done.returncode == 0 and os.path.isdir(str(link))
     return False
 

@@ -7,7 +7,7 @@ import unittest
 
 import guardsupport
 from guardsupport import GuardCase, TASK
-from support import PLUGIN
+from support import PLUGIN, spawn
 
 SCRIPT = str(PLUGIN / 'hooks' / 'pre_tool_use.py')
 
@@ -17,7 +17,7 @@ class HookScriptTest(GuardCase):
         data = raw if raw is not None else json.dumps(guardsupport.subst(payload, self.mapping))
         env = self.env() if env is None else env
         env = dict(env, PYTHONUTF8='1')
-        return subprocess.run([sys.executable, SCRIPT, host], input=data.encode('utf-8'), env=env,
+        return spawn.run([sys.executable, SCRIPT, host], input=data.encode('utf-8'), env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
 
     def call(self, tool='Bash', **tool_input):
@@ -92,7 +92,7 @@ class HookScriptTest(GuardCase):
         shutil.copy(SCRIPT, str(broken / 'hooks' / 'pre_tool_use.py'))
         (broken / 'hflow').mkdir()
         (broken / 'hflow' / '__init__.py').write_text('raise RuntimeError("부서짐")\n', encoding='utf-8')
-        done = subprocess.run([sys.executable, str(broken / 'hooks' / 'pre_tool_use.py'), 'claude'], input=b'{}', env=self.env(),
+        done = spawn.run([sys.executable, str(broken / 'hooks' / 'pre_tool_use.py'), 'claude'], input=b'{}', env=self.env(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.assertEqual(done.returncode, 2)
         self.assertIn(b'RuntimeError', done.stderr)
@@ -107,7 +107,7 @@ class HookScriptTest(GuardCase):
         shutil.copy(SCRIPT, str(broken / 'hooks' / 'pre_tool_use.py'))
         (broken / 'hflow').mkdir()
         (broken / 'hflow' / '__init__.py').write_text('def (:\n', encoding='utf-8')
-        done = subprocess.run([sys.executable, str(broken / 'hooks' / 'pre_tool_use.py'), 'claude'], input=b'{}', env=self.env(),
+        done = spawn.run([sys.executable, str(broken / 'hooks' / 'pre_tool_use.py'), 'claude'], input=b'{}', env=self.env(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.assertEqual(done.returncode, 2)
 
@@ -123,7 +123,7 @@ class HookScriptTest(GuardCase):
         (broken / 'hflow').mkdir()
         (broken / 'hflow' / '__init__.py').write_text('def (:\n', encoding='utf-8')
         env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT') if key in os.environ}
-        done = subprocess.run([sys.executable, str(broken / 'hooks' / 'pre_tool_use.py'), 'claude'], input=b'{}', env=env,
+        done = spawn.run([sys.executable, str(broken / 'hooks' / 'pre_tool_use.py'), 'claude'], input=b'{}', env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'', b''))
 

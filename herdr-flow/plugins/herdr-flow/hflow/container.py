@@ -20,7 +20,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from . import gitutil
+from . import gitutil, proc
 from .params import CONTAINER_PATTERNS
 from .merge_gate import AcceptanceResult, SandboxRefused, _kill_tree
 
@@ -87,7 +87,7 @@ def find_runtime(choice, which=shutil.which):
     return None
 
 
-def probe(runtime, run=subprocess.run, timeout=30):
+def probe(runtime, run=proc.run, timeout=30):
     """런타임이 실제로 응답하는가(데몬이 떠 있는가). (되는가, 사유)."""
     try:
         done = run([runtime.path, 'info'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=timeout,
@@ -153,7 +153,7 @@ def run_argv(runtime, settings, worktree, command, name, git_dir=None, posix=Non
 class ContainerRunner:
     """병합 관문의 `runner(command, cwd, timeout) -> AcceptanceResult`를 컨테이너로 바꿔 끼운 것."""
 
-    def __init__(self, runtime, settings, popen=subprocess.Popen, run=subprocess.run, name_factory=container_name):
+    def __init__(self, runtime, settings, popen=proc.popen, run=proc.run, name_factory=container_name):
         self.runtime = runtime
         self.settings = settings
         self._popen = popen
@@ -177,30 +177,26 @@ class ContainerRunner:
         except ContainerError as exc:
             raise SandboxRefused(str(exc))
         kwargs = {'stdout': subprocess.PIPE, 'stderr': subprocess.STDOUT, 'stdin': subprocess.DEVNULL, 'env': client_env()}
-        if os.name == 'nt':
-            kwargs['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
-        else:
-            kwargs['start_new_session'] = True
         try:
-            proc = self._popen(argv, **kwargs)
+            child = self._popen(argv, group=True, **kwargs)
         except OSError as exc:
             raise SandboxRefused('%s를 실행하지 못했다: %s' % (self.runtime.name, exc))
         timed_out = False
         try:
-            raw, _ = proc.communicate(timeout=timeout)
+            raw, _ = child.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
             self._remove(name)             # 클라이언트만 죽이면 컨테이너가 남는다
-            _kill_tree(proc)
+            _kill_tree(child)
             try:
-                raw, _ = proc.communicate(timeout=30)
+                raw, _ = child.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 raw = b''
         output = (raw or b'').decode('utf-8', errors='replace')[-OUTPUT_LIMIT:]
-        if not timed_out and proc.returncode == RUNTIME_ERROR_CODE:
+        if not timed_out and child.returncode == RUNTIME_ERROR_CODE:
             self._remove(name)
             raise SandboxRefused('%s가 컨테이너를 실행하지 못했다(코드 %d): %s' % (self.runtime.name, RUNTIME_ERROR_CODE, output.strip()[-300:]))
-        return AcceptanceResult(proc.returncode, output, timed_out)
+        return AcceptanceResult(child.returncode, output, timed_out)
 
     def _remove(self, name):
         try:
@@ -222,8 +218,8 @@ class Sandbox:
     런타임 확인 결과는 `ttl`초 동안 재사용한다(나중에 도커를 켜면 다시 확인해 container로 돌아온다).
     """
 
-    def __init__(self, params, *, which=shutil.which, run=subprocess.run, clock=None, ttl=300, host_runner=None, on_event=None,
-                 popen=subprocess.Popen):
+    def __init__(self, params, *, which=shutil.which, run=proc.run, clock=None, ttl=300, host_runner=None, on_event=None,
+                 popen=proc.popen):
         self.settings = Settings(params)
         self._which, self._run, self._popen = which, run, popen
         self._clock = clock

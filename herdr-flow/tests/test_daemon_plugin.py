@@ -2,13 +2,13 @@
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import unittest
 
 import guardsupport
 from guardsupport import GuardCase
 import support
+from support import spawn
 from hflow import dispatch, params, policy
 from support import PLUGIN
 
@@ -80,7 +80,7 @@ class SessionStartHookTest(unittest.TestCase):
 
     def run_hook(self, host, env):
         base = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT') if k in os.environ}
-        return subprocess.run([sys.executable, self.SCRIPT, host], capture_output=True, env=dict(base, **env), check=True).stdout.decode('utf-8')
+        return spawn.run([sys.executable, self.SCRIPT, host], capture_output=True, env=dict(base, **env), check=True).stdout.decode('utf-8')
 
     def test_daemon_main_gets_its_own_message_even_without_herdr(self):
         text = self.run_hook('claude', {'HFLOW_ROLE': 'daemon-main'})

@@ -3,13 +3,13 @@ import io
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import unittest
 
 import gsupport
 import qsupport
 import support  # noqa: F401
+from support import spawn
 from gsupport import RepoCase
 from hflow import gate_cli, queue_cli
 from hflow.merge_gate import AcceptanceResult
@@ -193,14 +193,14 @@ class EntryPointTest(CliFlowCase):
     def test_hflow_script_dispatches_gate_and_worktree(self):
         script = str(support.PLUGIN / 'scripts' / 'hflow.py')
         env = self.cli_env()
-        result = subprocess.run([sys.executable, script, 'worktree', 'list'], cwd=str(self.repo), env=env, capture_output=True,
+        result = spawn.run([sys.executable, script, 'worktree', 'list'], cwd=str(self.repo), env=env, capture_output=True,
                                 text=True, encoding='utf-8')
         self.assertEqual((result.returncode, result.stdout.strip()), (0, 'worktree 없음'), result.stderr)
-        result = subprocess.run([sys.executable, script, 'gate', 'T-001'], cwd=str(self.repo), env=env, capture_output=True,
+        result = spawn.run([sys.executable, script, 'gate', 'T-001'], cwd=str(self.repo), env=env, capture_output=True,
                                 text=True, encoding='utf-8')
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('NOT_FOUND', result.stderr)
-        sub = subprocess.run([sys.executable, script, 'gate', 'T-001'], cwd=str(self.repo), env=self.cli_env('sub'), capture_output=True,
+        sub = spawn.run([sys.executable, script, 'gate', 'T-001'], cwd=str(self.repo), env=self.cli_env('sub'), capture_output=True,
                              text=True, encoding='utf-8')
         self.assertEqual(sub.returncode, 4)
 

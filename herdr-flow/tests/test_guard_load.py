@@ -12,6 +12,7 @@ import unittest
 
 import dsupport
 import support
+from support import spawn
 from hflow import guard, guard_hosts
 
 PLUGIN = Path(guard_hosts.PLUGIN_ROOT)
@@ -37,7 +38,7 @@ class HookCommandTest(unittest.TestCase):
         self.assertEqual(hook['shell'], 'bash')
         command = hook['command'].replace('${CLAUDE_PLUGIN_ROOT}', PLUGIN.as_posix())
         base = {k: v for k, v in os.environ.items() if not k.startswith(('HFLOW_', 'HERDR_', 'CLAUDE_PLUGIN_'))}
-        return subprocess.run([bash(), '-c', command], input=payload.encode('utf-8'), capture_output=True,
+        return spawn.run([bash(), '-c', command], input=payload.encode('utf-8'), capture_output=True,
                               env=dict(base, **env), timeout=60)
 
     def test_an_ordinary_session_never_starts_python(self):
@@ -167,7 +168,7 @@ class MainWriteTest(unittest.TestCase):
     def test_the_hook_script_applies_to_the_daemon_main(self):
         env = dict({k: os.environ[k] for k in ('PATH', 'SYSTEMROOT') if k in os.environ}, **self.env)
         payload = json.dumps({'tool_name': 'Write', 'tool_input': {'file_path': str(self.tmp / 'x.py')}})
-        done = subprocess.run([sys.executable, str(PLUGIN / 'hooks/pre_tool_use.py'), 'claude'], input=payload.encode('utf-8'),
+        done = spawn.run([sys.executable, str(PLUGIN / 'hooks/pre_tool_use.py'), 'claude'], input=payload.encode('utf-8'),
                               env=env, capture_output=True, timeout=60)
         self.assertEqual(done.returncode, 2, done.stderr)
 

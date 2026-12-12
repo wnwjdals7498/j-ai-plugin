@@ -5,6 +5,7 @@ import sys
 import unittest
 
 import support  # noqa: F401
+from support import spawn
 from hflow import guard, guard_hosts, params
 from support import PLUGIN
 
@@ -79,7 +80,7 @@ class GuardCliTest(unittest.TestCase):
 
     def test_dispatched_from_hflow_cli(self):
         import subprocess
-        done = subprocess.run([sys.executable, str(PLUGIN / 'scripts' / 'hflow.py'), 'guard', 'hosts'], stdout=subprocess.PIPE,
+        done = spawn.run([sys.executable, str(PLUGIN / 'scripts' / 'hflow.py'), 'guard', 'hosts'], stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, env={key: os.environ[key] for key in ('PATH', 'SYSTEMROOT') if key in os.environ})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('claude'.encode(), done.stdout)

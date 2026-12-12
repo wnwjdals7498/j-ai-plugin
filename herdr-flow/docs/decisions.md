@@ -152,7 +152,8 @@
 - 데몬은 `Daemon.tick()` 한 바퀴를 `DAEMON_TICK`초마다 돈다(`hflow/daemon.py`). 시계·잠자기·세션 백엔드·모델 선택·훅 점검·병합 관문 실행기를 모두 주입할 수 있어서 시험은 가짜 시계와 가짜 세션으로 전 수명주기를 돌린다(실제 LLM·herdr 없음).
 - 저장소당 하나: `<큐 폴더>/daemon.lock`(파일 잠금, 프로세스가 죽으면 OS가 푼다). 상태는 `daemon-state.json`(메인 커서, 세션 참조, 보류 횟수, 배정 대기 사유, 최근 오류).
 - 병합 관문은 데몬 `run`에서는 스레드(`GATE_WORKERS`)로 돌려 다른 세션의 리스 관리가 막히지 않게 한다. 스레드마다 자기 `DaemonQueue`를 연다. 시험·`run-once`는 같은 코드를 동기로 돌린다.
-- `hflow daemon start`는 분리된 자식 프로세스(`daemon start --foreground`)를 띄운다(Windows `DETACHED_PROCESS`, POSIX `start_new_session`). Windows에서 실제로 띄우고 멈추는 시험이 있다.
+- `hflow daemon start`는 분리된 자식 프로세스(`daemon start --foreground`)를 띄운다(Windows `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`, POSIX `start_new_session`). Windows에서 실제로 띄우고 멈추는 시험이 있다.
+- **콘솔 창을 만들지 않는다(Windows)**: 프로세스는 `hflow/proc.py`의 `run`·`popen`·`spawn_detached`로만 만든다. 모든 자식은 `CREATE_NO_WINDOW`(+`SW_HIDE`)로 띄운다. 데몬 분리에 `DETACHED_PROCESS`를 쓰지 않는 이유: 이 플래그는 콘솔을 없애고 `CREATE_NO_WINDOW`를 무시하게 만들어, 데몬이 띄우는 콘솔 프로그램(git·claude·taskkill·cmd)마다 보이는 새 창이 생긴다. 데몬이 자기 숨은 콘솔을 갖게 하면 터미널을 닫아도 살아 있고 창도 없다. `tests/test_proc_guard.py`가 소스·시험의 직접 `subprocess` 호출을 막고, `test_proc.py`와 `test_daemon_cli.py`가 분리 프로세스·실제 데몬의 콘솔 상태와 새 창 유무를 창을 띄우지 않고 검사한다. 시험은 Windows 작업 개체로 감싸져 강제 종료돼도 분리 프로세스가 남지 않는다.
 
 **서브 종료 뒤 분기** (2·3단계가 넘긴 규칙)
 - 세션이 끝나면 작업을 다시 읽어 `IN_PROGRESS`이고 `report_kind='FINISH'`면 병합 관문, 보고가 없으면 실패를 **데몬이 기록**한다: `IDLE_TIMEOUT`으로 죽였으면 `TIMEOUT`, 사용량 한도면 `TOOL_ERROR`(재시도, 에이전트 쿨다운), 그 밖은 `TOOL_ERROR("보고 없이 종료")`. `FAIL|HANDOFF|HUMAN`은 서브가 이미 전이시켰다.

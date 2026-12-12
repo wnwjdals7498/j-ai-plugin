@@ -3,13 +3,13 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
 
 import qsupport
 import support
+from support import spawn
 from hflow import db
 
 HFLOW = support.PLUGIN / 'scripts' / 'hflow.py'
@@ -17,7 +17,7 @@ GIT = shutil.which('git')
 
 
 def git(cwd, *args):
-    return subprocess.run([GIT, '-c', 'user.name=tester', '-c', 'user.email=nobody', '-C', str(cwd)] + list(args),
+    return spawn.run([GIT, '-c', 'user.name=tester', '-c', 'user.email=nobody', '-C', str(cwd)] + list(args),
                           capture_output=True, text=True, encoding='utf-8', check=True).stdout
 
 
@@ -36,7 +36,7 @@ class StorageTest(unittest.TestCase):
 
     def hflow(self, cwd, *args, **env):
         merged = dict(self.env, **env)
-        result = subprocess.run([sys.executable, str(HFLOW), 'queue'] + list(args), cwd=str(cwd), env=merged,
+        result = spawn.run([sys.executable, str(HFLOW), 'queue'] + list(args), cwd=str(cwd), env=merged,
                                 capture_output=True, text=True, encoding='utf-8')
         return result.returncode, result.stdout, result.stderr
 
@@ -103,7 +103,7 @@ class StorageTest(unittest.TestCase):
         other = self.tmp / 'sep'
         gitdir = self.tmp / 'sep.git'
         other.mkdir()
-        subprocess.run([GIT, 'init', '-q', '--separate-git-dir', str(gitdir), str(other)], check=True, capture_output=True)
+        spawn.run([GIT, 'init', '-q', '--separate-git-dir', str(gitdir), str(other)], check=True, capture_output=True)
         self.assertEqual(db.flow_dir(other, {}).resolve(), (gitdir / 'herdr-flow').resolve())
 
     def test_db_is_wal(self):
@@ -118,7 +118,7 @@ class StorageTest(unittest.TestCase):
             conn.close()
 
     def test_launcher_script_and_main_entry_agree(self):
-        result = subprocess.run([sys.executable, '-m', 'hflow', 'queue', 'path'], cwd=str(self.repo), env=dict(self.env, PYTHONPATH=str(support.PLUGIN)),
+        result = spawn.run([sys.executable, '-m', 'hflow', 'queue', 'path'], cwd=str(self.repo), env=dict(self.env, PYTHONPATH=str(support.PLUGIN)),
                                 capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(Path(result.stdout.strip()).resolve(), (self.repo / '.herdr-flow').resolve())

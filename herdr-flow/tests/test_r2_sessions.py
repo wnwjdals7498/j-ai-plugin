@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -12,6 +11,7 @@ from unittest import mock
 
 import gsupport
 import support
+from support import spawn
 from hflow import guard_hosts, herdr_backend, sessions, util
 from hflow.merge_gate import MergeGate
 from test_sessions import COMMAND, FakeHerdr, SpecMixin
@@ -23,7 +23,7 @@ class ProcessIdentityTest(SpecMixin, unittest.TestCase):
         self.addCleanup(shutil.rmtree, str(self.tmp), True)
 
     def test_a_reused_pid_is_not_killed(self):
-        other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        other = spawn.popen([sys.executable, '-c', 'import time; time.sleep(30)'])
         self.addCleanup(other.wait)
         self.addCleanup(other.kill)
         backend = sessions.HeadlessBackend(COMMAND)

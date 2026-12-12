@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 
-from . import context, herdr_backend, models, util, watcher
+from . import context, herdr_backend, models, proc, util, watcher
 
 TAIL_LINES = 200
 OUTPUT_LOG = 'output.log'
@@ -131,9 +131,9 @@ def claude_command(config, command=None):
 
 
 class HeadlessHandle(SessionHandle):
-    def __init__(self, proc, spec):
-        self.proc = proc
-        self.ref = 'pid:%d:%s' % (proc.pid, util.process_start(proc.pid))
+    def __init__(self, child, spec):
+        self.proc = child
+        self.ref = 'pid:%d:%s' % (child.pid, util.process_start(child.pid))
         self._lines = collections.deque(maxlen=TAIL_LINES)
         self._count = 0
         self._reading = None
@@ -229,20 +229,15 @@ class HeadlessBackend(SessionBackend):
                 env.pop(key, None)
             else:
                 env[key] = value
-        kwargs = {}
-        if os.name == 'nt':
-            kwargs['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
-        else:
-            kwargs['start_new_session'] = True
         try:
-            proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    cwd=spec.cwd, env=env, **kwargs)
+            child = proc.popen(argv, group=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               cwd=spec.cwd, env=env)
         except OSError as exc:
             raise SessionStartError('실행하지 못했다(%s): %s' % (argv[0], exc))
-        handle = HeadlessHandle(proc, spec)
+        handle = HeadlessHandle(child, spec)
         try:
-            proc.stdin.write(spec.prompt.encode('utf-8'))
-            proc.stdin.close()
+            child.stdin.write(spec.prompt.encode('utf-8'))
+            child.stdin.close()
         except OSError:
             pass  # 프로세스가 입력을 받기 전에 죽었다. 종료 코드로 데몬이 안다
         return handle
@@ -258,15 +253,7 @@ class HeadlessBackend(SessionBackend):
             return False
         if util.process_start(pid) != parts[2]:
             return False
-        try:
-            if os.name == 'nt':
-                subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, timeout=30)
-            else:
-                import signal
-                os.killpg(os.getpgid(pid), signal.SIGKILL)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return True
+        return proc.kill_tree(pid)
 
 
 # ---- herdr ------------------------------------------------------------------------------

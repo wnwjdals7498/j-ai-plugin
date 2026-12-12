@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import models
+from . import models, proc
 from .util import TEXT, WINDOWS, process_name
 
 SHELLS = {'bash', 'zsh', 'sh', 'fish', 'dash', 'pwsh', 'powershell', 'cmd', 'nu'}
@@ -77,7 +77,7 @@ class HerdrError(RuntimeError):
 class Herdr:
     def run(self, args):
         try:
-            result = subprocess.run([shutil.which('herdr') or 'herdr'] + args, capture_output=True, check=False, **TEXT)
+            result = proc.run([shutil.which('herdr') or 'herdr'] + args, capture_output=True, check=False, **TEXT)
         except OSError as exc:
             raise RuntimeError(str(exc)) from exc
         if result.returncode:
@@ -101,7 +101,7 @@ class Herdr:
     def run_text(self, args):
         """JSON으로 해석하지 않고 (종료 코드, stdout+stderr 합친 텍스트)를 돌려준다. 화면 읽기용."""
         try:
-            result = subprocess.run([shutil.which('herdr') or 'herdr'] + args, capture_output=True, check=False, **TEXT)
+            result = proc.run([shutil.which('herdr') or 'herdr'] + args, capture_output=True, check=False, **TEXT)
         except OSError as exc:
             return 127, str(exc)
         return result.returncode, (result.stdout or '') + (result.stderr or '')

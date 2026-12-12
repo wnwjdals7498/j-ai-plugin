@@ -9,6 +9,7 @@ import unittest
 
 import qsupport
 import support  # noqa: F401
+from support import spawn
 from hflow import db, params as params_mod
 from hflow.queue_daemon import DaemonQueue
 
@@ -31,7 +32,7 @@ class ConcurrencyTest(unittest.TestCase):
 
     def spawn(self, count, mode, extra=(), delay=2.5):
         start = time.time() + delay
-        procs = [subprocess.Popen([sys.executable, str(WORKER), str(self.flow), str(self.root), repr(start), mode, 'w%d' % i] + list(extra),
+        procs = [spawn.popen([sys.executable, str(WORKER), str(self.flow), str(self.root), repr(start), mode, 'w%d' % i] + list(extra),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', env=qsupport.clean_env())
                  for i in range(count)]
         results = []
@@ -81,7 +82,7 @@ class ConcurrencyTest(unittest.TestCase):
         reader = DaemonQueue(db.connect(self.flow, 60), self.root, params_mod.load(None, {}), self.flow)
         self.addCleanup(reader.close)
         procs_start = time.time() + 2.0
-        proc = subprocess.Popen([sys.executable, str(WORKER), str(self.flow), str(self.root), repr(procs_start), 'claim', 'w0'],
+        proc = spawn.popen([sys.executable, str(WORKER), str(self.flow), str(self.root), repr(procs_start), 'claim', 'w0'],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', env=qsupport.clean_env())
         while time.time() < procs_start:
             time.sleep(0.05)

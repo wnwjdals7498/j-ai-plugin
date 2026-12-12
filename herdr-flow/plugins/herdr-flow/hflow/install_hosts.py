@@ -27,7 +27,7 @@ import subprocess
 import sys
 import time
 
-from . import models
+from . import models, proc
 from .util import WINDOWS, expand
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -130,7 +130,7 @@ def verify_hook_cmd(cmd):
     env.update(HERDR_ENV='1', HERDR_CREW_ROLE='sub')
     for name, args, shell in _shell_runs(cmd):
         try:
-            result = subprocess.run(args, shell=shell, capture_output=True, env=env, stdin=subprocess.DEVNULL,
+            result = proc.run(args, shell=shell, capture_output=True, env=env, stdin=subprocess.DEVNULL,
                                     timeout=VERIFY_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as exc:
             raise Stop(f'훅 명령을 {name}에서 실행하지 못했다: {cmd} ({exc})') from exc
@@ -261,10 +261,10 @@ class Installer:
         except OSError:
             if not WINDOWS:
                 raise
-        proc = subprocess.run(['cmd', '/c', 'mklink', '/J', str(dst), str(src)],
+        done = proc.run(['cmd', '/c', 'mklink', '/J', str(dst), str(src)],
                               capture_output=True, text=True, errors='replace', check=False)
-        if proc.returncode or not self.same(dst, src):
-            raise Stop(f'junction 생성 실패 {dst}: {proc.stdout.strip()} {proc.stderr.strip()}')
+        if done.returncode or not self.same(dst, src):
+            raise Stop(f'junction 생성 실패 {dst}: {done.stdout.strip()} {done.stderr.strip()}')
         return 'junction'
 
     def plan_new_links(self, skills_dir):

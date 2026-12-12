@@ -18,6 +18,7 @@ import subprocess
 import time
 from typing import Any
 
+from . import proc
 from .util import TEXT, expand, now, parse_time, home, read_json, same_path, write_json
 
 PERF = {'S': 1, 'M': 2, 'L': 3}
@@ -215,10 +216,10 @@ def rank(tiers, models, task, secret=False, avoid=(), allow_user_only=False):
 
 def handoff_status():
     try:
-        proc = subprocess.run([shutil.which('handoff') or 'handoff', 'status'], capture_output=True, timeout=10, check=False, **TEXT)
+        done = proc.run([shutil.which('handoff') or 'handoff', 'status'], capture_output=True, timeout=10, check=False, **TEXT)
     except (OSError, subprocess.TimeoutExpired):
         return {}
-    return {m.group(1): m.group(2) for line in proc.stdout.splitlines() if (m := re.match(r'^\s*\d+\.\s+(\S+)\s+(\S+)', line))}
+    return {m.group(1): m.group(2) for line in done.stdout.splitlines() if (m := re.match(r'^\s*\d+\.\s+(\S+)\s+(\S+)', line))}
 
 
 def select_candidates(candidates, main, usage, state, handoff, current=None, live_models=None):
@@ -281,7 +282,7 @@ def extract_models(tiers):
                 models[agent] = binary_aliases(binary)
             else:
                 args = {'agy': ['agy', 'models'], 'codex': ['codex', 'debug', 'models'], 'opencode': ['opencode', 'models']}[agent]
-                result = subprocess.run([executable] + args[1:], capture_output=True, timeout=90, check=True, **TEXT)
+                result = proc.run([executable] + args[1:], capture_output=True, timeout=90, check=True, **TEXT)
                 if agent == 'codex':
                     models[agent] = [m['slug'] for m in json.loads(result.stdout)['models'] if m.get('visibility') == 'list']
                 elif agent == 'agy':

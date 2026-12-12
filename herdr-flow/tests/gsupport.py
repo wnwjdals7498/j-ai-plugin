@@ -2,12 +2,12 @@
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 import unittest
 
 import qsupport
 import support  # noqa: F401
+from support import spawn
 from hflow.queue_daemon import DaemonQueue
 from hflow.queue_ops import sub_actor
 
@@ -15,7 +15,7 @@ GIT = shutil.which('git')
 
 
 def git(cwd, *args, check=True):
-    result = subprocess.run([GIT, '-C', str(cwd)] + list(args), capture_output=True, text=True, encoding='utf-8',
+    result = spawn.run([GIT, '-C', str(cwd)] + list(args), capture_output=True, text=True, encoding='utf-8',
                             env=dict(os.environ, LC_ALL='C', GIT_TERMINAL_PROMPT='0'))
     if check and result.returncode != 0:
         raise AssertionError('git %s 실패: %s%s' % (' '.join(args), result.stdout, result.stderr))

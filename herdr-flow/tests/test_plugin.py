@@ -2,11 +2,11 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import unittest
 
 import support
+from support import spawn
 from support import PLUGIN
 
 REPO = support.TESTS.parent.parent
@@ -81,7 +81,7 @@ class HookTest(unittest.TestCase):
 
     def run_hook(self, args, env):
         base = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT') if k in os.environ}
-        return subprocess.run([sys.executable] + args, capture_output=True, env=dict(base, **env), check=True).stdout.decode('utf-8')
+        return spawn.run([sys.executable] + args, capture_output=True, env=dict(base, **env), check=True).stdout.decode('utf-8')
 
     def test_session_start(self):
         main = self.run_hook([self.SCRIPT, 'claude'], {'HERDR_ENV': '1'})
@@ -115,7 +115,7 @@ class LauncherTest(unittest.TestCase):
             if not sh:
                 self.skipTest('sh 없음')
             command = [sh, str(PLUGIN / 'bin' / 'hflow')] + args
-        return subprocess.run(command, capture_output=True, env=env, timeout=60)
+        return spawn.run(command, capture_output=True, env=env, timeout=60)
 
     def test_help(self):
         proc = self.run_bin(['--help'])
@@ -131,7 +131,7 @@ class LauncherTest(unittest.TestCase):
         sh = shutil.which('sh')
         if not sh:
             self.skipTest('sh 없음')
-        proc = subprocess.run([sh, str(PLUGIN / 'bin' / 'hflow'), '--version'], capture_output=True, timeout=60)
+        proc = spawn.run([sh, str(PLUGIN / 'bin' / 'hflow'), '--version'], capture_output=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn('hflow', proc.stdout.decode('utf-8', 'replace'))
 

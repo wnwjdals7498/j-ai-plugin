@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from . import proc
 from .util import TEXT
 
 STRIP_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_PREFIX')
@@ -44,7 +45,7 @@ def run(cwd, *args, check=True, timeout=120, config=(), input=None, env=None):
         cmd += ['-c', item]
     cmd += ['-C', str(cwd)] + [str(a) for a in args]
     try:
-        result = subprocess.run(cmd, capture_output=True, timeout=timeout, env=_env(env), input=input, **TEXT)
+        result = proc.run(cmd, capture_output=True, timeout=timeout, env=_env(env), input=input, **TEXT)
     except subprocess.TimeoutExpired:
         raise GitError(args, 'timeout', '%d초 안에 끝나지 않았다' % timeout)
     except OSError as exc:

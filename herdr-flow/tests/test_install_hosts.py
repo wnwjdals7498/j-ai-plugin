@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import stat
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +11,7 @@ from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import support  # noqa: F401
+from support import spawn
 from hflow import install_hosts as ih
 from hflow import util
 
@@ -21,16 +21,16 @@ PYTHON = Path(sys.executable).as_posix()
 def shells():
     """이 컴퓨터에서 훅 명령이 실행될 수 있는 셸: {이름: 명령 문자열을 실행하는 함수}."""
     if not util.WINDOWS:
-        return {'sh': lambda cmd, env: subprocess.run(['/bin/sh', '-c', cmd], capture_output=True, env=env, timeout=60)}
-    found = {'cmd': lambda cmd, env: subprocess.run(cmd, shell=True, capture_output=True, env=env, timeout=60)}
+        return {'sh': lambda cmd, env: spawn.run(['/bin/sh', '-c', cmd], capture_output=True, env=env, timeout=60)}
+    found = {'cmd': lambda cmd, env: spawn.run(cmd, shell=True, capture_output=True, env=env, timeout=60)}
     git = shutil.which('git')
     bash = next((p / 'bin' / 'bash.exe' for p in (Path(git).resolve().parents if git else ())
                  if (p / 'bin' / 'bash.exe').is_file()), None)
     if bash:
-        found['bash'] = lambda cmd, env: subprocess.run([str(bash), '-c', cmd], capture_output=True, env=env, timeout=60)
+        found['bash'] = lambda cmd, env: spawn.run([str(bash), '-c', cmd], capture_output=True, env=env, timeout=60)
     powershell = shutil.which('powershell')
     if powershell:
-        found['powershell'] = lambda cmd, env: subprocess.run([powershell, '-NoProfile', '-NonInteractive', '-Command', cmd],
+        found['powershell'] = lambda cmd, env: spawn.run([powershell, '-NoProfile', '-NonInteractive', '-Command', cmd],
                                                               capture_output=True, env=env, timeout=60)
     return found
 

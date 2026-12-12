@@ -14,6 +14,7 @@ import unittest
 import dsupport
 import gsupport
 import support  # noqa: F401
+from support import spawn
 from hflow import container, daemon_cli, params
 from hflow.merge_gate import AcceptanceResult, MergeGate, SandboxRefused
 from qsupport import FakeClock
@@ -384,7 +385,7 @@ class ImportOrderTest(unittest.TestCase):
         import sys
         names = sorted(p.stem for p in (support.PLUGIN / 'hflow').glob('*.py') if p.stem != '__main__')
         for name in names:
-            done = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import hflow.%s' % name,
+            done = spawn.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import hflow.%s' % name,
                                    str(support.PLUGIN)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.assertEqual(done.returncode, 0, '%s: %s' % (name, done.stderr.decode('utf-8', 'replace')[-400:]))
 

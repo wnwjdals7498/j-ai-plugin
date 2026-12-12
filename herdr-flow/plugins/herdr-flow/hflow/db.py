@@ -16,6 +16,7 @@ import sqlite3
 import subprocess
 import time
 
+from . import proc
 from .util import TEXT
 
 SCHEMA_VERSION = 1
@@ -138,7 +139,7 @@ BEGIN SELECT RAISE(ABORT, 'events는 추가만 할 수 있다'); END""",
 
 def _git(cwd, *args):
     try:
-        result = subprocess.run(['git', '-C', str(cwd)] + list(args), capture_output=True, timeout=15, **TEXT)
+        result = proc.run(['git', '-C', str(cwd)] + list(args), capture_output=True, timeout=15, **TEXT)
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:

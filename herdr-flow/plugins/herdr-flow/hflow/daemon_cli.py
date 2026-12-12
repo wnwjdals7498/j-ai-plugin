@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from . import container, daemon as daemon_mod, db, plan_docs
+from . import container, daemon as daemon_mod, db, plan_docs, proc
 from .queue_daemon import DaemonQueue
 from .queue_ops import QueueError, RoleError, TransitionError, ValidationError
 from .util import process_start
@@ -60,18 +60,13 @@ def _spawn_background(env, cwd, flow):
     script = str(Path(__file__).resolve().parent.parent / 'scripts' / 'hflow.py')
     db.ensure_dir(flow)
     log = open(str(Path(flow) / LOG_FILE), 'ab')
-    kwargs = {}
-    if os.name == 'nt':
-        kwargs['creationflags'] = (getattr(subprocess, 'DETACHED_PROCESS', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
-                                   | getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    else:
-        kwargs['start_new_session'] = True
     try:
-        proc = subprocess.Popen(list(python) + [script, 'daemon', 'start', '--foreground'], cwd=str(cwd), env=env,
-                                stdin=subprocess.DEVNULL, stdout=log, stderr=log, **kwargs)
+        # DETACHED_PROCESS를 쓰지 않는다: 콘솔이 없는 데몬의 콘솔 자식(git·claude 등)마다 보이는 창이 생긴다(proc.py 설명)
+        child = proc.spawn_detached(list(python) + [script, 'daemon', 'start', '--foreground'], cwd=str(cwd), env=env,
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     finally:
         log.close()
-    return proc.pid
+    return child.pid
 
 
 def run_daemon(args, env, cwd, out, err):
@@ -173,14 +168,7 @@ def _run_once(env, cwd, flow, max_ticks, out, err):
 
 
 def _kill_pid(pid):
-    try:
-        if os.name == 'nt':
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, timeout=30)
-        else:
-            import signal
-            os.kill(int(pid), signal.SIGKILL)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        pass
+    proc.kill_tree(pid, group=False)
 
 
 def _read_state(flow):

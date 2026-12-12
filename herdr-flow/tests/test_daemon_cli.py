@@ -3,7 +3,6 @@ import io
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import threading
 import time
@@ -11,7 +10,9 @@ import time
 import gsupport
 import qsupport
 import support  # noqa: F401
+from support import spawn
 from hflow import cli, daemon as daemon_mod, daemon_cli, plan_docs, scope
+from hflow.util import process_start
 
 DOC = """# 요구 문서
 
@@ -164,7 +165,7 @@ class StatusTest(CliCase):
 
     def test_dispatch_through_hflow_entry(self):
         script = support.PLUGIN / 'scripts' / 'hflow.py'
-        done = subprocess.run([sys.executable, str(script), 'status'], cwd=str(self.repo), env=qsupport.clean_env(**{
+        done = spawn.run([sys.executable, str(script), 'status'], cwd=str(self.repo), env=qsupport.clean_env(**{
             k: v for k, v in self.env.items() if k.startswith('HFLOW_')}), capture_output=True, encoding='utf-8')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('데몬:', done.stdout)
@@ -201,8 +202,18 @@ class DaemonProcessTest(CliCase):
         self.assertFalse(daemon_mod.is_running(flow))
         self.assertFalse((flow / daemon_mod.STOP_FILE).exists())
 
+    def reap_daemon(self):
+        """시험이 실패하거나 중단돼도 분리 데몬을 남기지 않는다: 상태 파일의 pid가 그 데몬(시작 토큰 일치)일 때만 끝낸다."""
+        flow = self.q.flow
+        state = daemon_cli._read_state(flow)
+        pid = state.get('pid')
+        if pid and state.get('pid_token') and process_start(pid) == state['pid_token']:
+            spawn.kill_tree(pid)
+
     def test_background_start_and_stop_as_a_detached_process(self):
         flow = self.q.flow
+        self.addCleanup(self.reap_daemon)
+        before = support.visible_console_windows() if os.name == 'nt' else set()
         out, _ = self.call(daemon_cli.main_daemon, 'start')
         try:
             self.assertIn('시작했다', out)
@@ -213,9 +224,25 @@ class DaemonProcessTest(CliCase):
             state = json.loads((flow / daemon_mod.STATE_FILE).read_text(encoding='utf-8'))
             self.assertTrue(state['pid'])
             self.assertTrue((flow / daemon_cli.LOG_FILE).is_file())
+            if os.name == 'nt':
+                self.assert_daemon_console_is_hidden(state['pid'], before)
         finally:
             stopped, _ = self.call(daemon_cli.main_daemon, 'stop', '--wait', '30', expect=None)
         self.assertFalse(daemon_mod.is_running(flow), stopped)
+
+    def assert_daemon_console_is_hidden(self, pid, before):
+        """분리 데몬은 콘솔이 없으면(DETACHED_PROCESS) 자식마다 창이 뜬다. 자기 숨은 콘솔이 있고 창이 없어야 한다.
+
+        창을 띄우지 않고 본다: 별도 조사 프로세스가 자기 콘솔을 놓고 데몬의 콘솔에 붙어 본다.
+        """
+        out = self.tmp / 'attach.json'
+        done = spawn.run([sys.executable, str(support.TESTS / '_console_probe.py'), 'attach', str(out), str(pid)],
+                         stdin=spawn.DEVNULL, capture_output=True, timeout=60)
+        self.assertTrue(out.is_file(), done.stderr.decode('utf-8', 'replace'))
+        seen = json.loads(out.read_text(encoding='utf-8'))
+        self.assertTrue(seen['attached'], '데몬(pid %s)에 콘솔이 없다(오류 %s): 콘솔 자식이 새 창을 만든다' % (pid, seen['error']))
+        self.assertEqual(seen['hwnd'], 0, '데몬의 콘솔 창이 보인다')
+        self.assertEqual(support.visible_console_windows() - before, set(), '데몬을 띄우는 동안 새로 보이는 콘솔 창이 생겼다')
 
     def test_stop_when_not_running_is_harmless(self):
         out, _ = self.call(daemon_cli.main_daemon, 'stop')

@@ -174,12 +174,12 @@ class CrewTest(unittest.TestCase):
     def test_herdr_error_code(self):
         for stderr, stdout in [('{"error":{"code":"agent_not_ready"}}', ''), ('failure', '{"error":{"code":"agent_not_ready"}}')]:
             process = subprocess.CompletedProcess([], 1, stdout=stdout, stderr=stderr)
-            with patch.object(backend.subprocess, 'run', return_value=process):
+            with patch.object(backend.proc, 'run', return_value=process):
                 with self.assertRaises(backend.HerdrError) as error:
                     backend.Herdr().run(['agent', 'start'])
                 self.assertEqual(error.exception.code, 'agent_not_ready')
         process = subprocess.CompletedProcess([], 1, stdout='', stderr='other failure')
-        with patch.object(backend.subprocess, 'run', return_value=process):
+        with patch.object(backend.proc, 'run', return_value=process):
             with self.assertRaises(backend.HerdrError) as error:
                 backend.Herdr().run(['agent', 'start'])
             self.assertIsNone(error.exception.code)

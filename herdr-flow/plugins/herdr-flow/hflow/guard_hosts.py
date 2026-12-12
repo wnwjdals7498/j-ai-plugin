@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import guard
+from . import guard, proc
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 HOOK_SCRIPT = PLUGIN_ROOT / 'hooks' / 'pre_tool_use.py'
@@ -80,8 +80,8 @@ def probe(host='claude', python=None, env=None, timeout=20):
     env.update(HFLOW_TASK='T-0', HFLOW_GUARD_PROBE='1')
     payload = json.dumps({'tool_name': guard.PROBE_TOOL, 'tool_input': {}}, ensure_ascii=False)
     try:
-        done = subprocess.run(list(python) + [str(HOOK_SCRIPT), host], input=payload.encode('utf-8'), env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        done = proc.run(list(python) + [str(HOOK_SCRIPT), host], input=payload.encode('utf-8'), env=env,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
         return ['훅을 실행하지 못했다(%s): 호스트는 이 경우 호출을 막지 않는다' % type(exc).__name__]
     err = done.stderr.decode('utf-8', 'replace')
@@ -121,26 +121,24 @@ def load_probe(argv, env, cwd, timeout=LOAD_TIMEOUT):
         output = open(os.path.join(tmp, 'output'), 'w+b')
         env = dict(env, HFLOW_HOOK_PROBE_FILE=str(marker), ANTHROPIC_BASE_URL=NO_ENDPOINT,
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1')
-        kwargs = {'creationflags': getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)} if os.name == 'nt' else \
-            {'start_new_session': True}
         try:
-            proc = subprocess.Popen(list(argv), stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT,
-                                    cwd=cwd, env=env, **kwargs)
+            child = proc.popen(list(argv), group=True, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT,
+                               cwd=cwd, env=env)
         except OSError as exc:
             return [failed % ('claude를 실행하지 못함: %s' % type(exc).__name__)]
         try:
-            proc.stdin.write(b'ok')
-            proc.stdin.close()
+            child.stdin.write(b'ok')
+            child.stdin.close()
         except OSError:
             pass
         deadline = time.monotonic() + timeout
-        while not _marked(marker) and proc.poll() is None and time.monotonic() < deadline:
+        while not _marked(marker) and child.poll() is None and time.monotonic() < deadline:
             time.sleep(0.1)
-        code = proc.poll()
+        code = child.poll()
         if code is None:
-            _kill_tree(proc)
+            _kill_tree(child)
         try:
-            proc.wait(timeout=10)
+            child.wait(timeout=10)
         except subprocess.TimeoutExpired:
             pass
         if _marked(marker):

@@ -30,7 +30,7 @@ import tempfile
 
 from collections import namedtuple
 
-from . import filelock, gitutil, scope as scope_mod
+from . import filelock, gitutil, proc, scope as scope_mod
 from .queue_ops import ARTIFACTS_DIR, FLOW_PREFIX, TransitionError
 from .worktree import ARTIFACT_COLUMNS, Worktrees, WorktreeError
 
@@ -93,17 +93,10 @@ class _Run:
 
 # ---- acceptance 실행기 --------------------------------------------------------
 
-def _kill_tree(proc):
+def _kill_tree(child):
+    proc.kill_tree(child.pid)
     try:
-        if os.name == 'nt':
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)], capture_output=True, timeout=30)
-        else:
-            import signal
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    try:
-        proc.kill()
+        child.kill()
     except OSError:
         pass
 
@@ -117,22 +110,18 @@ def default_runner(command, cwd, timeout):
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     kwargs = {'cwd': str(cwd), 'shell': True, 'stdout': subprocess.PIPE, 'stderr': subprocess.STDOUT,
               'stdin': subprocess.DEVNULL, 'env': env}
-    if os.name == 'nt':
-        kwargs['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
-    else:
-        kwargs['start_new_session'] = True
-    proc = subprocess.Popen(command, **kwargs)
+    child = proc.popen(command, group=True, **kwargs)
     timed_out = False
     try:
-        raw, _ = proc.communicate(timeout=timeout)
+        raw, _ = child.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-        _kill_tree(proc)
+        _kill_tree(child)
         try:
-            raw, _ = proc.communicate(timeout=30)
+            raw, _ = child.communicate(timeout=30)
         except subprocess.TimeoutExpired:
             raw = b''
-    return AcceptanceResult(proc.returncode, (raw or b'').decode('utf-8', errors='replace'), timed_out)
+    return AcceptanceResult(child.returncode, (raw or b'').decode('utf-8', errors='replace'), timed_out)
 
 
 # ---- Python 바이트코드 -----------------------------------------------------------

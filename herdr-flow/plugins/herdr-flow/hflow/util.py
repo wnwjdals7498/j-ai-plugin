@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from . import proc
+
 WINDOWS = os.name == 'nt'
 TEXT = {'text': True, 'encoding': 'utf-8', 'errors': 'replace'}
 
@@ -53,7 +55,7 @@ def process_start(pid):
         stat = Path('/proc/%d/stat' % pid)
         if stat.exists():
             return stat.read_text(encoding='utf-8', errors='replace').rsplit(')', 1)[1].split()[19]
-        out = subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, timeout=10, **TEXT).stdout
+        out = proc.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, timeout=10, **TEXT).stdout
         return re.sub(r'\s+', '-', out.strip())
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return ''
