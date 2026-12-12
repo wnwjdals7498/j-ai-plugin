@@ -7,9 +7,12 @@ from pathlib import Path
 from typing import Mapping, Optional, Union
 
 from ledger.adapters import ForgeAdapter, PmAdapter
+from ledger.errors import OutlineError
 from ledger.flows import SecretFound
 from ledger.gitea import GiteaClient, GiteaSettings
 from ledger.gitlab import GitLabClient, GitLabSettings
+from ledger.outline import OutlineClient
+from ledger.outline_documents import OutlineDocuments
 from ledger.plane import PlaneClient, PlaneSettings
 from ledger.plane_documents import PlaneDocuments
 from ledger.plane_migration import PlaneMigration
@@ -24,9 +27,12 @@ CAPABILITIES = frozenset({"work", "hub", "documents", "plan_admin", "migration"}
 
 def connection_env(conn: Connection, env: Mapping[str, str]) -> dict[str, str]:
     result = dict(env)
-    prefix = {"plane": "FORGE_LEDGER_PLANE", "gitea": "FORGE_LEDGER_GITEA", "gitlab": "FORGE_LEDGER_GITLAB"}.get(
-        conn.kind
-    )
+    prefix = {
+        "plane": "FORGE_LEDGER_PLANE",
+        "gitea": "FORGE_LEDGER_GITEA",
+        "gitlab": "FORGE_LEDGER_GITLAB",
+        "outline": "FORGE_LEDGER_OUTLINE",
+    }.get(conn.kind)
     if prefix:
         if conn.url:
             result[prefix + "_URL"] = conn.url
@@ -35,6 +41,27 @@ def connection_env(conn: Connection, env: Mapping[str, str]) -> dict[str, str]:
         if conn.token_env:
             result[prefix + "_TOKEN"] = env.get(conn.token_env, "")
     return result
+
+
+_PLAINTEXT_HOSTS_ENV = "FORGE_LEDGER_OUTLINE_PLAINTEXT_HOSTS"
+
+
+def make_outline(settings: RepoSettings, env: Mapping[str, str]) -> OutlineDocuments:
+    """`docs: outline` 저장소의 Outline 문서 작업기. 주소·키는 연결 프로필 또는 환경 변수에서 읽는다.
+
+    평문 `http://` 허용 호스트는 프로필의 `allow_plaintext_hosts`와 환경 변수
+    `FORGE_LEDGER_OUTLINE_PLAINTEXT_HOSTS`(쉼표로 구분)의 합집합이다. 어느 쪽에도 없으면 평문 주소는 거부된다.
+    """
+    conn_env = connection_env(settings.docs_conn, env)
+    url = conn_env.get("FORGE_LEDGER_OUTLINE_URL", "").strip()
+    token = conn_env.get("FORGE_LEDGER_OUTLINE_TOKEN", "").strip()
+    if not url or not token:
+        raise OutlineError("설정 없음: FORGE_LEDGER_OUTLINE_URL, FORGE_LEDGER_OUTLINE_TOKEN")
+    hosts = [h.strip() for h in env.get(_PLAINTEXT_HOSTS_ENV, "").split(",") if h.strip()]
+    hosts.extend(settings.docs_conn.allow_plaintext_hosts)
+    limiter = make_shared_limiter(url, token, env, per_minute=60)
+    client = OutlineClient(url, token, allow_plaintext_hosts=hosts, limiter=limiter)
+    return OutlineDocuments(client, settings.docs_collection)
 
 
 def make_plane_client(url: str, workspace: str, token: str, env: Mapping[str, str]) -> PlaneClient:
