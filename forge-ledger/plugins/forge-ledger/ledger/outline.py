@@ -115,19 +115,26 @@ def _canon_host(host: str) -> str:
 def _allowed_entry(entry: str) -> Optional[tuple[str, Optional[int]]]:
     """허용 목록 항목 `host`·`host:port`·`[v6]`·`[v6]:port`·`v6`를 `(정규 호스트, 포트 또는 None)`으로."""
     text = entry.strip()
-    port: Optional[int] = None
+    port_text: Optional[str] = None
     if text.startswith("["):
-        host, _, rest = text[1:].partition("]")
-        rest = rest.lstrip(":")
-    elif text.count(":") == 1:
-        host, _, rest = text.partition(":")
-    else:
-        host, rest = text, ""
-    if rest:
-        if not rest.isdigit() or not 1 <= int(rest) <= 65535:
+        close = text.find("]")
+        if close < 0:
             return None
-        port = int(rest)
-    return (_canon_host(host), port) if host else None
+        host, rest = text[1:close], text[close + 1 :]
+        if rest:
+            if not rest.startswith(":"):
+                return None
+            port_text = rest[1:]
+    elif text.count(":") == 1:
+        host, _, port_text = text.partition(":")
+    else:
+        host = text
+    port: Optional[int] = None
+    if port_text is not None:
+        if not (port_text.isascii() and port_text.isdigit()) or not 1 <= int(port_text) <= 65535:
+            return None
+        port = int(port_text)
+    return (_canon_host(host), port) if host.strip() else None
 
 
 def _is_loopback(host: str) -> bool:

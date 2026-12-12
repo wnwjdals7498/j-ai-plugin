@@ -23,7 +23,7 @@ from ledger.errors import (
 )
 from ledger.miniyaml import MiniYamlError
 from ledger.factory import make_outline
-from ledger.outline import OutlineClient, normalize_text, text_sha256
+from ledger.outline import OutlineClient, _allowed_entry, normalize_text, text_sha256
 from ledger.outline_documents import TOP_KINDS, TOP_TITLES, OutlineDocuments, marker
 from ledger.profiles import Connection, load_profiles
 from ledger.settings import resolve_settings
@@ -131,6 +131,32 @@ class PlaintextGuardTest(unittest.TestCase):
         for entry in ("[2001:db8::2]", "[2001:db8::1]:3001", "wiki.example.com"):
             with self.subTest(entry=entry), self.assertRaises(OutlineError):
                 OutlineClient("http://[2001:db8::1]:3000", TOKEN, allow_plaintext_hosts=[entry], opener=opener)
+
+    def test_malformed_allow_list_entries_allow_nothing(self) -> None:
+        opener = FakeOpener(FakeOutline())
+        bad = (
+            "203.0.113.9:",
+            "203.0.113.9:\u00b2",  # 윗첨자 2는 isdigit()이 참이지만 포트가 아니다
+            "203.0.113.9:\u0663\u0660",  # 아랍 인도 숫자
+            "203.0.113.9:0",
+            "203.0.113.9:99999",
+            "[2001:db8::1]:",
+            "[2001:db8::1",
+            "[2001:db8::1]3000",
+            "[2001:db8::1]:" + ":3000",  # 콜론 두 개(스캐너가 IPv6로 읽지 않게 이어 붙임)
+            "[2001:db8::1]:30x0",
+            "[]",
+            ":3000",
+        )
+        for entry in bad:
+            with self.subTest(entry=entry):
+                self.assertIsNone(_allowed_entry(entry))
+                for url in ("http://203.0.113.9:3000", "http://203.0.113.9", "http://[2001:db8::1]:3000"):
+                    with self.assertRaises(OutlineError):
+                        OutlineClient(url, TOKEN, allow_plaintext_hosts=[entry], opener=opener)
+        self.assertEqual(_allowed_entry("203.0.113.9:80"), ("203.0.113.9", 80))
+        self.assertEqual(_allowed_entry("[2001:0db8::1]:3000"), ("2001:db8::1", 3000))
+        self.assertEqual(_allowed_entry(" 2001:db8::1 "), ("2001:db8::1", None))
 
     def test_token_with_control_or_non_ascii_characters_is_refused_without_echo(self) -> None:
         for token in (TOKEN + "\nX-Inject: 1", TOKEN + "한글", TOKEN + " x", TOKEN + "\x7f"):
@@ -922,7 +948,8 @@ class CliTest(unittest.TestCase):
         ledger.write_text(ConfigTest._BASE + "docs: outline\n", encoding="utf-8")
         code, _, err = self.run_cli("doc", "list")
         self.assertEqual(code, 1)
-        self.assertIn("outline.collection", err)
+        self.assertIn("missing required key: outline.collection", err)
+        self.assertNotIn("docs: outline 설정이 필요함", err)  # 폴백 문구가 아니라 원래 오류여야 한다
         ledger.write_text(ConfigTest._BASE + "docs: wiki\n", encoding="utf-8")
         code, _, err = self.run_cli("doc", "list")
         self.assertEqual(code, 1)
