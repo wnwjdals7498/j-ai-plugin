@@ -19,7 +19,7 @@ from .guard_shell import normalize
 from .guard_types import ALLOW, DENY, ESCALATE, Context, deny
 from .plan_docs import INPUT_DIR
 from .queue_daemon import DaemonQueue
-from .queue_ops import DAEMON, HUMAN_PREFIX
+from .queue_ops import DAEMON, FLOW_PREFIX, HUMAN_PREFIX
 
 Outcome = namedtuple('Outcome', 'code stdout stderr')
 
@@ -205,6 +205,29 @@ def _closed(task, worker):
     return None
 
 
+def own_flow_reads(env, task, queue):
+    """서브가 큐 폴더 안에서 읽어도 되는 것: (파일 목록, 폴더 목록). 지시문이 가리키는 문서뿐이다.
+
+    - 내 세션의 지시문 `runs/<HFLOW_SESSION>/prompt.md`(herdr 백엔드는 이 파일을 읽으라고 지시한다)
+    - 내 작업의 보존 문서 폴더 `artifacts/<작업>/files/`(결정 문서·인계 노트·지난 로그)
+    - 내 작업 명세가 큐 폴더의 제안 사본(`@flow/proposals/...`)이면 그 파일
+    다른 세션·작업, DB, 보고서, 데몬 로그는 들어 있지 않다. 쓰기는 이 목록과 무관하게 막힌다.
+    """
+    flow = Path(queue.flow)
+    files, dirs = [], []
+    session = env.get('HFLOW_SESSION')
+    if session and SESSION_RE.match(session):
+        files.append(str(flow / context.RUNS_DIR / session / 'prompt.md'))
+    dirs.append(str(flow / 'artifacts' / task['task_id'] / 'files'))
+    spec = task.get('spec_path')
+    if isinstance(spec, str) and spec.startswith(FLOW_PREFIX):
+        proposals = os.path.realpath(str(flow / 'proposals'))
+        target = os.path.realpath(str(queue.spec_file(spec)))
+        if os.path.normcase(target).startswith(os.path.normcase(proposals) + os.sep):
+            files.append(str(queue.spec_file(spec)))
+    return tuple(files), tuple(dirs)
+
+
 def build_context(payload, env, queue, host, cwd):
     task_id = env['HFLOW_TASK']
     task = queue.task(task_id)
@@ -212,12 +235,14 @@ def build_context(payload, env, queue, host, cwd):
         return None, task
     flow = Path(queue.flow)
     roots = (str(flow.parent),) if flow.name == db.DIR_NAME else ()
+    own_files, own_dirs = own_flow_reads(env, task, queue)
     ctx = Context(
         task_id=task_id, worktree=str(queue.root), scope=tuple(task['target_scope']), task_type=task['type'],
         acceptance=task.get('acceptance'), repo_roots=roots, flow_dir=str(flow),
         bulk_threshold=int(queue.params['BULK_DELETE_THRESHOLD']), cwd=cwd or str(queue.root),
         shell='both' if host == 'codex' else 'auto',
-        trusted_pythons=tuple(p for p in (env.get('HFLOW_PYTHON'), env.get('CLAUDE_PLUGIN_OPTION_PYTHON_PATH')) if p))
+        trusted_pythons=tuple(p for p in (env.get('HFLOW_PYTHON'), env.get('CLAUDE_PLUGIN_OPTION_PYTHON_PATH')) if p),
+        own_files=own_files, own_dirs=own_dirs)
     return ctx, task
 
 

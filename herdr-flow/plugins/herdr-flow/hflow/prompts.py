@@ -43,6 +43,13 @@ def preserved(queue, task_id, rel):
     return str(path) if path.is_file() else None
 
 
+def spec_location(queue, spec_path):
+    """명세 경로 표시. 큐 폴더 사본(`@flow/...`)은 서브가 열 수 있는 실제 경로로 바꾼다."""
+    if spec_path and spec_path.startswith('@flow/'):
+        return str(queue.spec_file(spec_path))
+    return spec_path
+
+
 def sub_prompt(queue, task, info, hflow, marker):
     """서브 세션 지시문. `info`는 `Worktrees.add`의 결과, `hflow`는 hflow 실행 명령 문자열, `marker`는 완료 표지 문장."""
     tid = task['task_id']
@@ -54,7 +61,7 @@ def sub_prompt(queue, task, info, hflow, marker):
         '',
         '- hflow 명령: `%s` (아래 `Q`는 `%s queue`)' % (hflow, hflow),
         '- 작업 폴더(현재 폴더, 이 작업만의 git worktree): `%s`' % info['path'],
-        '- 명세: `%s`' % (info.get('spec_file') or task['spec_path']),
+        '- 명세: `%s`' % (info.get('spec_file') or spec_location(queue, task['spec_path'])),
         '- 수정해도 되는 범위(target_scope): %s' % ', '.join('`%s`' % p for p in task['target_scope']),
         '- 문서(로그·인계 노트·결정 문서)는 `.hflow/` 아래에 쓴다. git이 이 폴더를 무시한다.',
     ]

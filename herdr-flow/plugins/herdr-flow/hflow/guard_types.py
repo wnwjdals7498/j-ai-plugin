@@ -73,6 +73,8 @@ class Context:
     max_glob: int = 2000
     max_search: int = 20000      # 재귀 검색을 자동 허용할 때 살펴보는 파일 수 상한
     trusted_pythons: Tuple[str, ...] = ()  # hflow를 부를 수 있는 Python 경로(훅의 설정값)
+    own_files: Tuple[str, ...] = ()        # 큐 폴더 안에서 읽어도 되는 파일(내 세션의 지시문, 내 작업 명세의 제안 사본). 읽기 전용
+    own_dirs: Tuple[str, ...] = ()         # 큐 폴더 안에서 읽어도 되는 폴더(내 작업의 보존 문서). 읽기 전용
 
 
 class Access:
@@ -101,6 +103,26 @@ class Access:
         flow = gp.real(self.mod.normpath(self.ctx.flow_dir), self.flavor)
         return gp.contains(flow, path, self.flavor)
 
+    def _own_flow_read(self, path, glob=False):
+        """큐 폴더 안의 경로를 이 세션이 읽어도 되는가. 지시문이 읽으라고 하는 문서뿐이다(내 세션·내 작업의 것, 읽기만).
+
+        `path`는 이미 실제 경로(링크·`..` 해소)다. 와일드카드는 범위를 확정할 수 없어 허용하지 않는다.
+        폴더 안에서도 `.git`·비밀 이름·중첩된 큐 폴더는 거부한다.
+        """
+        if glob:
+            return False
+        norm = os.path.normcase(os.path.normpath(path))
+        for item in self.ctx.own_files:
+            if norm == os.path.normcase(os.path.normpath(gp.real(self.mod.normpath(item), self.flavor))):
+                return True
+        for item in self.ctx.own_dirs:
+            base = gp.real(self.mod.normpath(item), self.flavor)
+            if gp.contains(base, path, self.flavor) and norm != os.path.normcase(os.path.normpath(base)):
+                rel = self.mod.relpath(path, base)
+                if gp.protected_kind(gp.parts_lower(rel)) is None:
+                    return True
+        return False
+
     def _in_repo_roots(self, path):
         for root in self.ctx.repo_roots:
             if gp.contains(gp.real(self.mod.normpath(root), self.flavor), path, self.flavor):
@@ -125,6 +147,8 @@ class Access:
         kind = gp.protected_kind(parts, self._flow_hit(r.path))
         label = {'queue': '큐 폴더(.herdr-flow)', 'git': '.git 내부', 'secret': '비밀 경로',
                  'hookcfg': '훅·설정 파일'}
+        if kind == 'queue' and op == 'read' and self._own_flow_read(r.path, glob):
+            return allow('내 세션·작업의 큐 폴더 문서 읽기', 'own_flow_doc')
         if kind in ('queue', 'git', 'secret'):
             return deny('%s 접근: %s' % (label[kind], shown), kind)
         if kind == 'hookcfg' and op != 'read':
