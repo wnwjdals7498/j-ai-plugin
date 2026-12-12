@@ -85,6 +85,15 @@ class GlobTest(Base):
         for command in ('rm -rf src/**', 'rm src/bulk/**/*', 'rm -rf src/**/**'):
             self.assertEqual(self.decide('Bash', command=command).rule, 'bulk_delete', command)
 
+    def test_recursive_glob_with_a_name_pattern_is_still_counted(self):
+        for command in ('rm src/**/*.txt', 'rm -f src/**/f*', 'rm src/bulk/**/**/*.txt'):
+            self.assertEqual(self.decide('Bash', command=command).rule, 'bulk_delete', command)
+        self.assertEqual(self.decide('Bash', command='rm src/**/nothing*').rule, 'glob_write')
+
+    def test_glob_cut_short_is_not_treated_as_the_whole_list(self):
+        v = self.decide('Bash', self.context(max_glob=3, bulk_threshold=50), command='rm src/bulk/*.txt')
+        self.assertEqual((v.kind, v.rule), ('escalate', 'glob_write'))
+
     def test_same_file_twice_counts_once(self):
         ctx = self.context(bulk_threshold=3)
         v = self.decide('Bash', ctx, command='rm src/a.py src/a.py; rm src/a.py src/*.py')

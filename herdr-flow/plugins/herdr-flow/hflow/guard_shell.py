@@ -516,14 +516,14 @@ def _recursive(flags, dialect):
     return False
 
 
-def _whole_tree(pattern):
-    """`a/b/**`·`a/**/*`처럼 앞부분 아래 전부를 뜻하면 그 앞부분, 아니면 None."""
-    parts = pattern.replace('\\', '/').split('/')
+def _glob_scope(pattern):
+    """글롭을 (와일드카드 앞의 폴더, 마지막 조각 패턴)으로 가른다. 와일드카드가 없으면 None."""
+    parts = [p for p in pattern.replace('\\', '/').split('/')]
     for index, part in enumerate(parts):
         if any(c in part for c in gp.GLOB_CHARS):
-            if all(rest in ('*', '**', '') for rest in parts[index:]):
-                return '/'.join(parts[:index]) or '.'
-            return None
+            prefix = '/'.join(parts[:index]) or ('/' if index else '.')
+            last = next(p for p in reversed(parts) if p)
+            return prefix, '*' if last == '**' else last
     return None
 
 
@@ -549,9 +549,9 @@ def _check_rm(args, access, dialect):
             found = access.glob_matches(word.text)
             if found is None:
                 verdicts.append(_cls(access, word.text, 'delete', glob=True))
-                whole = _whole_tree(word.text)
-                if whole is not None:   # 폴더 아래 전부를 뜻하는 패턴은 풀지 않고도 파일 수를 셀 수 있다
-                    access.deleted |= access.files_under([whole], True)
+                scope = _glob_scope(word.text)
+                if scope:   # 풀지 않는 패턴도 그 폴더 아래에서 이름이 맞는 파일 수는 셀 수 있다(대량 삭제 판정용)
+                    access.deleted |= access.files_under([scope[0]], True, name=scope[1])
                 continue
             targets.extend(found)
         else:

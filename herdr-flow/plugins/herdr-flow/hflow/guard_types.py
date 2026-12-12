@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import glob as glob_mod
+import fnmatch
 import os
 import time
 from collections import namedtuple
@@ -187,12 +188,16 @@ class Access:
                 seen.add(path)
                 found.append(path)
             if len(found) >= self.ctx.max_glob or time.monotonic() > deadline:
-                break
+                return None   # 일부만 본 목록을 전부로 여기지 않는다
         return found
 
-    def files_under(self, targets, recursive):
-        """삭제 대상에 걸리는 파일 경로 집합(디렉터리는 recursive일 때 안의 파일까지). 상한 `max_glob`에서 멈춘다."""
+    def files_under(self, targets, recursive, name=None):
+        """삭제 대상에 걸리는 파일 경로 집합(디렉터리는 recursive일 때 안의 파일까지). 상한 `max_glob`·시간 상한에서 멈춘다.
+
+        `name`을 주면 폴더 아래에서 파일 이름이 그 패턴에 맞는 것만(풀지 않는 글롭의 삭제 수를 넉넉하게 센다).
+        """
         found = set()
+        deadline = time.monotonic() + GLOB_SECONDS
 
         def add(path):
             found.add(os.path.normcase(os.path.abspath(path)))
@@ -208,7 +213,9 @@ class Access:
                     add(text)
                     continue
                 for root, _dirs, files in os.walk(text):
-                    if any(add(os.path.join(root, name)) for name in files):
+                    if any(add(os.path.join(root, f)) for f in files if name is None or fnmatch.fnmatch(f, name)):
+                        return found
+                    if time.monotonic() > deadline:
                         return found
             elif os.path.lexists(text):
                 add(text)
