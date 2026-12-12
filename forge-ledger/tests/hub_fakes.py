@@ -17,6 +17,7 @@ class FakeGiteaServer:
         self.issues: list[dict[str, Any]] = []
         self.pulls: list[dict[str, Any]] = []
         self.runs: list[dict[str, Any]] = []
+        self.commits: list[dict[str, Any]] = []
         self.status_queue: list[int] = []
         self.redirect_location = ""
         self.requests: list[tuple[str, str, dict[str, str]]] = []
@@ -75,6 +76,14 @@ class FakeGiteaServer:
                     if rest == ["pulls"]:
                         self._send_page(owner.pulls, query)
                         return
+                    if rest == ["commits"]:
+                        self._send_page(owner.commits, query)
+                        return
+                    if len(rest) == 3 and rest[:2] == ["git", "commits"]:
+                        found = [c for c in owner.commits if c.get("sha") == rest[2]]
+                        if found:
+                            self._send_json(200, found[0])
+                            return
                     if rest == ["actions", "runs"]:
                         limit = int(query.get("limit", ["50"])[0])
                         total = len(owner.runs)

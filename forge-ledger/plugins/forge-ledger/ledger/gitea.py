@@ -10,7 +10,19 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
-from ledger.adapters import IssueInfo, PullInfo, RepoInfo, RunInfo, parse_run_path, to_utc_iso
+from ledger.adapters import (
+    COMMIT_PAGE_SIZE,
+    DEFAULT_MAX_COMMIT_PAGES,
+    CommitInfo,
+    CommitList,
+    IssueInfo,
+    PullInfo,
+    RepoInfo,
+    RunInfo,
+    parse_run_path,
+    to_utc_iso,
+    walk_commit_pages,
+)
 from ledger.ratelimit import RateLimiter
 from ledger.forge_http import ForgeHTTP
 from ledger.secrets import find_secrets
@@ -105,6 +117,25 @@ def _pull_info(data: dict[str, Any]) -> PullInfo:
         title=_text(data, "title"),
         draft=bool(data.get("draft")),
         created_at=_time(data, "created_at"),
+        body=_text(data, "body"),
+    )
+
+
+def _commit_info(data: dict[str, Any]) -> CommitInfo:
+    sha = _text(data, "sha")
+    if not sha:
+        raise GiteaError(_FORMAT_ERROR)
+    detail = data.get("commit")
+    commit = _object(detail) if detail is not None else {}
+    author = commit.get("author")
+    author_data = _object(author) if author is not None else {}
+    return CommitInfo(
+        sha=sha,
+        message=_text(commit, "message"),
+        author=_text(author_data, "name"),
+        authored_at=_time(author_data, "date"),
+        parents=tuple(_text(parent, "sha") for parent in _objects(data.get("parents"))),
+        url=_text(data, "html_url"),
     )
 
 
@@ -217,3 +248,39 @@ class GiteaClient(ForgeHTTP):
     def list_runs(self, owner: str, name: str, limit: int = 50) -> list[RunInfo]:
         data, _ = self._get(f"{self._repo_path(owner, name)}/actions/runs", {"limit": str(limit)})
         return [_run_info(d) for d in _objects(_object(data).get("workflow_runs"))]
+
+    def list_default_branch_commits(
+        self, owner: str, name: str, since_sha: str = "", max_pages: int = DEFAULT_MAX_COMMIT_PAGES
+    ) -> CommitList:
+        repo, _ = self._get(self._repo_path(owner, name))
+        repo_data = _object(repo)
+        branch = _text(repo_data, "default_branch")
+        if repo_data.get("empty") is True or not branch:
+            return CommitList()
+        path = f"{self._repo_path(owner, name)}/commits"
+        fetched = 0
+
+        def fetch_page(page: int) -> tuple[list[CommitInfo], bool]:
+            nonlocal fetched
+            query = {
+                "sha": branch,
+                "stat": "false",
+                "verification": "false",
+                "files": "false",
+                "page": str(page),
+                "limit": str(COMMIT_PAGE_SIZE),
+            }
+            data, total = self._get(path, query)
+            batch = [_commit_info(d) for d in _objects(data)]
+            fetched += len(batch)
+            if len(batch) < COMMIT_PAGE_SIZE:
+                return batch, False
+            if total is not None and total.isdecimal():
+                return batch, fetched < int(total)
+            return batch, True
+
+        return walk_commit_pages(fetch_page, since_sha, max_pages)
+
+    def get_commit(self, owner: str, name: str, sha: str) -> CommitInfo:
+        data, _ = self._get(f"{self._repo_path(owner, name)}/git/commits/{_seg(sha)}")
+        return _commit_info(_object(data))
