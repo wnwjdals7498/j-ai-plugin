@@ -1,0 +1,207 @@
+"""데몬 전용 큐 동작. CLI(`hflow queue`)에는 없고 5단계 제어 데몬(과 3·4단계 코드)이 라이브러리로 부른다.
+
+리스 획득·연장·만료 회수, DONE 판정, 실패 분류, 백오프 후 PENDING 복귀, MAX_ATTEMPTS·MAX_HANDOFFS 처리,
+선행 실패 후속 목록, 취소 연쇄, L1 훅의 권한 요청과 일회성 허용 소비.
+모든 메서드가 쓰기 트랜잭션(BEGIN IMMEDIATE) 안에서 상태를 다시 확인하므로 여러 프로세스가 동시에 불러도 안전하다.
+"""
+from __future__ import annotations
+
+import json
+
+from . import db, scope as scope_mod
+from .queue_ops import DAEMON, ERROR_CODES, PATH_ACTIONS, Queue, TransitionError, ValidationError
+
+
+class LeaseError(TransitionError):
+    """리스를 잡지 못했다(이미 다른 작업자가 잡았거나 실행 가능 상태가 아님)."""
+
+
+class DaemonQueue(Queue):
+    # ---- 리스 ---------------------------------------------------------------
+
+    def acquire_lease(self, task_id, worker_id):
+        """PENDING -> IN_PROGRESS. 실행 가능 상태일 때만 성공한다. 실패하면 LeaseError."""
+        if not worker_id:
+            raise ValidationError('WORKER_REQUIRED', 'worker_id가 필요하다')
+        with self.txn():
+            task = self._get(task_id)
+            if task['status'] != 'PENDING':
+                raise LeaseError('NOT_PENDING', '%s는 PENDING이 아니다(%s)' % (task_id, task['status']))
+            info = self.derived().get(task_id)
+            if info is None or info['state'] != 'READY':
+                raise LeaseError('NOT_READY', '%s는 실행 가능 상태가 아니다: %s' % (task_id, ','.join(info['reasons']) if info else '?'))
+            return self._lease(task, worker_id)
+
+    def _lease(self, task, worker_id):
+        stamp = self.now()
+        # CONTEXT_HANDOFF 뒤 재개는 같은 시도의 연장이라 attempt를 올리지 않는다.
+        resume = task['error_code'] == 'CONTEXT_HANDOFF' and task['handoff_count'] > 0
+        fields = {'worker_id': worker_id, 'lease_expires_at': db.add_seconds(stamp, self.params['LEASE_TTL']),
+                  'attempt': task['attempt'] if resume else task['attempt'] + 1, 'next_attempt_at': None,
+                  'report_kind': None, 'report_at': None}
+        result = self.move(task['task_id'], 'IN_PROGRESS', DAEMON, fields,
+                           {'worker': worker_id, 'attempt': fields['attempt'], 'lease_expires_at': fields['lease_expires_at'],
+                            'resume': resume})
+        return result
+
+    def claim_next(self, worker_id):
+        """실행 가능한 작업 중 우선순위가 가장 높은 것의 리스를 잡는다. 없으면 None."""
+        with self.txn():
+            ready = self.ready_tasks(limit=1)
+            return self._lease(ready[0], worker_id) if ready else None
+
+    def extend_lease(self, task_id, worker_id):
+        """출력 활동이 있을 때마다 데몬이 부른다. 새 만료 시각을 돌려준다(events에는 남기지 않는다)."""
+        with self.txn():
+            task = self._get(task_id)
+            if task['status'] != 'IN_PROGRESS' or task['worker_id'] != worker_id:
+                raise LeaseError('LEASE_LOST', '%s의 리스를 잃었다(%s, %s)' % (task_id, task['status'], task['worker_id']))
+            expires = db.add_seconds(self.now(), self.params['LEASE_TTL'])
+            self.conn.execute('UPDATE tasks SET lease_expires_at = ? WHERE task_id = ?', (expires, task_id))
+            return expires
+
+    def reclaim_expired(self):
+        """리스가 만료된 IN_PROGRESS를 FAILED_RETRYABLE(TIMEOUT)로 회수한다. 회수한 task_id 목록."""
+        stamp = self.now()
+        reclaimed = []
+        with self.txn():
+            rows = self.conn.execute(
+                "SELECT task_id FROM tasks WHERE status = 'IN_PROGRESS' AND lease_expires_at IS NOT NULL "
+                "AND lease_expires_at <= ? ORDER BY task_id", (stamp,)).fetchall()
+            for row in rows:
+                self.fail_task(row['task_id'], 'TIMEOUT', summary='리스 만료로 회수', extra={'lease_expired': True})
+                reclaimed.append(row['task_id'])
+        return reclaimed
+
+    # ---- 종료 판정 ----------------------------------------------------------
+
+    def mark_done(self, task_id, *, outputs=None):
+        """병합 관문을 통과한 작업을 DONE으로. 차단이 풀려 실행 가능해진 후속 작업을 'unblocked'로 알린다."""
+        with self.txn():
+            fields = {'error_code': None, 'next_attempt_at': None}
+            if outputs is not None:
+                fields['outputs'] = json.dumps(list(outputs), ensure_ascii=False, separators=(',', ':'))
+            result = self.move(task_id, 'DONE', DAEMON, fields)
+            states = self.derived()
+            result['unblocked'] = sorted(t for t, info in states.items()
+                                         if info['state'] == 'READY' and task_id in self._task_deps(t))
+            return result
+
+    def _task_deps(self, task_id):
+        return [r[0] for r in self.conn.execute('SELECT depends_on FROM task_deps WHERE task_id = ?', (task_id,))]
+
+    def fail_task(self, task_id, code, *, summary=None, log=None, retryable=None, extra=None):
+        """데몬이 기록하는 실패(IN_PROGRESS -> FAILED_*). retryable이 None이면 4.6 분류와 반복 규칙으로 정한다."""
+        if code not in ERROR_CODES:
+            raise ValidationError('BAD_CODE', '알 수 없는 error_code: %s' % code)
+        summary = summary or code
+        return self._fail(task_id, code=code, retryable=retryable, summary=summary[:self.params['SUMMARY_MAX']], log=log,
+                          actor=DAEMON, extra=extra)
+
+    def settle_retryable(self):
+        """FAILED_RETRYABLE를 정리한다: 횟수 초과·인계 초과는 FAILED_FATAL, 백오프가 끝난 것은 PENDING.
+
+        돌려주는 값: {'pending': [...], 'fatal': [...]}.
+        """
+        stamp = self.now()
+        pending, fatal = [], []
+        with self.txn():
+            rows = self.conn.execute("SELECT * FROM tasks WHERE status = 'FAILED_RETRYABLE' ORDER BY updated_at, task_id").fetchall()
+            for row in rows:
+                task = dict(row)
+                handoff = task['error_code'] == 'CONTEXT_HANDOFF'
+                if handoff and task['handoff_count'] > self.params['MAX_HANDOFFS']:
+                    self.move(task['task_id'], 'FAILED_FATAL', DAEMON,
+                              {'error_code': 'TASK_TOO_LARGE', 'summary': '인계 한도 초과: 재분할 필요'}, {'handoffs': task['handoff_count']})
+                    fatal.append(task['task_id'])
+                elif not handoff and task['attempt'] >= task['max_attempts']:
+                    self.move(task['task_id'], 'FAILED_FATAL', DAEMON, None, {'retries_exhausted': True})
+                    fatal.append(task['task_id'])
+                elif not task['next_attempt_at'] or task['next_attempt_at'] <= stamp:
+                    self.move(task['task_id'], 'PENDING', DAEMON, None, {'retry': True})
+                    pending.append(task['task_id'])
+        return {'pending': pending, 'fatal': fatal}
+
+    # ---- 실패 전파·취소 연쇄 --------------------------------------------------
+
+    def failed_dependents(self, task_id):
+        """FAILED_FATAL·NEEDS_HUMAN 작업에 직간접으로 의존하는 미완료 작업 목록(DEPENDENCY_FAILED 이벤트 내용)."""
+        return self.dependents(task_id)
+
+    def cancel_cascade(self, task_id, reason=None):
+        """CANCELLED된 작업의 후속(PENDING)을 모두 취소한다. 취소한 task_id 목록. 각 취소를 events에 남긴다."""
+        cancelled = []
+        with self.txn():
+            if self._get(task_id)['status'] != 'CANCELLED':
+                raise TransitionError('NOT_CANCELLED', '%s는 CANCELLED가 아니다' % task_id)
+            for dep in self.dependents(task_id):
+                if dep['status'] == 'PENDING':
+                    self.move(dep['task_id'], 'CANCELLED', DAEMON, None, {'cascade_from': task_id, 'reason': reason or '선행 작업 취소'})
+                    cancelled.append(dep['task_id'])
+        return cancelled
+
+    def cascade_cancelled(self):
+        """CANCELLED 작업 전체에 대해 연쇄 취소를 적용한다(데몬 루프용). 취소한 task_id 목록."""
+        done = []
+        with self.txn():
+            for row in self.conn.execute("SELECT task_id FROM tasks WHERE status = 'CANCELLED' ORDER BY task_id").fetchall():
+                done.extend(self.cancel_cascade(row['task_id']))
+        return done
+
+    # ---- 신호 보조 ----------------------------------------------------------
+
+    def is_drained(self):
+        """QUEUE_DRAINED 조건: 실행 가능·진행 중·재시도 대기·백오프 대기 작업이 없고 작업이 하나 이상 있다."""
+        with self.txn():
+            if not self.conn.execute('SELECT 1 FROM tasks LIMIT 1').fetchone():
+                return False
+            if self.conn.execute("SELECT 1 FROM tasks WHERE status IN ('IN_PROGRESS','FAILED_RETRYABLE') LIMIT 1").fetchone():
+                return False
+            return not any(info['state'] == 'READY' or 'BACKOFF' in info['reasons'] for info in self.derived().values())
+
+    def proposals_pending(self):
+        """열린 제안 수가 PROPOSAL_BATCH 이상인가."""
+        return len(self.proposals('OPEN')) >= self.params['PROPOSAL_BATCH']
+
+    def receive_human_decision(self, task_id, decision):
+        """사용자 결정을 NEEDS_HUMAN 작업에 기록하고 HUMAN_DECISION_RECEIVED 이벤트를 남긴다(상태는 그대로)."""
+        text = self._text(decision, 'decision', 500)
+        with self.txn():
+            task = self._get(task_id)
+            if task['status'] != 'NEEDS_HUMAN':
+                raise TransitionError('NOT_NEEDS_HUMAN', '%s는 NEEDS_HUMAN이 아니다(%s)' % (task_id, task['status']))
+            self.conn.execute('UPDATE tasks SET human_decision = ?, updated_at = ? WHERE task_id = ?', (text, self.now(), task_id))
+            self._emit(DAEMON, 'HUMAN_DECISION_RECEIVED', task_id, {'decision': text})
+
+    # ---- L1 훅: 권한 요청과 일회성 허용 --------------------------------------
+
+    def request_permission(self, task_id, *, action, target, reason=None):
+        """L1이 판정하지 못한 호출을 L2(메인)로 올린다. REQ id를 돌려주고 PERMISSION_ESCALATED 이벤트를 남긴다."""
+        with self.txn():
+            self._get(task_id)
+            req_id = db.next_id(self.conn, 'REQ')
+            self.conn.execute(
+                "INSERT INTO permission_requests(req_id, task_id, action, target, reason, status, created_at) VALUES (?,?,?,?,?,'OPEN',?)",
+                (req_id, task_id, str(action), str(target), reason, self.now()))
+            self._emit(DAEMON, 'PERMISSION_ESCALATED', task_id, {'req_id': req_id, 'action': str(action), 'target': str(target)})
+            return req_id
+
+    def consume_permit(self, task_id, *, action, target):
+        """허용 토큰이 있으면 1회 소비하고 token_id를 돌려준다. 없으면 None(= 허용 아님).
+
+        경로 작업(read/write/edit/delete)은 범위 glob에, 그 밖(명령 등)은 문자열 완전 일치에 맞아야 한다.
+        """
+        stamp = self.now()
+        with self.txn():
+            rows = self.conn.execute(
+                'SELECT * FROM permit_tokens WHERE task_id = ? AND action = ? AND uses_left > 0 AND expires_at > ? ORDER BY token_id',
+                (task_id, str(action), stamp)).fetchall()
+            for row in rows:
+                items = json.loads(row['scope'])
+                hit = scope_mod.in_scope(target, items) if action in PATH_ACTIONS else str(target) in items
+                if hit:
+                    self.conn.execute('UPDATE permit_tokens SET uses_left = uses_left - 1, used_at = ? WHERE token_id = ? AND uses_left > 0',
+                                      (stamp, row['token_id']))
+                    self._emit(DAEMON, 'permit_used', task_id, {'token_id': row['token_id'], 'req_id': row['req_id'], 'target': str(target)})
+                    return row['token_id']
+        return None
