@@ -74,7 +74,6 @@ class GuardCase(unittest.TestCase):
         (self.wt / 'src' / 'a.py').write_text('print(1)\n', encoding='utf-8')
         (self.wt / 'docs' / 'x.md').write_text('x\n', encoding='utf-8')
         (self.wt / '.git').write_text('gitdir: elsewhere\n', encoding='utf-8')
-        (self.wt / '.env').write_text('A=1\n', encoding='utf-8')
         bulk = self.wt / 'src' / 'bulk'
         bulk.mkdir()
         for i in range(25):

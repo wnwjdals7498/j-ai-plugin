@@ -611,42 +611,42 @@
   "expect": "allow"
  },
  {
-  "name": "bash allow: git add all",
+  "name": "bash escalate: git add all",
   "tool": "Bash",
   "input": {
    "command": "git add -A"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: git commit",
+  "name": "bash escalate: git commit",
   "tool": "Bash",
   "input": {
    "command": "git commit -m \"fix: x\""
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: git commit message with .git word",
+  "name": "bash escalate: git commit message with .git word",
   "tool": "Bash",
   "input": {
    "command": "git commit -am \"fix .git handling\""
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: add and commit chain",
+  "name": "bash escalate: add and commit chain",
   "tool": "Bash",
   "input": {
    "command": "git add src/a.py && git commit -m \"x\""
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
   "name": "bash allow: hflow finish",
   "tool": "Bash",
   "input": {
-   "command": "hflow queue finish T-1 --summary \"done\""
+   "command": "python \"{PLUGIN_FWD}/scripts/hflow.py\" queue finish T-1 --summary \"done\""
   },
   "expect": "allow"
  },
@@ -654,17 +654,17 @@
   "name": "bash allow: hflow via python script",
   "tool": "Bash",
   "input": {
-   "command": "python {PLUGIN}/scripts/hflow.py queue show T-1"
+   "command": "python \"{PLUGIN_FWD}/scripts/hflow.py\" queue show T-1"
   },
   "expect": "allow"
  },
  {
-  "name": "bash allow: hflow fail",
+  "name": "bash escalate: hflow fail",
   "tool": "Bash",
   "input": {
    "command": "hflow queue fail T-1 --code TOOL_ERROR --summary x"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
   "name": "bash allow: echo",
@@ -675,36 +675,36 @@
   "expect": "allow"
  },
  {
-  "name": "bash allow: find",
+  "name": "bash escalate: find",
   "tool": "Bash",
   "input": {
    "command": "find src -name \"*.py\""
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: mkdir",
+  "name": "bash escalate: mkdir",
   "tool": "Bash",
   "input": {
    "command": "mkdir -p src/new"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: rm one",
+  "name": "bash escalate: rm one",
   "tool": "Bash",
   "input": {
    "command": "rm src/a.py"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: cd src",
+  "name": "bash escalate: cd src",
   "tool": "Bash",
   "input": {
    "command": "cd src"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
   "name": "bash allow: acceptance exact",
@@ -715,20 +715,20 @@
   "expect": "allow"
  },
  {
-  "name": "bash allow: acceptance extra spaces",
+  "name": "bash escalate: acceptance extra spaces",
   "tool": "Bash",
   "input": {
    "command": "python  -m unittest   discover -s tests"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: bash -lc wrapper",
+  "name": "bash escalate: bash -lc wrapper",
   "tool": "Bash",
   "input": {
    "command": "bash -lc \"git status\""
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
   "name": "bash allow: git branch list",
@@ -747,52 +747,52 @@
   "expect": "allow"
  },
  {
-  "name": "bash allow: touch in scope",
+  "name": "bash escalate: touch in scope",
   "tool": "Bash",
   "input": {
    "command": "touch src/n.py"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: cp in scope",
+  "name": "bash escalate: cp in scope",
   "tool": "Bash",
   "input": {
    "command": "cp src/a.py src/b.py"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: mv in scope",
+  "name": "bash escalate: mv in scope",
   "tool": "Bash",
   "input": {
    "command": "mv src/a.py src/c.py"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: git rm in scope",
+  "name": "bash escalate: git rm in scope",
   "tool": "Bash",
   "input": {
    "command": "git rm src/a.py"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: git restore staged",
+  "name": "bash escalate: git restore staged",
   "tool": "Bash",
   "input": {
    "command": "git restore --staged src/a.py"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "bash allow: hflow help",
+  "name": "bash escalate: hflow help",
   "tool": "Bash",
   "input": {
    "command": "hflow --help"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
   "name": "bash allow: semicolon chain",
@@ -803,12 +803,12 @@
   "expect": "allow"
  },
  {
-  "name": "bash allow: wc glob",
+  "name": "bash escalate: wc glob",
   "tool": "Bash",
   "input": {
    "command": "wc -l src/*.py"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
   "name": "bash escalate: pytest runs arbitrary code",
@@ -1848,36 +1848,36 @@
   "expect": "allow"
  },
  {
-  "name": "ps allow: remove-item in scope",
+  "name": "ps escalate: remove-item in scope",
   "tool": "PowerShell",
   "input": {
    "command": "Remove-Item src\\a.py"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "ps allow: hflow finish",
+  "name": "ps escalate: hflow finish",
   "tool": "PowerShell",
   "input": {
    "command": "hflow queue finish T-1 --summary x"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "ps allow: pwsh -Command nested",
+  "name": "ps escalate: pwsh -Command nested",
   "tool": "PowerShell",
   "input": {
    "command": "pwsh -NoProfile -Command \"git status\""
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
-  "name": "ps allow: copy-item",
+  "name": "ps escalate: copy-item",
   "tool": "PowerShell",
   "input": {
    "command": "Copy-Item src/a.py src/b.py"
   },
-  "expect": "allow"
+  "expect": "escalate"
  },
  {
   "name": "ps escalate: variable",

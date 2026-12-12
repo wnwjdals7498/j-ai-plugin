@@ -15,13 +15,19 @@ from . import guard_paths as gp, guard_secrets
 from .guard_types import Access, allow, deny, escalate, worst
 
 Word = namedtuple('Word', 'text quoted glob')
-Parsed = namedtuple('Parsed', 'segments complex')
+Parsed = namedtuple('Parsed', 'segments complex joins escapes')  # joins: 토막 앞의 구분자('|' 또는 ';')
 
 MAX_COMMAND = 20000
 MAX_DEPTH = 3
 PROTECTED_ENV = re.compile(r'(?i)\b(?:HERDR_CREW_ROLE|HERDR_ENV|HFLOW_[A-Z0-9_]+)\b')
 PROTECTED_ENV_NAME = re.compile(r'(?i)^(?:HERDR_CREW_ROLE|HERDR_ENV|HFLOW_[A-Z0-9_]+)$')
 ASSIGNMENT = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*\+?=')
+# PowerShell이 ASCII 따옴표·대시·공백·줄바꿈과 똑같이 다루는 문자
+PS_LOOKALIKE = str.maketrans(dict(
+    [(chr(c), "'") for c in range(0x2018, 0x201C)] + [(chr(c), '"') for c in range(0x201C, 0x201F)] +
+    [(chr(c), '-') for c in range(0x2013, 0x2016)] +
+    [(chr(c), ' ') for c in [0x85, 0xA0, 0x1680, 0x202F, 0x205F, 0x3000] + list(range(0x2000, 0x200B))] +
+    [(chr(0x2028), '\n'), (chr(0x2029), '\n')]))
 
 NETWORK_CMDS = frozenset((
     'curl', 'wget', 'scp', 'sftp', 'ssh', 'rsync', 'nc', 'ncat', 'netcat', 'telnet', 'ftp', 'tftp', 'socat', 'nmap',
@@ -93,8 +99,9 @@ def tokenize(text, dialect):
     """셸 문자열을 구분자(; && || | 줄바꿈)로 나눈 단어 목록으로 만든다. 해석이 불확실한 구문은 complex 사유로 모은다."""
     ps = dialect == 'powershell'
     segments, current, buf = [], [], []
-    state = {'inword': False, 'quoted': False, 'glob': False}
+    state = {'inword': False, 'quoted': False, 'glob': False, 'join': ';', 'escapes': False}
     complex_reasons = []
+    joins = []
 
     def mark(reason):
         if reason not in complex_reasons:
@@ -106,11 +113,15 @@ def tokenize(text, dialect):
         del buf[:]
         state.update(inword=False, quoted=False, glob=False)
 
-    def cut():
+    def cut(join=';'):
         flush()
         if current:
             segments.append(list(current))
+            joins.append(state['join'])
             del current[:]
+            state['join'] = join
+        elif join == '|':
+            state['join'] = join
 
     def add(ch):
         buf.append(ch)
@@ -133,7 +144,9 @@ def tokenize(text, dialect):
         elif c == '|':
             if nxt == '|':
                 i += 1
-            cut()
+                cut()
+            else:
+                cut('|')
         elif c in '<>':
             mark('리다이렉션')
             cut()
@@ -153,6 +166,7 @@ def tokenize(text, dialect):
             mark('PowerShell 형식·인덱스([)')
             add(c)
         elif c == '\\' and not ps:
+            state['escapes'] = True
             if nxt in ('\n', '\r'):
                 mark('줄 이어쓰기')
                 i += 1
@@ -224,7 +238,7 @@ def tokenize(text, dialect):
             add(c)
         i += 1
     cut()
-    return Parsed(segments, complex_reasons)
+    return Parsed(segments, complex_reasons, joins, state['escapes'])
 
 
 # ---- 보조 ------------------------------------------------------------------
@@ -312,6 +326,23 @@ def _is_hflow(rest):
     return False, []
 
 
+def _pattern_index(words, dialect):
+    """검색 명령의 패턴 단어 위치(없으면 None). 패턴에 `.git`이 있어도 접근이 아니다."""
+    if not words or _canonical(words[0].text, dialect) != 'grep':
+        return None
+    for i, word in enumerate(words[1:], 1):
+        low = word.text.lower()
+        if dialect == 'powershell' and low == '-pattern':
+            return i + 1
+        if word.text in ('-e', '--regexp'):
+            return i + 1
+        if word.text in ('-f', '--file'):
+            return None
+        if not _is_option(word):
+            return i
+    return None
+
+
 def deny_scan(words, dialect):
     """명령 한 토막의 거부 규칙. 걸리면 deny 판정, 아니면 None."""
     texts = [w.text for w in words]
@@ -319,6 +350,8 @@ def deny_scan(words, dialect):
     first = positions[0][0] if positions else ''
     safe_output = _canonical(first, dialect) in OUTPUT_ONLY
     for name, ws in positions:
+        if dialect == 'powershell':
+            name = PS_ALIASES.get(name, name)  # `sls`는 배포 도구가 아니라 Select-String이다
         if name in NETWORK_CMDS:
             return deny('외부 전송·네트워크 명령(%s)' % name, 'network')
         if name in DEPLOY_CMDS:
@@ -347,7 +380,10 @@ def deny_scan(words, dialect):
         if text.lower().startswith('env:') and PROTECTED_ENV.search(text):
             return deny('세션 환경 변수(HERDR_CREW_ROLE·HFLOW_*) 변경·해제', 'env_tamper')
     if not safe_output:
-        for text in texts:
+        skip = _pattern_index(words, dialect)
+        for index, text in enumerate(texts):
+            if index == skip:
+                continue
             comps = [c.lower() for c in re.split(r'[\\/]+', text) if c]
             if gp.QUEUE_DIR in comps:
                 return deny('큐 폴더(.herdr-flow) 직접 접근', 'queue')
@@ -371,8 +407,10 @@ RAW_DENY = (
 )
 
 
-def raw_scan(text):
+def raw_scan(text, dialect='bash'):
     """해석이 불확실한 문자열에서 강한 신호만 찾는다."""
+    if dialect == 'powershell':
+        text = re.sub(r'(?i)(?<![\w.-])sls(?![\w.-])', 'select-string', text)
     for regex, reason, rule in RAW_DENY:
         if regex.search(text):
             return deny(reason, rule, human=(rule != 'main_only'))
@@ -472,7 +510,8 @@ def _check_rm(args, access, dialect):
             targets.append(word.text)
     for target in targets[:access.ctx.max_glob]:
         verdicts.append(_cls(access, target, 'delete'))
-    total = access.count(targets, recursive)
+    access.deleted += access.count(targets, recursive)
+    total = access.deleted
     if total >= access.ctx.bulk_threshold:
         verdicts.append(deny('파일 %d개 이상 삭제(기준 %d개)' % (total, access.ctx.bulk_threshold), 'bulk_delete'))
     result = worst(verdicts)
@@ -551,6 +590,12 @@ def _check_commit(rest, access):
     return worst(out) if out else allow('git commit', 'git_commit')
 
 
+def _rev_path(text):
+    """`<rev>:<path>`는 경로 부분만 판정한다(드라이브 문자 `C:`는 그대로)."""
+    rev, sep, path = text.partition(':')
+    return path if sep and len(rev) > 1 and path else text
+
+
 def _check_git(args, access):
     sub, rest, odd = _git_subcommand(args)
     if sub is None:
@@ -572,7 +617,7 @@ def _check_git(args, access):
             after_dd.append(word)
     if sub in GIT_READ:
         paths = [w for w in words if _looks_pathy(w.text)] + after_dd
-        out = [_cls(access, w.text, 'read', glob=w.glob) for w in paths]
+        out = [_cls(access, _rev_path(w.text), 'read', glob=w.glob) for w in paths]
         return worst(out) if out else allow('git 읽기', 'git_read')
     if sub == 'branch':
         if all(w.text in LIST_OPTS or w.text.startswith('--list') for w in flags) and not words:
@@ -727,23 +772,33 @@ def analyze_text(text, dialect, access, depth=0):
     if strong:
         return deny('명령에 비밀 값(%s)이 들어 있다' % ', '.join(strong), 'secret_content')
     ctx = access.ctx
-    if ctx.acceptance and normalize(text) == normalize(ctx.acceptance) and access.cwd_inside():
+    # 원문이 같아야 한다(앞뒤 공백만 무시). 공백·줄바꿈을 정리해 비교하면 한 줄 명령이 두 명령으로 바뀐 것도 같아진다.
+    if ctx.acceptance and text.strip() == ctx.acceptance.strip() and access.cwd_inside():
         return allow('등록된 acceptance 명령', 'acceptance')
+    if depth == 0:
+        access.deleted = 0
+    lookalike = []
+    if dialect == 'powershell':
+        plain = text.translate(PS_LOOKALIKE)
+        if plain != text:
+            lookalike.append('PowerShell이 따옴표·대시·공백으로 보는 유니코드 문자')
+            text = plain
     try:
         parsed = tokenize(text, dialect)
     except ShellParseError as exc:
-        raw = raw_scan(text)
+        raw = raw_scan(text, dialect)
         return raw or escalate('명령을 해석하지 못했다: %s' % exc, 'unparsed')
     verdicts = []
-    if parsed.complex:
-        verdicts.append(escalate('복합 구문이라 확정할 수 없다: ' + ', '.join(parsed.complex), 'complex'))
-        raw = raw_scan(text)
+    reasons = parsed.complex + lookalike
+    if reasons:
+        verdicts.append(escalate('복합 구문이라 확정할 수 없다: ' + ', '.join(reasons), 'complex'))
+        raw = raw_scan(text, dialect)
         if raw:
             verdicts.append(raw)
     verdicts += [analyze_segment(seg, dialect, access, depth) for seg in parsed.segments]
     if weak:
         verdicts.append(escalate('명령에 비밀 값처럼 보이는 내용이 있다(%s)' % ', '.join(weak), 'secret_weak'))
-    if not parsed.segments and not parsed.complex:
+    if not parsed.segments and not reasons:
         return allow('빈 명령', 'empty')
     result = worst(verdicts)
     if result.kind == 'allow' and not access.cwd_inside():

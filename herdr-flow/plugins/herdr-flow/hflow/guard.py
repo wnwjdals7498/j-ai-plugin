@@ -99,7 +99,8 @@ def build_context(payload, env, queue, host, cwd):
         task_id=task_id, worktree=str(queue.root), scope=tuple(task['target_scope']), task_type=task['type'],
         acceptance=task.get('acceptance'), repo_roots=roots, flow_dir=str(flow),
         bulk_threshold=int(queue.params['BULK_DELETE_THRESHOLD']), cwd=cwd or str(queue.root),
-        shell='both' if host == 'codex' else 'auto')
+        shell='both' if host == 'codex' else 'auto',
+        trusted_pythons=tuple(p for p in (env.get('HFLOW_PYTHON'), env.get('CLAUDE_PLUGIN_OPTION_PYTHON_PATH')) if p))
     return ctx, task
 
 

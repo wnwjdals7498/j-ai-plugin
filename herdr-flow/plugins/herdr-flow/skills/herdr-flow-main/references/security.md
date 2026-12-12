@@ -12,18 +12,39 @@
 
 | 판정 | 예 |
 | :--- | :--- |
-| 허용 | worktree 안 읽기, `target_scope` 안 쓰기·삭제, `.hflow/`(작업 문서) 쓰기, 원본 저장소 읽기, 허용 목록의 읽기 명령(`ls cat head tail wc grep find sort git status/diff/log …`), `git add`·`git commit`, `rm`·`cp`·`mv`·`mkdir`·`touch`(범위 안), 서브용 `hflow queue finish|fail|handoff|human|propose|show|path`, **작업에 등록된 `acceptance` 명령과 글자가 같은 명령** |
-| L2로 올림 | `target_scope` 밖(worktree 안) 수정·삭제, worktree 밖 읽기, 허용 목록에 없는 명령(`pytest`, `python`, `npm`, `pip install`, `make`, `sed -i` …), 복합 구문·치환·리다이렉션이 있는 셸 문자열, `git checkout/reset/stash/clean/branch <이름>`, `WebFetch`·`WebSearch`, 처음 보는 도구·MCP 도구, 비밀 값처럼 보이는 내용(JWT·`password=…`) |
-| 거부 → `NEEDS_HUMAN` | worktree 밖 쓰기·삭제(심볼릭 링크·`..`·Windows 8.3/대소문자/UNC/대체 스트림 포함), `BULK_DELETE_THRESHOLD`(20)개 이상 삭제, `git push`·배포·릴리스·패키지 게시, 네트워크 전송 명령(`curl wget ssh scp nc …`), 비밀 값 경로(`.env`·키·자격 증명)와 확실한 비밀 값 내용(토큰·개인 키), 큐 폴더 `.herdr-flow/`·`.git` 내부 접근, `HERDR_CREW_ROLE`·`HERDR_ENV`·`HFLOW_*` 환경 변수 변경·해제, 훅·설정 파일(`.claude/` `.codex/` `.gemini/` `.githooks/` `.mcp.json` …) 수정 |
-| 거부(사람 호출 없음) | 메인 전용 `hflow` 명령 호출(`queue add|permit|snapshot…`, `gate`, `worktree`, `crew`), 형식이 맞지 않는 입력 |
+| 허용(파일 도구) | worktree 안 읽기, `target_scope` 안 `Write`·`Edit`, `.hflow/`(작업 문서) 쓰기, 원본 저장소의 **파일 하나** 읽기, 작업 폴더 안 `Grep`·`Glob` |
+| 허용(셸) | 아래 "셸 자동 허용" 세 가지만 |
+| L2로 올림 | 그 밖의 모든 셸 명령(`git add`·`commit`, `rm`·`cp`·`mv`·`mkdir`·`touch`, `cd`, `find`, `sort`, `pytest`, `python`, `npm` …), 글롭·치환·리다이렉션·괄호·백슬래시가 있는 셸 문자열, `target_scope` 밖(worktree 안) 수정, worktree 밖 읽기, 작업 폴더 밖 폴더나 비밀 파일이 있는 폴더의 검색, `WebFetch`·`WebSearch`, 처음 보는 도구·MCP 도구, 비밀 값처럼 보이는 내용 |
+| 거부 → `NEEDS_HUMAN` | worktree 밖 쓰기·삭제(심볼릭 링크·`..`·Windows 8.3/대소문자/UNC/대체 스트림 포함), 한 호출에서 합쳐 `BULK_DELETE_THRESHOLD`(20)개 이상 삭제, `git push`·배포·릴리스·패키지 게시, 네트워크 전송 명령(`curl wget ssh scp nc …`), 비밀 값 경로(`.env`·키·자격 증명)와 확실한 비밀 값 내용, 큐 폴더 `.herdr-flow/`·`.git` 내부 접근, `HERDR_CREW_ROLE`·`HERDR_ENV`·`HFLOW_*` 환경 변수 변경·해제, 훅·설정 파일(`.claude/` `.codex/` `.gemini/` `.githooks/` `.mcp.json` …) 수정 |
+| 거부(사람 호출 없음) | 메인 전용 `hflow` 명령 호출(`queue add|permit|snapshot…`, `gate`, `worktree`, `crew`), 형식이 맞지 않는 입력, 종료 보고 뒤의 모든 도구 호출 |
 
-셸 명령은 **확실히 안전하다고 판정되는 것만 허용**한다. 복합 명령(`; && || |`)은 토막마다 판정해 가장 무거운 것을 따르고, 치환(`$()`·백틱·`$VAR`)·리다이렉션·괄호·`~`·모르는 명령은 올린다. `bash -lc "..."`·`powershell -Command`·인코딩된 PowerShell은 안쪽 문자열을 다시 판정한다. Bash·PowerShell을 둘 다 판정하며, Codex 호스트는 어느 셸인지 알 수 없어 두 방언 모두에서 안전해야 허용한다.
+## 셸 자동 허용
+
+셸 문자열 해석은 우회가 쉬우므로 거부에 걸리지 않았어도 **아래에 맞는 것만** 허용한다(`hflow/guard_allow.py`). 조금이라도 불확실하면 올린다.
+
+1. **acceptance**: 작업에 등록된 명령과 원문이 같은 것(앞뒤 공백만 무시. 공백·줄바꿈이 다르면 다른 명령이다).
+2. **서브용 hflow**: `python <플러그인>/scripts/hflow.py queue finish|fail|handoff|human|propose|show|path …`(또는 플러그인 `bin/hflow`의 전체 경로). 스크립트 경로를 `realpath`로 비교한다. 맨이름 `hflow`, `python -m hflow`, 다른 위치의 `hflow.py`는 올린다. 지시문에 적힌 명령을 그대로 쓰면 된다.
+3. **작은 읽기 명령**: 경로 없는 이름만(`./cat`·`cat.cmd`는 아니다).
+   - Bash: `ls cat head tail wc grep pwd echo true false`, `git status|diff|log|show|ls-files|rev-parse`, `git branch`(목록만).
+   - PowerShell: `Get-Content Get-ChildItem Select-String Get-Location Write-Output Select-Object`와 그 별칭, 같은 `git`.
+   - 명령마다 정해 둔 옵션만 받는다. 옵션 축약·모르는 옵션은 올린다.
+   - `grep -r`은 작업 폴더 안이고 그 아래에 비밀 파일이 없을 때만. `git` 경로 인자는 작업 폴더 안만.
+
+따옴표는 괜찮지만 글롭(`*?[`)·`$`·백틱·리다이렉션·괄호·`~`·bash의 따옴표 밖 `\`·PowerShell의 `--%`·PowerShell이 따옴표·대시·공백으로 보는 유니코드 문자가 있으면 올린다. PowerShell의 둥근 따옴표는 ASCII 따옴표로 바꿔 거부 규칙을 검사한다. Bash·PowerShell을 둘 다 판정하며, Codex 호스트는 두 방언 모두에서 안전해야 허용한다(Codex의 `["bash","-lc",<문자열>]` 형식은 안쪽 문자열을 판정한다).
+
+### L2가 쏟아지지 않는가
+
+서브의 일상 작업은 파일 도구(`Read`·`Write`·`Edit`·`Grep`·`Glob`)가 하고 이것은 훅이 직접 판정한다. 커밋은 서브가 하지 않아도 된다(병합 관문이 범위 안 미커밋 변경을 모아 커밋한다). L2가 생기는 흔한 경우는 다음이다.
+
+- **파일 삭제·이름 바꾸기**(`DELETE` 작업 포함): 도구에 삭제가 없어 `rm`·`git mv`를 쓰면 한 번 올라간다. 한 명령에 모아 쓴다.
+- 등록되지 않은 검사 명령(`pytest` 등): `acceptance`로 등록하면 바로 돈다.
+- `cd …`를 앞에 붙이는 습관: 작업 폴더가 이미 현재 폴더이므로 붙이지 않는다(지시문에 적는다).
 
 ## L2: 일회성 허용
 
 올림이 나오면 훅이 `request_permission`으로 요청을 남기고(이벤트 `PERMISSION_ESCALATED`) `MAIN_PERMISSION_WAIT`(기본 300초) 동안 기다린다. 메인이 `hflow queue permit <REQ> --scope <범위> --once`로 허용하면 `consume_permit`이 토큰을 1회 소비해 통과시킨다.
 
-- 대상 문자열: 파일 도구는 worktree 기준 상대 경로(허용 범위는 glob), 셸은 공백을 정리한 **명령 전체**(완전 일치. 200자를 넘으면 앞 120자 + `#해시`라서 `--scope`에 요청에 적힌 값을 그대로 넣는다), 네트워크는 URL, 처음 보는 도구는 `tool:<이름>`.
+- 대상 문자열: 파일 도구는 worktree 기준 상대 경로(허용 범위는 glob. 작업 폴더 밖 읽기는 절대 경로가 그대로 일치), 셸은 **명령 원문**(앞뒤 공백만 뺀 완전 일치. 200자를 넘거나 여러 줄이면 앞부분 + `#해시`라서 `--scope`에 요청에 적힌 값을 그대로 넣는다), 네트워크는 URL, 처음 보는 도구는 `tool:<이름>`.
 - 여러 파일을 건드리는 호출(`apply_patch` 등)은 파일마다 요청이 생기고 모두 허용돼야 통과한다.
 - 시간 초과·거부·토큰 없음은 **거부**다. 시간 초과한 요청은 `DENIED`(`decided_by=daemon`)로 닫아 나중에 허용해도 토큰이 생기지 않는다.
 - 훅 `timeout`은 600초이고 대기는 최대 570초로 잘린다(`guard.HOOK_TIMEOUT`·`WAIT_MARGIN`). 호스트가 훅을 먼저 끊으면 호출이 막히지 않을 수 있으므로 대기를 이 안에 둔다.
@@ -48,6 +69,7 @@ L1은 **명령어 필터이고 1차 방어가 아니다**(설계서 6장 첫머�
 
 - **테스트·빌드를 통한 임의 실행**: `acceptance`로 등록된 명령(`pytest`·`npm test`·`make` …)은 L1이 허용한다. 서브가 `conftest.py`·`Makefile`·테스트 코드에 임의 코드를 넣고 그 명령이 돌면 외부 전송·밖 쓰기도 가능하다. 등록되지 않은 같은 명령은 L2로 올라가지만, **메인이 허용하면 그 안에서도 마찬가지**다.
 - **acceptance 실행은 격리되지 않는다.** 병합 관문의 `acceptance`는 호스트에서 그대로 돈다(`merge_gate.default_runner`). 격리는 6단계 컨테이너 어댑터의 몫이다.
+- **저장소 설정이 부르는 프로그램**: 허용한 `git diff`·`log`는 사용자가 미리 설정해 둔 `diff.external`·textconv·`core.fsmonitor`를 부를 수 있다(서브는 `.git` 설정을 못 바꾼다).
 - **언어 런타임 안의 동작**: 허용된 `python script.py`가 있다면(등록 acceptance 등) 그 안의 파일·네트워크 접근은 보이지 않는다. 문자열로 쪼개 조립한 명령(`$(...)` 등)은 올리기만 하고 내용을 풀지 못한다.
 - **심볼릭 링크·junction을 만드는 명령**은 올리지만, 이미 있는 링크가 가리키는 곳은 파일 도구·셸 경로 인자에서만 `realpath`로 푼다. 명령 안에서 서브 프로세스가 따라가는 경로는 모른다.
 - **파일 내용의 비밀 값**은 정규식으로 찾는다. 쪼개 쓰거나 인코딩하면 못 찾는다.

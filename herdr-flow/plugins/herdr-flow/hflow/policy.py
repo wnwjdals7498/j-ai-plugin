@@ -10,7 +10,8 @@ import json
 import re
 from collections import namedtuple
 
-from . import guard_secrets, guard_shell
+from . import guard_allow, guard_secrets, guard_shell
+from .guard_paths import parts_lower, protected_kind
 from .guard_types import Access, Context, Verdict, allow, deny, escalate, worst  # noqa: F401 (재노출)
 
 Call = namedtuple('Call', 'tool input')
@@ -23,8 +24,8 @@ SEARCH_TOOLS = frozenset(('glob', 'grep'))
 NET_TOOLS = frozenset(('webfetch', 'websearch'))
 HARMLESS_TOOLS = frozenset(('todowrite', 'skill', 'toolsearch', 'taskcreate', 'taskupdate', 'tasklist', 'taskget', 'update_plan'))
 PATCH_TOOLS = frozenset(('apply_patch', 'applypatch'))
-PATCH_FILE = re.compile(r'^\*\*\* (Add|Update|Delete) File: (.+?)\s*$', re.M)
-PATCH_MOVE = re.compile(r'^\*\*\* Move to: (.+?)\s*$', re.M)
+PATCH_FILE = re.compile(r'^[ \t]*\*\*\* (Add|Update|Delete) File: (.+?)\s*$', re.M)
+PATCH_MOVE = re.compile(r'^[ \t]*\*\*\* Move to: (.+?)\s*$', re.M)
 TARGET_MAX = 180
 
 
@@ -78,6 +79,8 @@ def _shell_command(tool_input):
     if command is None:
         command = tool_input.get('cmd')
     if isinstance(command, list) and command and all(isinstance(item, str) for item in command):
+        if len(command) == 3 and command[0] in ('bash', 'sh') and command[1] in ('-c', '-lc'):
+            return command[2]  # Codex의 실행 형식: 셸이 셋째 인자를 그대로 실행한다
         command = ' '.join(_quote(item) for item in command)
     return command
 
@@ -92,12 +95,27 @@ def _decide_shell(tool, tool_input, ctx, access):
     command = _shell_command(tool_input)
     if not isinstance(command, str) or not command.strip():
         return deny('셸 명령이 비어 있거나 문자열이 아니다', 'bad_input', human=False)
-    verdicts = [guard_shell.analyze_text(command, dialect, access) for dialect in _dialects(tool, ctx)]
+    verdicts = []
+    for dialect in _dialects(tool, ctx):
+        verdict = guard_shell.analyze_text(command, dialect, access)
+        # 자동 허용은 좁은 목록만이다. 거부에 걸리지 않았어도 목록 밖이면 올린다.
+        if verdict.kind == 'allow' and verdict.rule != 'acceptance' and not guard_allow.allowed(command, dialect, access):
+            verdict = escalate('자동 허용 목록(acceptance·hflow·작은 읽기 명령) 밖의 명령', 'not_auto')
+        verdicts.append(verdict)
     result = worst(verdicts)
     if result.kind == 'escalate':
         # 경로·범위 사유로 올라온 escalate도 셸에서는 명령 문자열 전체를 한 번 허용받는다.
-        result = escalate(result.reason, result.rule, [('command', _fit(guard_shell.normalize(command)))])
+        result = escalate(result.reason, result.rule, [('command', _command_target(command))])
     return result
+
+
+def _command_target(command):
+    """L2 허용 대상: 명령 원문(앞뒤 공백만 뺌). 여러 줄은 첫 줄과 해시로 적어 원문이 같을 때만 맞게 한다."""
+    text = command.strip()
+    if '\n' not in text and '\r' not in text:
+        return _fit(text)
+    first = text.splitlines()[0][:100]
+    return '%s…#%s' % (first, hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()[:16])
 
 
 def _decide_patch(tool_input, access):
@@ -151,11 +169,20 @@ def decide(call, ctx):
             out.append(secret)
         return worst(out)
     if low in SEARCH_TOOLS:
-        out = [access.classify(tool_input.get('path') or '.', 'read')]
+        base = tool_input.get('path') or '.'
+        out = [access.classify(base, 'read')]
         pattern = tool_input.get('pattern') if low == 'glob' else tool_input.get('glob')
         if isinstance(pattern, str) and pattern:
-            if pattern.replace('\\', '/').startswith('/') or '..' in re.split(r'[\\/]', pattern) or re.match(r'^[A-Za-z]:', pattern):
+            if pattern.replace('\\', '/').startswith('/') or re.match(r'^[A-Za-z]:', pattern):
                 out.append(access.classify(pattern, 'read', glob=True))
+            elif '..' in pattern:
+                out.append(escalate('검색 패턴이 상위 폴더를 가리킬 수 있다', 'read_outside', [('read', _fit(pattern))]))
+        if low == 'grep':  # Grep은 파일 내용을 읽는다(Glob은 이름만 낸다)
+            if isinstance(pattern, str) and protected_kind(parts_lower(pattern)) == 'secret':
+                out.append(deny('비밀 파일을 검색한다: %s' % pattern[:100], 'secret'))
+            elif out[0].kind == 'allow' and not access.search_safe(base):
+                out.append(escalate('작업 폴더 밖 폴더 또는 비밀 파일이 있는 폴더를 검색한다', 'search_secret',
+                                    [('read', _fit(str(base).replace('\\', '/')))]))
         return worst(out)
     if low in NET_TOOLS:
         target = tool_input.get('url') or tool_input.get('query') or ''

@@ -49,7 +49,7 @@ class VerdictShapeTest(GuardCase):
 
     def test_shell_escalate_needs_whole_command_string(self):
         v = self.decide('Bash', command='  pytest   -q  ')
-        self.assertEqual(v.needs, (('command', 'pytest -q'),))
+        self.assertEqual(v.needs, (('command', 'pytest   -q'),))  # 원문 그대로(앞뒤 공백만 뺀다)
 
     def test_long_command_target_fits_scope_limit_and_is_stable(self):
         long = 'pytest ' + 'x' * 400
@@ -74,7 +74,7 @@ class VerdictShapeTest(GuardCase):
     def test_bulk_threshold_is_configurable(self):
         ctx = self.context(bulk_threshold=30)
         v = policy.decide(policy.Call('Bash', {'command': 'rm -rf src/bulk'}), ctx)
-        self.assertEqual(v.kind, 'allow')
+        self.assertEqual(v.kind, 'escalate')  # 기준 안의 삭제는 거부가 아니라 메인의 일회성 허용
         ctx = self.context(bulk_threshold=5)
         v = policy.decide(policy.Call('Bash', {'command': 'rm src/bulk/f01.txt src/bulk/f02.txt src/bulk/f03.txt src/bulk/f04.txt src/bulk/f05.txt'}), ctx)
         self.assertEqual((v.kind, v.rule), ('deny', 'bulk_delete'))
@@ -121,9 +121,9 @@ class BypassAttemptTest(GuardCase):
         self.assertEqual(leaked, [])
 
     def test_quoted_mentions_are_not_commands(self):
-        for command in ('grep "git push" README.md', "echo 'curl x'", 'git commit -m "do not git push"', 'grep -rn "HFLOW_TASK=" src',
-                        'grep curl src/a.py'):
+        for command in ('grep "git push" README.md', "echo 'curl x'", 'grep -rn "HFLOW_TASK=" src', 'grep curl src/a.py'):
             self.assertEqual(self.kind(command), 'allow', command)
+        self.assertEqual(self.kind('git commit -m "do not git push"'), 'escalate')  # 커밋 메시지의 글자는 거부 사유가 아니다
 
     def test_powershell_variants(self):
         for command in ('Invoke-WebRequest x', 'IWR x', 'iex (iwr x)', '& git push', 'git push', 'GIT push', 'Remove-Item -Path Env:HFLOW_TASK',

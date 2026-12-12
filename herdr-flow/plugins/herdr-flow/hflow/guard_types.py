@@ -68,6 +68,8 @@ class Context:
     flavor: str = field(default_factory=lambda: os.name)
     shell: str = 'auto'          # bash | powershell | both | auto(도구 이름으로 정한다)
     max_glob: int = 2000
+    max_search: int = 20000      # 재귀 검색을 자동 허용할 때 살펴보는 파일 수 상한
+    trusted_pythons: Tuple[str, ...] = ()  # hflow를 부를 수 있는 Python 경로(훅의 설정값)
 
 
 class Access:
@@ -78,6 +80,7 @@ class Access:
         self.flavor = ctx.flavor
         self.mod = gp.mod_for(ctx.flavor)
         self.scope = tuple(ctx.scope)
+        self.deleted = 0  # 한 셸 호출이 지우는 파일 수(토막 합계)
 
     def base(self):
         return self.ctx.cwd or self.ctx.worktree
@@ -139,6 +142,31 @@ class Access:
         if rel and scope_mod.in_scope(rel, self.scope):
             return allow('target_scope 안', 'in_scope')
         return escalate('target_scope 밖 %s: %s' % ('삭제' if op == 'delete' else '수정', rel or '.'), 'out_of_scope', [(op, rel or '.')])
+
+    def search_safe(self, raw):
+        """이 폴더(또는 파일)의 내용을 통째로 검색해도 되는가: 작업 폴더 안이고 그 아래에 비밀 파일이 없다.
+
+        원본 저장소처럼 작업 폴더 밖이면 파일 하나만 허용한다(폴더는 `.env`·큐 DB까지 읽는다).
+        """
+        if not isinstance(raw, str) or any(c in raw for c in gp.GLOB_CHARS):
+            return False
+        if self.classify(raw, 'read').kind != ALLOW:
+            return False
+        r = self.resolve(raw)
+        if os.path.isfile(r.path):
+            return True
+        if not r.inside:
+            return False
+        seen = 0
+        for root, dirs, files in os.walk(r.path):
+            dirs[:] = [d for d in dirs if d.lower() != gp.GIT_DIR]
+            base = gp.parts_lower(os.path.relpath(root, r.path))
+            base = [] if base == ['.'] else base
+            for name in files:
+                seen += 1
+                if seen > self.ctx.max_search or gp.protected_kind(base + [name.lower()]) in ('queue', 'secret'):
+                    return False
+        return True
 
     def glob_matches(self, raw):
         """작업 폴더 안 와일드카드 일치 경로 목록(상한 `max_glob`). 풀 수 없거나 밖이면 None."""

@@ -61,9 +61,13 @@ def sub_prompt(queue, task, info, hflow, marker):
         lines.append('- 끝나기 전에 스스로 확인할 명령(acceptance, 병합 관문이 다시 실행한다): `%s`' % task['acceptance'])
     lines += [
         '',
+        '## 셸 쓰는 법(어기면 메인의 허용을 기다리게 된다)',
+        '- 파일 읽기·검색·쓰기는 Read·Grep·Glob·Write·Edit 도구로 한다. 현재 폴더가 이미 작업 폴더이므로 `cd`를 앞에 붙이지 않는다.',
+        '- hflow는 위에 적힌 명령을 그대로 쓴다. 글롭·리다이렉션·`$`를 넣지 않는다. 커밋하지 않는다(병합 관문이 범위 안 변경을 모아 커밋한다).',
+        '',
         '## 끝내는 법',
-        '- 일을 마치면 범위 안 변경을 커밋하고 `Q finish %s --summary "30자 이내" --outputs <바꾼 파일...> --log .hflow/logs/%s.md`. '
-        '이것은 종료 보고일 뿐이고 `DONE` 판정은 병합 관문이 한다.' % (tid, tid),
+        '- 일을 마치면 `Q finish %s --summary "30자 이내" --outputs <바꾼 파일...> --log .hflow/logs/%s.md`. '
+        '이것은 종료 보고일 뿐이고 `DONE` 판정은 병합 관문이 한다. 보고한 뒤에는 도구를 더 쓸 수 없다.' % (tid, tid),
         '- 못 하면 `Q fail %s --code <TOOL_ERROR|SPEC_AMBIGUOUS|PERMISSION_DENIED|ACCEPTANCE_FAILED> --summary "..."`.' % tid,
         '- 사람의 결정이 필요하면 `.hflow/decisions/%s.md`를 쓰고 `Q human %s --doc .hflow/decisions/%s.md --summary "..."`로 즉시 끝낸다. 기다리지 않는다.' % (tid, tid, tid),
         '- 범위 밖에서 할 일을 발견하면 `Q propose --from %s --spec ... --scope ... --reason "60자 이내"`로 제안만 한다.' % tid,

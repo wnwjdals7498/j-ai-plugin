@@ -339,8 +339,8 @@ class LevelThreeTest(GuardRuntimeBase):
 class AllowedFlowTest(GuardRuntimeBase):
     def test_sub_can_do_its_normal_work(self):
         for tool, tool_input in (('Write', {'file_path': '{WT}/src/n.py', 'content': 'x = 1\n'}),
-                                 ('Bash', {'command': 'git add -A && git commit -m "feat: x"'}),
-                                 ('Bash', {'command': 'hflow queue finish T-1 --summary "done"'}),
+                                 ('Bash', {'command': 'git status && git diff --stat'}),
+                                 ('Bash', {'command': 'python "{PLUGIN_FWD}/scripts/hflow.py" queue finish T-1 --summary "done"'}),
                                  ('Write', {'file_path': '{WT}/.hflow/logs/T-1.md', 'content': '로그'}),
                                  ('Read', {'file_path': '{REPO}/README.md'})):
             out = self.run_hook(self.payload(tool, **tool_input))

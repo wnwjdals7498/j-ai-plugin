@@ -18,6 +18,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import traceback
 import uuid
@@ -67,14 +68,13 @@ def is_running(flow):
 def hflow_command(env=None):
     """세션 지시문에 적을 hflow 실행 명령 문자열(`<python> <scripts/hflow.py>`)."""
     python = guard_hosts.python_command(env) or ['python']
-    script = str(Path(__file__).resolve().parent.parent / 'scripts' / 'hflow.py')
-    parts = list(python) + [script]
-    return subprocess.list2cmdline(parts) if os.name == 'nt' else ' '.join(_posix_quote(p) for p in parts)
+    script = (Path(__file__).resolve().parent.parent / 'scripts' / 'hflow.py').as_posix()
+    return ' '.join(shell_word(p) for p in [python[0].replace('\\', '/')] + list(python[1:]) + [script])
 
 
-def _posix_quote(text):
-    import shlex
-    return shlex.quote(text)
+def shell_word(text):
+    """Git Bash·PowerShell·sh가 같은 뜻으로 읽는 단어. Windows 경로는 `/`로 적는다(bash는 `\\`를 먹는다)."""
+    return text if re.fullmatch(r'[A-Za-z0-9_./:+-]+', text) else '"%s"' % text
 
 
 def _utc():
