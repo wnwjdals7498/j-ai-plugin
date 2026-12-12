@@ -1,6 +1,7 @@
 """L1 훅 실행부: 훅 입력 해석 → 정책 판정 → L2(메인 일회성 허용) 대기 → L3(결정 문서 + NEEDS_HUMAN) → 호스트별 출력.
 
-**적용 대상은 데몬 모드 서브 세션(환경 변수 `HFLOW_TASK`가 있는 세션)뿐이다.** 그 밖의 세션은 아무것도 바꾸지 않고 통과한다.
+**적용 대상은 데몬 모드 서브 세션(환경 변수 `HFLOW_TASK`)과 데몬이 띄운 메인(`HFLOW_ROLE=daemon-main`)뿐이다.** 그 밖의 세션은
+아무것도 바꾸지 않고 통과한다. 메인에게는 파일 쓰기 도구의 위치 제한만 건다(권한 규칙 `--allowedTools`와 겹치는 2차 방어).
 적용 대상에서는 fail-closed다: 입력 해석 실패, 예외, 큐 DB 접근 실패, 진행 중이 아닌 작업은 모두 도구 호출을 막는다.
 막을 때는 종료 코드 2와 stderr 사유를 쓴다(Claude Code·Codex 모두 이 형식을 차단으로 읽는다).
 """
@@ -15,6 +16,7 @@ from pathlib import Path
 from . import db, guard_secrets, policy
 from .guard_shell import normalize
 from .guard_types import ALLOW, DENY, ESCALATE, Context
+from .plan_docs import INPUT_DIR
 from .queue_daemon import DaemonQueue
 from .queue_ops import DAEMON
 
@@ -26,6 +28,8 @@ WAIT_MARGIN = 30         # 훅 제한 시간 전에 끝내기 위한 여유(초)
 POLL_SECONDS = 1.0
 PROBE_TOOL = '__hflow_guard_probe__'
 PROBE_MARK = 'HFLOW-GUARD-PROBE-OK'
+MAIN_ROLE = 'daemon-main'
+MAIN_WRITE_TOOLS = ('write', 'edit', 'multiedit', 'notebookedit', 'apply_patch')
 
 
 def passthrough():
@@ -45,8 +49,33 @@ def allow_output(host, reason):
 
 
 def applies(env):
-    """이 세션에 훅을 적용하는가: 데몬 모드 서브(`HFLOW_TASK`)만."""
-    return bool(env.get('HFLOW_TASK'))
+    """이 세션에 훅을 적용하는가: 데몬 모드 서브(`HFLOW_TASK`)와 데몬이 띄운 메인."""
+    return bool(env.get('HFLOW_TASK')) or env.get('HFLOW_ROLE') == MAIN_ROLE
+
+
+def main_write_dirs(flow, root):
+    """데몬 메인이 파일 도구로 쓸 수 있는 폴더: 사용자 보고서와 새 명세·결정 문서."""
+    return (Path(flow) / 'reports', Path(root) / INPUT_DIR)
+
+
+def _enforce_main(raw, env):
+    try:
+        payload = json.loads(raw)
+        tool, tool_input = payload['tool_name'].lower(), payload.get('tool_input') or {}
+        target = tool_input.get('file_path') or tool_input.get('notebook_path')
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return block('훅 입력 형식이 맞지 않는다(tool_name·tool_input)')
+    if tool not in MAIN_WRITE_TOOLS:
+        return passthrough()  # 그 밖의 도구는 권한 규칙이 정한다
+    root, flow = env.get('HFLOW_ROOT'), env.get('HFLOW_DIR')
+    if root and flow and isinstance(target, str) and target:
+        base = payload.get('cwd') if isinstance(payload.get('cwd'), str) and payload.get('cwd') else root
+        full = os.path.normcase(os.path.realpath(os.path.join(base, target)))
+        for folder in main_write_dirs(flow, root):
+            allowed = os.path.normcase(os.path.realpath(str(folder)))
+            if full.startswith(allowed + os.sep):
+                return passthrough()
+    return block('데몬 메인은 보고서 폴더와 `%s/`의 파일만 쓸 수 있다' % INPUT_DIR)
 
 
 def wait_seconds(params):
@@ -59,6 +88,8 @@ def run(host, raw, env=None, *, opener=None, sleep=time.sleep, monotonic=time.mo
     if not applies(env):
         return passthrough()
     try:
+        if not env.get('HFLOW_TASK'):
+            return _enforce_main(raw, env)
         return _enforce(host, raw, env, opener or DaemonQueue.open, sleep, monotonic, poll)
     except BaseException as exc:  # noqa: B902 - 훅이 죽어도 허용으로 새지 않게 한다
         return block('내부 오류(%s)로 도구 호출을 막았다' % type(exc).__name__)

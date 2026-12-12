@@ -20,10 +20,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import traceback
 import uuid
 
-from . import db, dispatch, filelock, guard_hosts, prompts, sessions
+from . import db, dispatch, filelock, guard, guard_hosts, prompts, sessions
 from .merge_gate import MergeGate
 from .queue_daemon import DaemonQueue, LeaseError
 from .queue_ops import QueueError
@@ -63,6 +64,14 @@ def is_running(flow):
             return False
     except filelock.LockTimeout:
         return True
+
+
+def permission_path(path):
+    """Claude Code 권한 규칙의 절대 경로 표기: `//<경로>`, Windows 드라이브는 `//c/...`."""
+    text = Path(path).resolve().as_posix()
+    if re.match(r'^[A-Za-z]:', text):
+        text = '/' + text[0].lower() + text[2:]
+    return '/' + text
 
 
 def hflow_command(env=None):
@@ -135,10 +144,11 @@ class Daemon:
         self.picker = picker or dispatch.CrewPicker(self.p['STALE_CATALOG'], clock=self.clock)
         self.guard = guard or self._real_guard
         self.hflow = hflow or hflow_command(self.env)
+        self.python = self.env.get('HFLOW_PYTHON') or sys.executable  # 띄우는 세션의 훅이 쓸 Python
         self.runs = {}                  # session_id -> Run
         self.inflight = {}              # task_id -> future (병합 관문)
         self.gate_due = {}              # task_id -> 다시 시도할 시각
-        self.guard_cache = {}           # host -> (시각, 문제 목록)
+        self.guard_cache = {}           # 에이전트(계정) -> (시각, 문제 목록)
         self.main_retry_at = None
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.p['GATE_WORKERS']) if threaded_gates else None
         self._log = log or (lambda text: None)
@@ -211,15 +221,15 @@ class Daemon:
 
     # ---- 훅 배정 전 점검 ----------------------------------------------------
 
-    def _real_guard(self, host, settings_files=()):
-        return guard_hosts.check(host, env=self.env, settings_files=settings_files)
+    def _real_guard(self, host, settings_files=(), account=None):
+        return guard_hosts.check(host, env=self.env, settings_files=settings_files, account=account)
 
-    def _guard_problems(self, host, settings_files=()):
-        cached = self.guard_cache.get(host)
+    def _guard_problems(self, host, settings_files, agent, account):
+        cached = self.guard_cache.get(agent)
         if cached and self._age(cached[0]) < self.p['GUARD_CHECK_TTL']:
             return cached[1]
-        problems = list(self.guard(host, settings_files))
-        self.guard_cache[host] = (self.now(), problems)
+        problems = list(self.guard(host, settings_files, account))
+        self.guard_cache[agent] = (self.now(), problems)
         return problems
 
     def _settings_files(self, tiers, agent):
@@ -230,6 +240,19 @@ class Daemon:
         for name in ('settings.json', 'settings.local.json'):
             files.append(str(Path(self.q.root) / '.claude' / name))
         return files
+
+    def _probe_account(self, tiers, agent):
+        """배정 전 로드 점검에 쓸 (argv, env, cwd): 서브를 띄울 때와 같은 계정·플러그인."""
+        config, account = self._account(tiers, agent)
+        env_changes, argv = sessions.claude_command(config, self.p['HEADLESS_COMMAND'] or None)
+        env = self._base_env()
+        for key, value in dict(account, HFLOW_PYTHON=self.python, **env_changes).items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+        argv = argv + ['-p', '--output-format', 'stream-json', '--verbose', '--plugin-dir', str(guard_hosts.PLUGIN_ROOT)]
+        return argv, env, str(self.q.root)
 
     def _unassignable(self):
         """훅을 강제할 수 없는 호스트의 에이전트(codex·agy·opencode). L0 컨테이너 없이는 데몬 모드 서브로 쓰지 않는다."""
@@ -548,7 +571,8 @@ class Daemon:
                 if problems_seen:
                     return dispatch.Wait('GUARD_FAILED', '; '.join(problems_seen)[:300])
                 return pick
-            problems = self._guard_problems(hosts.get(pick.agent, pick.agent), self._settings_files(tiers, pick.agent))
+            problems = self._guard_problems(hosts.get(pick.agent, pick.agent), self._settings_files(tiers, pick.agent),
+                                            pick.agent, self._probe_account(tiers, pick.agent))
             if not problems:
                 break
             problems_seen.append('%s: %s' % (pick.agent, problems[0]))
@@ -600,7 +624,7 @@ class Daemon:
         try:
             info = Worktrees(self.q, self.cwd).add(tid)
             extra = {'HERDR_CREW_ROLE': 'sub', 'HFLOW_TASK': tid, 'HFLOW_WORKER': worker, 'HFLOW_ROOT': info['path'],
-                     'HFLOW_DIR': str(self.flow)}
+                     'HFLOW_DIR': str(self.flow), 'HFLOW_PYTHON': self.python}
             prompt = prompts.sub_prompt(self.q, leased, info, self.hflow, prompts.done_marker(tid))
             spec = self._make_spec(role='sub', task_id=tid, session_id=session_id, cwd=info['path'], extra=extra, prompt=prompt,
                                    pick=pick, tiers=tiers, label=tid, extra_args=self._plugin_args())
@@ -705,7 +729,8 @@ class Daemon:
         decisions = self.q.recent_decisions(self.p['DECISIONS_TAIL'])
         prompt = prompts.main_prompt(self.q, bundle, snapshot, decisions, self.hflow, str(report),
                                      prompts.done_marker(session_id), perm=kind == 'perm')
-        extra = {'HERDR_CREW_ROLE': None, 'HFLOW_ROLE': 'daemon-main', 'HFLOW_DIR': str(self.flow), 'HFLOW_ROOT': str(self.q.root)}
+        extra = {'HERDR_CREW_ROLE': None, 'HFLOW_ROLE': guard.MAIN_ROLE, 'HFLOW_DIR': str(self.flow), 'HFLOW_ROOT': str(self.q.root),
+                 'HFLOW_PYTHON': self.python}
         try:
             spec = self._make_spec(role=kind, task_id=None, session_id=session_id, cwd=self.q.root, extra=extra, prompt=prompt,
                                    pick=pick, tiers=tiers, label=session_id,
@@ -728,8 +753,12 @@ class Daemon:
         return run
 
     def _main_tool_args(self):
-        """메인이 `hflow queue ...`와 보고서 쓰기를 물어보지 않고 하도록 허용 도구를 정한다."""
-        return ['--allowedTools', 'Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(%s:*)' % self.hflow]
+        """메인의 권한: 읽기, `hflow`, 보고서·입력 문서 폴더의 편집만. 그 밖은 묻지 않고 거부한다(dontAsk).
+
+        `Edit(경로)` 규칙은 파일을 고치는 모든 도구(Write 포함)에 걸린다. `//`는 파일시스템 절대 경로다(Windows는 `//c/...`).
+        """
+        rules = ['Edit(%s/**)' % permission_path(folder) for folder in guard.main_write_dirs(self.flow, self.q.root)]
+        return ['--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep'] + rules + ['Bash(%s:*)' % self.hflow]
 
     def _main_failed(self, bundle):
         self.state['main_fail'] += 1

@@ -6,9 +6,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python_path}",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py", "claude"],
-            "timeout": 5
+            "shell": "bash",
+            "command": "\"${HFLOW_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON_PATH:-python}}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py\" claude",
+            "timeout": 15,
+            "onFailure": "continue"
           }
         ]
       }
@@ -19,9 +20,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python_path}",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/pre_tool_use.py", "claude"],
-            "timeout": 600
+            "shell": "bash",
+            "command": "[ -n \"$HFLOW_TASK\" ] || [ \"$HFLOW_ROLE\" = daemon-main ] || exit 0; \"${HFLOW_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON_PATH:-python}}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/pre_tool_use.py\" claude || exit 2",
+            "timeout": 600,
+            "onFailure": "continue"
           }
         ]
       }

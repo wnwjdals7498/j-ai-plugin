@@ -209,6 +209,7 @@ class DaemonCase(gsupport.RepoCase):
         self.backend = FakeBackend(self.clock)
         self.picker = FakePicker()
         self.guard_calls = []
+        self.guard_accounts = []
         env = dict(self.env, **(self.env_extra or {}))
         self.daemon = daemon_mod.Daemon(self.repo, env, backend=self.backend, picker=self.picker, guard=self._guard,
                                         clock=self.clock, gate_runner=self.gate_runner, hflow='hflow',
@@ -217,8 +218,9 @@ class DaemonCase(gsupport.RepoCase):
         self.d = self.daemon
         self.q = self.daemon.q   # RepoCase의 헬퍼가 이 큐를 쓴다(같은 시계)
 
-    def _guard(self, host, settings_files=()):
+    def _guard(self, host, settings_files=(), account=None):
         self.guard_calls.append(host)
+        self.guard_accounts.append(account)
         problems = self.guard_problems
         return list(problems(host) if callable(problems) else (problems or []))
 

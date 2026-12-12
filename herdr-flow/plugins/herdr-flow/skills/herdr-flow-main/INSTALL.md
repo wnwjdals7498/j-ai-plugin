@@ -11,7 +11,7 @@ codex plugin marketplace add <저장소 주소 또는 소유자/저장소>
 codex plugin add herdr-flow@j-ai-plugins
 ```
 
-- Claude: `/plugin`에서 `python_path`(기본 `python`)를 확인한다. Windows에서 `python`이 막혀 있으면 절대 경로를 넣는다.
+- Claude: 훅은 `HFLOW_PYTHON` → `/plugin`의 `python_path` → `python` 순으로 Python을 고른다. Windows에서 `python`이 막혀 있으면 `python_path`나 `HFLOW_PYTHON`에 절대 경로를 넣는다. **Windows는 Git Bash가 필요하다.** Claude Code가 못 찾으면 `CLAUDE_CODE_GIT_BASH_PATH`를 지정한다(없으면 데몬은 서브를 배정하지 않는다).
 - Codex: 환경 변수 `HFLOW_PYTHON`에 Python 경로를 지정할 수 있다(없으면 Windows는 `py -3`, 그 외는 `python`). 새 세션의 `/hooks`에서 herdr-flow 훅을 신뢰한다.
 - 플러그인 `bin`의 `hflow`(PowerShell은 `hflow.cmd`)가 Claude 세션의 PATH에 들어간다.
 

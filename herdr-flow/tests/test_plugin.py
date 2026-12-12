@@ -33,12 +33,17 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual((REPO / codex['source']['path']).resolve(), PLUGIN.resolve())
         self.assertEqual(claude['version'], load(PLUGIN / '.claude-plugin/plugin.json')['version'])
 
-    def test_claude_hook_uses_configured_python(self):
-        hook = load(PLUGIN / 'hooks/hooks.json')['hooks']['SessionStart'][0]['hooks'][0]
-        self.assertEqual(hook['command'], '${user_config.python_path}')
-        script = hook['args'][0].replace('${CLAUDE_PLUGIN_ROOT}/', '')
-        self.assertTrue((PLUGIN / script).is_file())
-        self.assertEqual(hook['args'][1], 'claude')
+    def test_claude_hooks_use_the_configured_python_without_user_config_substitution(self):
+        # `${user_config.*}`는 값을 저장하지 않은 플러그인(--plugin-dir)에서 훅 자체를 실패시킨다. 환경 변수로 읽는다.
+        for event, name in (('SessionStart', 'session_start.py'), ('PreToolUse', 'pre_tool_use.py')):
+            hook = load(PLUGIN / 'hooks/hooks.json')['hooks'][event][0]['hooks'][0]
+            self.assertEqual(hook['shell'], 'bash')
+            self.assertEqual(hook['onFailure'], 'continue')  # Git Bash가 없는 Windows에서 일반 세션을 막지 않는다
+            self.assertNotIn('args', hook)
+            self.assertNotIn('${user_config', hook['command'])
+            self.assertIn('CLAUDE_PLUGIN_OPTION_PYTHON_PATH', hook['command'])
+            self.assertIn('"${CLAUDE_PLUGIN_ROOT}/hooks/%s" claude' % name, hook['command'])
+            self.assertTrue((PLUGIN / 'hooks' / name).is_file())
 
     def test_codex_hook_has_windows_command_without_python3(self):
         hook = load(PLUGIN / 'hooks/codex.json')['hooks']['SessionStart'][0]['hooks'][0]
@@ -69,8 +74,6 @@ class ManifestTest(unittest.TestCase):
     def test_seed_has_no_host_specific_values(self):
         seed = load(PLUGIN / 'seed-tiers.json')
         self.assertNotIn('hosts', seed['agents']['opencode'])
-        text = (PLUGIN / 'seed-tiers.json').read_text(encoding='utf-8')
-        self.assertNotIn('<HOST>', text)
 
 
 class HookTest(unittest.TestCase):

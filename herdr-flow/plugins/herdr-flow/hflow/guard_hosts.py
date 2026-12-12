@@ -16,12 +16,16 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 from . import guard
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 HOOK_SCRIPT = PLUGIN_ROOT / 'hooks' / 'pre_tool_use.py'
+LOAD_TIMEOUT = 60
+NO_ENDPOINT = 'http://127.0.0.1:9'  # 점검 세션이 모델을 부르지 않게 하는 닿지 않는 주소(버리는 포트)
 
 # 호스트 -> 강제 가능 여부와 근거. 근거는 사람이 읽는 문장이다.
 SUPPORT = {
@@ -86,6 +90,62 @@ def probe(host='claude', python=None, env=None, timeout=20):
     return []
 
 
+def _marked(marker):
+    try:
+        return os.path.samefile(marker.read_text(encoding='utf-8'), str(PLUGIN_ROOT))
+    except (OSError, ValueError):
+        return False
+
+
+def load_probe(argv, env, cwd, timeout=LOAD_TIMEOUT):
+    """대상 계정의 claude를 배정할 때와 같은 인자로 띄워, 이 플러그인의 훅이 실제로 실행되는지 본다. 문제 목록.
+
+    SessionStart 훅이 표지를 남기는 즉시 세션을 끝낸다(PreToolUse는 같은 파일·같은 방식이라 함께 로드된다). 플러그인이 빠졌거나,
+    훅이 꺼졌거나(관리 설정 포함), 셸·Python이 훅을 시작하지 못하면 표지가 없다.
+    """
+    from .merge_gate import _kill_tree
+    failed = '대상 계정에서 플러그인 훅이 로드되는 것을 확인하지 못했다(%s). L1 없이는 배정하지 않는다'
+    with tempfile.TemporaryDirectory(prefix='hflow-load-') as tmp:
+        marker = Path(tmp) / 'loaded'
+        env = dict(env, HFLOW_HOOK_PROBE_FILE=str(marker), ANTHROPIC_BASE_URL=NO_ENDPOINT,
+                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1')
+        kwargs = {'creationflags': getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)} if os.name == 'nt' else \
+            {'start_new_session': True}
+        try:
+            proc = subprocess.Popen(list(argv), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    cwd=cwd, env=env, **kwargs)
+        except OSError as exc:
+            return [failed % ('claude를 실행하지 못함: %s' % type(exc).__name__)]
+        try:
+            proc.stdin.write(b'ok')
+            proc.stdin.close()
+        except OSError:
+            pass
+        deadline = time.monotonic() + timeout
+        while not _marked(marker) and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        code = proc.poll()
+        if code is None:
+            _kill_tree(proc)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        if _marked(marker):
+            return []
+        return [failed % ('%d초 안에 표지 없음' % timeout if code is None else '종료 코드 %s' % code)]
+
+
+def _plugin_problems():
+    try:
+        entries = json.loads((PLUGIN_ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']['PreToolUse']
+        if any(e.get('matcher') == '*' and any('pre_tool_use.py' in h.get('command', '') for h in e['hooks']) for e in entries):
+            return []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return ['플러그인 hooks.json에 모든 도구(*)를 거는 PreToolUse 훅이 없다']
+
+
 def _settings_problems(paths):
     problems = []
     for path in paths:
@@ -93,18 +153,25 @@ def _settings_problems(paths):
             data = json.loads(Path(path).read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
-        if isinstance(data, dict) and data.get('disableAllHooks') is True:
-            problems.append('%s에 disableAllHooks=true가 있어 훅이 꺼진다' % Path(path).name)
+        for key in ('disableAllHooks', 'allowManagedHooksOnly'):
+            if isinstance(data, dict) and data.get(key) is True:
+                problems.append('%s에 %s=true가 있어 플러그인 훅이 꺼진다' % (Path(path).name, key))
     return problems
 
 
-def check(host, python=None, env=None, settings_files=()):
-    """데몬 모드 서브를 이 호스트에 배정해도 되는지 점검한다. 문제 목록이 비면 배정 가능."""
+def check(host, python=None, env=None, settings_files=(), account=None):
+    """데몬 모드 서브를 이 호스트에 배정해도 되는지 점검한다. 문제 목록이 비면 배정 가능.
+
+    `account`는 (argv, env, cwd): 배정할 계정의 claude 실행 인자. 주면 그 계정에서 훅이 실제로 로드되는지까지 본다.
+    """
     if host not in SUPPORT:
         return ['알 수 없는 호스트: %s' % host]
     if not enforceable(host):
         return list(SUPPORT[host]['reasons'])
-    return probe(host, python, env) + _settings_problems(settings_files)
+    problems = probe(host, python, env) + _plugin_problems() + _settings_problems(settings_files)
+    if account and not problems:
+        problems = load_probe(*account)
+    return problems
 
 
 def main(argv, out=None):

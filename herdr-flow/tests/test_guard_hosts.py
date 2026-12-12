@@ -108,13 +108,12 @@ class RegistrationTest(unittest.TestCase):
     def codex_hook(self):
         return load('hooks/codex.json')['hooks']['PreToolUse'][0]['hooks'][0]
 
-    def test_claude_hook_registered_for_all_tools_with_exec_form(self):
+    def test_claude_hook_registered_for_all_tools_and_blocks_when_it_cannot_run(self):
         entry = load('hooks/hooks.json')['hooks']['PreToolUse'][0]
         self.assertEqual(entry['matcher'], '*')
         hook = self.claude_hook()
-        self.assertEqual(hook['type'], 'command')
-        self.assertEqual(hook['command'], '${user_config.python_path}')
-        self.assertEqual(hook['args'], ['${CLAUDE_PLUGIN_ROOT}/hooks/pre_tool_use.py', 'claude'])
+        self.assertEqual((hook['type'], hook['shell']), ('command', 'bash'))
+        self.assertIn('"${CLAUDE_PLUGIN_ROOT}/hooks/pre_tool_use.py" claude || exit 2', hook['command'])
         self.assertTrue((PLUGIN / 'hooks' / 'pre_tool_use.py').is_file())
         self.assertNotIn('python3', json.dumps(hook))
 

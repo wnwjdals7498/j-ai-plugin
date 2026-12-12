@@ -2,9 +2,22 @@
 
 데몬 모드 서브 세션의 도구 호출을 호출 직전에 가로채 **허용 / L2(메인 일회성 허용) / L3(사람)** 로 가른다. 판정 규칙은 `hflow/policy.py`, 실행은 `hflow/guard.py`, 훅 진입점은 `hooks/pre_tool_use.py`다.
 
+## 훅이 로드되는 조건
+
+- `hooks/hooks.json`은 셸(bash) 형식이다. Windows는 **Git Bash가 필요**하다(Claude Code가 못 찾으면 `CLAUDE_CODE_GIT_BASH_PATH`를 지정한다).
+- Python은 환경 변수 `HFLOW_PYTHON` → 플러그인 설정 `python_path`(`CLAUDE_PLUGIN_OPTION_PYTHON_PATH`) → `python` 순이다. `${user_config.*}` 치환은 쓰지 않는다. 값을 저장하지 않은 플러그인(`--plugin-dir`)에서는 훅이 실행되지 않고 호출이 통과했다(Claude Code 2.1.346에서 확인). 데몬은 자기 Python을 `HFLOW_PYTHON`으로 넘긴다.
+- 작업 세션이 아니면 셸이 Python을 띄우지 않고 0으로 끝낸다. 작업 세션에서 훅 실행이 실패하면 `exit 2`(차단)다.
+- 훅 자체를 시작하지 못하는 경우(bash 없음·시간 초과)는 `onFailure: "continue"`라 **호출이 통과한다.** 그래야 플러그인을 켠 일반 세션이 통째로 막히지 않는다. 대신 데몬은 배정 전에 로드를 확인한다.
+- **배정 전 로드 점검**(`guard_hosts.load_probe`): 배정할 계정의 claude를 같은 `--plugin-dir`로 띄워 SessionStart 훅이 표지를 남기는 것을 확인하고 곧바로 끝낸다(모델 호출을 막으려고 닿지 않는 `ANTHROPIC_BASE_URL`을 준다. 계정 `settings.json`의 `env`가 이 값을 덮으면 짧은 호출이 나갈 수 있다). PreToolUse는 같은 파일·같은 방식이라 함께 로드된다. 확인하지 못하면 배정하지 않는다. 결과는 계정별로 `GUARD_CHECK_TTL`초 재사용한다. 손으로 쓰는 `hflow guard check`는 계정 로드까지는 보지 않는다.
+- 손으로 큐 작업을 돌리는 서브는 플러그인을 설치했거나 `--plugin-dir`로 띄워야 L1이 걸린다(`install-hosts`는 PreToolUse를 등록하지 않는다).
+
+## 데몬 메인의 제한
+
+데몬이 띄우는 메인은 작업 서브가 아니라 위 판정을 받지 않는다. 대신 `--permission-mode dontAsk`와 `--allowedTools Read Glob Grep Edit(//<큐 폴더>/reports/**) Edit(//<저장소>/.hflow-input/**) Bash(<hflow>:*)`로 띄운다(`Edit` 규칙은 `Write`에도 걸린다. Claude Code 2.1.346에서 확인). 훅도 `HFLOW_ROLE=daemon-main`이면 두 폴더 밖의 `Write`·`Edit`를 막는다(계정 설정의 allow 규칙이 넓어도 걸리게 하는 2차 방어). 셸 명령은 권한 규칙만 거른다.
+
 ## 적용 대상
 
-- **환경 변수 `HFLOW_TASK`가 있는 세션(데몬 모드 서브)에만 적용한다.** 그 밖의 세션(일반 사용자 세션, 대화형 herdr-crew 메인·서브)은 입력도 읽지 않고 `hflow`도 불러오지 않은 채 즉시 통과한다. 시험이 이를 고정한다.
+- **판정표는 환경 변수 `HFLOW_TASK`가 있는 세션(데몬 모드 서브)에만 적용한다.** 그 밖의 세션(일반 사용자 세션, 대화형 herdr-crew 메인·서브)은 입력도 읽지 않고 `hflow`도 불러오지 않은 채 즉시 통과한다. 시험이 이를 고정한다.
 - 적용 대상은 **fail-closed**다. 입력 파싱 실패, 예외, 큐 DB 접근 실패, 진행 중이 아니거나 이 세션의 것이 아닌 작업(`HFLOW_WORKER` 불일치 포함), 모르는 도구·명령은 허용하지 않는다. 훅 스크립트는 `hflow`를 불러오지 못해도 종료 코드 2로 끝난다.
 - 막을 때는 **종료 코드 2 + stderr 사유**다(Claude Code·Codex 모두 차단으로 읽는다). 허용할 때 Claude는 `permissionDecision: "allow"` JSON을, Codex는 빈 성공을 받는다.
 

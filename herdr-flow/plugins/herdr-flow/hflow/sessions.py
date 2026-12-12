@@ -100,6 +100,12 @@ def _plugin_root():
     return Path(__file__).resolve().parent.parent
 
 
+def claude_command(config, command=None):
+    """에이전트의 claude 실행 (환경 변경, argv). `command`(HEADLESS_COMMAND)가 있으면 argv를 그것으로 바꾼다."""
+    env_changes, argv = models.launch_spec(config) if config else ({}, ['claude'])
+    return env_changes, split_command(command) if command else list(argv)
+
+
 class HeadlessHandle(SessionHandle):
     def __init__(self, proc, spec):
         self.proc = proc
@@ -178,10 +184,8 @@ class HeadlessBackend(SessionBackend):
 
     def argv(self, spec):
         """실행할 (argv, 환경 변경). 훅이 로드되도록 `--plugin-dir`을 준다(`--bare`는 훅을 끄므로 쓰지 않는다)."""
-        env_changes, argv = models.launch_spec(spec.config) if spec.config else ({}, ['claude'])
-        if self.command:
-            argv = split_command(self.command)
-        argv = list(argv) + ['-p', '--output-format', 'stream-json', '--verbose', '--model', spec.model,
+        env_changes, argv = claude_command(spec.config, self.command)
+        argv = argv + ['-p', '--output-format', 'stream-json', '--verbose', '--model', spec.model,
                              '--plugin-dir', str(self.plugin_root)] + list(spec.extra_args)
         return argv, env_changes
 

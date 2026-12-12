@@ -50,7 +50,21 @@ def render(host, env, root=ROOT):
     return msg + '\n' if msg else ''
 
 
+def leave_probe_mark(env):
+    """배정 전 점검(guard_hosts.load_probe): 이 플러그인의 훅이 그 계정에서 실제로 실행됐다는 표지를 남긴다."""
+    path = env.get('HFLOW_HOOK_PROBE_FILE')
+    if not path:
+        return
+    try:
+        with open(path + '.tmp', 'w', encoding='utf-8') as handle:
+            handle.write(str(ROOT))
+        os.replace(path + '.tmp', path)
+    except OSError:
+        pass
+
+
 def main(argv):
+    leave_probe_mark(os.environ)
     out = render(argv[1] if len(argv) > 1 else '', os.environ)
     if out:
         sys.stdout.buffer.write(out.encode('utf-8'))

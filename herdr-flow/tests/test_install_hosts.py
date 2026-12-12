@@ -24,8 +24,9 @@ def shells():
         return {'sh': lambda cmd, env: subprocess.run(['/bin/sh', '-c', cmd], capture_output=True, env=env, timeout=60)}
     found = {'cmd': lambda cmd, env: subprocess.run(cmd, shell=True, capture_output=True, env=env, timeout=60)}
     git = shutil.which('git')
-    bash = Path(git).resolve().parents[1] / 'bin' / 'bash.exe' if git else None
-    if bash and bash.is_file():
+    bash = next((p / 'bin' / 'bash.exe' for p in (Path(git).resolve().parents if git else ())
+                 if (p / 'bin' / 'bash.exe').is_file()), None)
+    if bash:
         found['bash'] = lambda cmd, env: subprocess.run([str(bash), '-c', cmd], capture_output=True, env=env, timeout=60)
     powershell = shutil.which('powershell')
     if powershell:

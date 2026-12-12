@@ -51,7 +51,7 @@
 | `herdr` | `HERDR_ENV=1`이면 기본 | herdr 패널에서 실행. 진행이 보인다. 완료는 `CREW-DONE <id>` 표지 또는 패널 종료 |
 | `headless` | 그 밖 | `claude -p --output-format stream-json`. 출력 줄이 활동. 사용자가 없어도 돈다 |
 
-`BACKEND`(`herdr`|`headless`)로 고정할 수 있다. 둘 다 서브에 `HERDR_CREW_ROLE=sub`, `HFLOW_TASK`, `HFLOW_WORKER`, `HFLOW_ROOT`, `HFLOW_DIR`를 넣고 `--plugin-dir`로 이 플러그인을 로드시켜 L1 훅이 걸리게 한다.
+`BACKEND`(`herdr`|`headless`)로 고정할 수 있다. 둘 다 서브에 `HERDR_CREW_ROLE=sub`, `HFLOW_TASK`, `HFLOW_WORKER`, `HFLOW_ROOT`, `HFLOW_DIR`, `HFLOW_PYTHON`을 넣고 `--plugin-dir`로 이 플러그인을 로드시켜 L1 훅이 걸리게 한다. 배정 전에 그 계정에서 훅이 실제로 로드되는지 확인한다(`security.md`).
 
 ## 3. 비상주 메인 세션(이 절이 "데몬이 띄운 메인"의 절차)
 
@@ -63,6 +63,7 @@
 - 위임하지 않는다. 판단과 `hflow queue` 호출을 직접 한다(`rules.md`의 "메인은 위임" 규칙은 대화형 모드용이다).
 - 큐는 `hflow queue ...`로만 쓴다. DB를 열지 않는다.
 - 내린 판단마다 `queue log "<한 줄>" [--task T-id]`를 남긴다. 다음 메인이 이것을 입력으로 받는다.
+- 파일은 보고서 폴더와 저장소의 `.hflow-input/`(새 명세·결정 문서)에만 쓴다. 다른 편집은 거부된다.
 - 사용자에게 알릴 내용은 지시문이 알려 준 보고서 파일에 마크다운으로 쓴다. 여러 건은 한 보고로 묶는다. 사용자는 `hflow decide`·`hflow status`로 읽는다.
 - 사용률이 `MAIN_LIMIT`(60%)을 넘으면 지금 이벤트를 마무리하고 끝낸다. 처리 못 한 이벤트는 데몬이 새 메인에 다시 넘긴다.
 - 끝났다는 표지로 화면에 `CREW-DONE <세션 id>` 한 줄을 출력한다(지시문이 알려 준다).
@@ -111,6 +112,6 @@
 
 ## 6. 알려진 한계
 
-- headless 메인은 `--allowedTools`로 `Read·Glob·Grep·Write·Edit`와 `hflow`만 물어보지 않고 쓴다. herdr 패널 메인에도 같은 인자를 주지만, 폴더 신뢰·권한 창에서 멈추면 데몬은 `BLOCKED`로 보고 기동 실패로 처리한다(자동 승인하지 않는다).
+- 메인은 `dontAsk` 모드에서 읽기, `hflow`, 보고서·`.hflow-input/` 편집만 쓴다(`security.md`). herdr 패널 메인에도 같은 인자를 주지만, 폴더 신뢰·권한 창에서 멈추면 데몬은 `BLOCKED`로 보고 기동 실패로 처리한다(자동 승인하지 않는다).
 - 컨텍스트 사용률(60/80/90%) 측정과 인계 지시 주입, 컨테이너(L0)는 6단계다. 지금은 `IDLE_TIMEOUT`·`MAIN_RUN_LIMIT`·리스 만료로만 멈춤을 잡는다.
 - 데몬이 죽으면 살아 있던 headless 자식은 출력 파이프가 끊겨 같이 끝난다. herdr 패널은 남을 수 있고, 다음 `start`의 복구가 기록된 패널을 닫는다.
