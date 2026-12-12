@@ -33,7 +33,7 @@
 - **개인 환경 값.** `seed-tiers.json`에서 opencode의 `hosts`(특정 호스트 이름)를 뺐다. 호스트별 값은 `local.json`의 `agents` 항목으로 덮어쓴다. `claude-co`·`claude-per`의 기본 실행 명령·설정 폴더는 `~` 기준 일반값이라 남겼다.
 - **감시.** `watch_sub.sh`는 Python `hflow watch`로 바꿨다. 첫 줄 `DONE|QUESTION|LIMIT|PROMPT|GONE`은 같다. `--auto-approve`와 프로젝트 전용 정규식은 옮기지 않았다.
 - **훅.** 세션 시작 훅은 플러그인 훅이다. Claude는 `${user_config.python_path}`, Codex는 `HFLOW_PYTHON`(없으면 Windows `py -3`)으로 Python을 찾는다. `python3`을 가정하지 않는다.
-- **호스트 설치.** 플러그인으로 설치할 수 없는 agy와 다중 Claude 계정은 `hflow install-hosts`로 등록한다. 기본은 dry-run이고 `--apply`가 있어야 바꾼다. 옛 herdr-crew 링크·훅도 이 명령이 찾아 해제하되 원본 폴더는 지우지 않는다.
+- **호스트 설치.** 플러그인으로 설치할 수 없는 agy와 다중 Claude 계정은 `hflow install-hosts`로 등록한다. 기본은 dry-run이고 `--apply`가 있어야 바꾼다. 설치는 옛 herdr-crew를 건드리지 않고, 해제는 `--legacy-only`에서만 한다(원본 폴더는 지우지 않는다). 훅 명령은 실제로 실행해 확인한 뒤에만 기록한다.
 - **이중 훅 위험.** 옛 훅과 새 훅이 같은 호스트에 함께 있으면 세션 시작 문구가 두 번 나온다. 옛 것을 해제할 때까지 겹친다.
 
 ## 2단계(SQLite 큐)에서 정한 것

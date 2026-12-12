@@ -3,6 +3,9 @@ import json
 import os
 from pathlib import Path
 import stat
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -12,7 +15,23 @@ import support  # noqa: F401
 from hflow import install_hosts as ih
 from hflow import util
 
-NO_CROSS = {'claude', 'claude-per', 'codex', 'agy'}
+PYTHON = Path(sys.executable).as_posix()
+
+
+def shells():
+    """이 컴퓨터에서 훅 명령이 실행될 수 있는 셸: {이름: 명령 문자열을 실행하는 함수}."""
+    if not util.WINDOWS:
+        return {'sh': lambda cmd, env: subprocess.run(['/bin/sh', '-c', cmd], capture_output=True, env=env, timeout=60)}
+    found = {'cmd': lambda cmd, env: subprocess.run(cmd, shell=True, capture_output=True, env=env, timeout=60)}
+    git = shutil.which('git')
+    bash = Path(git).resolve().parents[1] / 'bin' / 'bash.exe' if git else None
+    if bash and bash.is_file():
+        found['bash'] = lambda cmd, env: subprocess.run([str(bash), '-c', cmd], capture_output=True, env=env, timeout=60)
+    powershell = shutil.which('powershell')
+    if powershell:
+        found['powershell'] = lambda cmd, env: subprocess.run([powershell, '-NoProfile', '-NonInteractive', '-Command', cmd],
+                                                              capture_output=True, env=env, timeout=60)
+    return found
 
 
 def which_of(*names):
@@ -26,7 +45,7 @@ class InstallHostsTest(unittest.TestCase):
         self.home = Path(self.tmp.name)
         # Windows의 Path.home()은 HOME이 아니라 USERPROFILE을 본다. SYSTEMROOT·COMSPEC은 Windows 하위 프로세스에 필요하다.
         env = {'HOME': self.tmp.name, 'USERPROFILE': self.tmp.name, 'HERDR_CREW_HOME': self.tmp.name + '/config'}
-        env.update({k: os.environ[k] for k in ('PATH', 'SYSTEMROOT', 'COMSPEC') if k in os.environ})
+        env.update({k: os.environ[k] for k in ('PATH', 'PATHEXT', 'SYSTEMROOT', 'COMSPEC', 'PROGRAMFILES', 'LOCALAPPDATA') if k in os.environ})
         patcher = patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -94,7 +113,12 @@ class InstallHostsTest(unittest.TestCase):
             self.assertEqual(list(p.parent.glob(p.name + '.bak-*')), [])
         self.assertTrue(os.path.lexists(self.home / '.claude' / 'skills' / 'herdr-crew'))
         self.assertFalse(os.path.lexists(self.home / '.claude' / 'skills' / 'herdr-flow-main'))
+        self.assertIn('--legacy-only', out)
+        rc, out = self.run_main(['--legacy-only'])
+        self.assertEqual(rc, 0, out)
         self.assertIn('old link remove', out)
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(os.path.lexists(self.home / '.claude' / 'skills' / 'herdr-crew'))
 
     def test_apply_installs_and_is_idempotent(self):
         self.make_home_dirs()
@@ -125,27 +149,89 @@ class InstallHostsTest(unittest.TestCase):
 
     def test_host_option_and_python_option(self):
         self.make_home_dirs()
-        rc, out = self.run_main(['--apply', '--host', 'codex', '--python', 'my-python'])
+        rc, out = self.run_main(['--apply', '--host', 'codex', '--python', PYTHON])
         self.assertEqual(rc, 0, out)
         data = json.loads((self.home / '.codex' / 'hooks.json').read_text(encoding='utf-8'))
         command = data['hooks']['SessionStart'][0]['hooks'][0]['command']
-        self.assertTrue(command.startswith('my-python '), command)
+        self.assertIn(Path(PYTHON).name, command.split(' session_start')[0])
         self.assertTrue(command.endswith(' codex'))
         self.assertFalse((self.home / '.claude' / 'skills').exists())
         self.assertFalse((self.home / '.gemini' / 'config' / 'hooks.json').exists())
 
-    def test_hook_cmd_quotes_python_with_space(self):
-        command = ih.hook_cmd(str(self.home / 'dir with space' / 'python'), 'agy')
-        self.assertTrue(command.startswith('"') if util.WINDOWS else command.startswith("'"), command)
-        self.assertTrue(command.endswith(' agy'))
+    # ---- 훅 명령(C6) ----
+    def assertRunsInEveryShell(self, command):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('HFLOW_')}
+        env.update(HERDR_ENV='1', HERDR_CREW_ROLE='sub')
+        for name, run in shells().items():
+            result = run(command, env)
+            self.assertEqual(result.returncode, 0, (name, command, result.stderr))
+            self.assertIn(b'[herdr-flow]', result.stdout, (name, command))
+
+    def test_the_recorded_command_runs_in_every_shell(self):
+        self.make_home_dirs()
+        rc, out = self.run_main(['--apply', '--host', 'claude', '--host', 'agy'])
+        self.assertEqual(rc, 0, out)
+        for path in (self.home / '.claude' / 'settings.json', self.home / '.gemini' / 'config' / 'hooks.json'):
+            data = json.loads(path.read_text(encoding='utf-8'))
+            starts = data['hooks']['SessionStart'][0]['hooks'] if 'hooks' in data else data['herdr-flow']['SessionStart']
+            command = starts[0]['command']
+            self.assertNotIn('\\', command)
+            self.assertRunsInEveryShell(command)
+
+    def test_a_script_path_with_spaces_still_runs_in_every_shell(self):
+        folder = self.home / 'plug in' / 'hooks'
+        folder.mkdir(parents=True)
+        shutil.copy(str(ih.HOOK_SCRIPT), str(folder / 'session_start.py'))
+        with patch.object(ih, 'HOOK_SCRIPT', folder / 'session_start.py'):
+            command = ih.hook_cmd(PYTHON, 'claude')
+        self.assertRunsInEveryShell(command)
+
+    def test_python_path_with_spaces_is_never_recorded_in_a_form_a_shell_cannot_run(self):
+        spaced = str(self.home / 'dir with space' / 'python')
+        if not util.WINDOWS:
+            self.assertTrue(ih.hook_cmd(spaced, 'agy').startswith("'"))
+            return
+        with self.assertRaises(ih.Stop):  # 없는 경로라 짧은 이름이 없다
+            ih.hook_cmd(spaced, 'agy')
+        real = Path(os.environ.get('PROGRAMFILES', ''))
+        if ' ' in str(real) and real.is_dir():
+            try:
+                command = ih.hook_cmd(str(real), 'agy')
+            except ih.Stop:
+                return  # 짧은 이름이 꺼진 볼륨
+            self.assertNotIn('"', command.split(' ')[0])
+            self.assertNotIn('Program Files', command.split(' ')[0])
+
+    def test_a_command_that_does_not_run_stops_before_any_change(self):
+        self.make_home_dirs()
+        settings = self.home / '.claude' / 'settings.json'
+        settings.write_text('{"model": "sonnet"}', encoding='utf-8')
+        rc, out = self.run_main(['--apply', '--python', str(self.home / 'no-such-python')])
+        self.assertEqual(rc, 2, out)
+        self.assertIn('STOP:', out)
+        self.assertEqual(settings.read_text(encoding='utf-8'), '{"model": "sonnet"}')
+        self.assertFalse(os.path.lexists(self.home / '.claude' / 'skills' / 'herdr-flow-main'))
 
     # ---- 옛 herdr-crew 해제 ----
-    def test_legacy_removed_targets_kept_other_hooks_kept_idempotent(self):
-        old_repo = self.legacy_fixture()
+    def test_apply_leaves_the_old_herdr_crew_alone(self):
+        self.legacy_fixture()
+        before = self.snapshot()
         rc, out = self.run_main(['--apply'])
         self.assertEqual(rc, 0, out)
+        for old in ('.claude/skills/herdr-crew', '.codex/skills/herdr-crew-codex', '.gemini/config/skills/herdr-crew-agy'):
+            self.assertTrue(os.path.lexists(self.home / old), old)
+        self.assertEqual(self.snapshot()[self.home / '.codex' / 'hooks.json'], before[self.home / '.codex' / 'hooks.json'])
+        self.assertIn('herdr-crew', (self.home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
+        self.assertIn('herdr-crew', (self.home / '.gemini/config/hooks.json').read_text(encoding='utf-8'))
+        self.assertIn('--legacy-only', out)  # 남아 있음을 알린다
+        self.assertNotIn('old link', out)
+
+    def test_legacy_only_removes_old_links_and_hooks_and_is_idempotent(self):
+        old_repo = self.legacy_fixture()
+        rc, out = self.run_main(['--apply', '--legacy-only'])
+        self.assertEqual(rc, 0, out)
         after_first = self.snapshot()
-        rc, out2 = self.run_main(['--apply'])
+        rc, out2 = self.run_main(['--apply', '--legacy-only'])
         self.assertEqual(rc, 0, out2)
         self.assertEqual(self.snapshot(), after_first)
         for old in ('.claude/skills/herdr-crew', '.codex/skills/herdr-crew-codex', '.gemini/config/skills/herdr-crew-agy'):
@@ -154,23 +240,25 @@ class InstallHostsTest(unittest.TestCase):
             self.assertEqual((old_repo / name / 'keep.txt').read_text(encoding='utf-8'), 'keep')
         self.assertEqual(out.count('old link removed'), 3, out)
         self.assertEqual(out.count('old hook removed'), 3, out)
-        # 설정 파일마다 첫 실행에서만 백업 1개
         for p in self.files:
             self.assertEqual(len(list(p.parent.glob(p.name + '.bak-*-herdr-flow'))), 1, p)
         claude = json.loads((self.home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
-        starts = claude['hooks']['SessionStart']
-        commands = [e['hooks'][0]['command'] for e in starts]
-        self.assertEqual(commands[0], 'echo before')
-        self.assertEqual(commands[1], 'echo after')
-        self.assertIn('session_start.py', commands[2])
+        self.assertEqual([e['hooks'][0]['command'] for e in claude['hooks']['SessionStart']], ['echo before', 'echo after'])
         self.assertEqual(claude['hooks']['Stop'], self.files_orig_stop())
         codex = json.loads((self.home / '.codex' / 'hooks.json').read_text(encoding='utf-8'))
-        # codex는 기본 설치 대상이 아니므로 옛 훅만 사라지고 새 훅은 없다
         self.assertEqual([e['hooks'][0]['command'] for e in codex['hooks']['SessionStart']], ['echo codex-first'])
         agy = json.loads((self.home / '.gemini/config/hooks.json').read_text(encoding='utf-8'))
-        self.assertEqual(list(agy), ['other-hook', 'herdr-crew', 'herdr-flow'])
+        self.assertEqual(list(agy), ['other-hook', 'herdr-crew'])
         self.assertEqual([h['command'] for h in agy['herdr-crew']['SessionStart']], ['echo agy-before'])
         self.assertEqual(agy['other-hook'], {'SessionStart': [{'type': 'command', 'command': 'echo other'}]})
+
+    def test_legacy_only_can_be_limited_to_one_host(self):
+        self.legacy_fixture()
+        rc, out = self.run_main(['--apply', '--legacy-only', '--host', 'agy'])
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.lexists(self.home / '.gemini/config/skills/herdr-crew-agy'))
+        self.assertTrue(os.path.lexists(self.home / '.claude/skills/herdr-crew'))
+        self.assertTrue(os.path.lexists(self.home / '.codex/skills/herdr-crew-codex'))
 
     def files_orig_stop(self):
         return [{'hooks': [{'type': 'command', 'command': 'echo stop'}]}]
@@ -180,9 +268,9 @@ class InstallHostsTest(unittest.TestCase):
         path = self.home / '.gemini' / 'config' / 'hooks.json'
         path.write_text(json.dumps({'herdr-crew': {'SessionStart': [
             {'type': 'command', 'command': 'python3 /old/herdr-crew/hooks/session-start.py agy'}]}}), encoding='utf-8')
-        rc, out = self.run_main(['--apply'])
+        rc, out = self.run_main(['--apply', '--legacy-only'])
         self.assertEqual(rc, 0, out)
-        self.assertEqual(list(json.loads(path.read_text(encoding='utf-8'))), ['herdr-flow'])
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {})
 
     def test_legacy_only_does_not_install(self):
         self.legacy_fixture()
@@ -193,16 +281,6 @@ class InstallHostsTest(unittest.TestCase):
         self.assertEqual(len(claude['hooks']['SessionStart']), 2)
         self.assertFalse(os.path.lexists(self.home / '.claude' / 'skills' / 'herdr-crew'))
 
-    def test_keep_legacy_leaves_old_links_and_hooks(self):
-        self.legacy_fixture()
-        before = self.snapshot()
-        rc, out = self.run_main(['--apply', '--keep-legacy'])
-        self.assertEqual(rc, 0, out)
-        self.assertTrue(os.path.lexists(self.home / '.claude' / 'skills' / 'herdr-crew'))
-        self.assertEqual(self.snapshot()[self.home / '.codex' / 'hooks.json'], before[self.home / '.codex' / 'hooks.json'])
-        self.assertTrue(os.path.lexists(self.home / '.claude' / 'skills' / 'herdr-flow-main'))
-        self.assertIn('herdr-crew', (self.home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
-
     def test_real_dir_or_wrong_target_is_left_alone(self):
         self.make_home_dirs()
         real_dir = self.home / '.codex' / 'skills' / 'herdr-crew-codex'
@@ -211,7 +289,7 @@ class InstallHostsTest(unittest.TestCase):
         other = self.home / 'other-skill'
         other.mkdir()
         self.make_link(self.home / '.gemini' / 'config' / 'skills' / 'herdr-crew-agy', other)
-        rc, out = self.run_main(['--apply'])
+        rc, out = self.run_main(['--apply', '--legacy-only'])
         self.assertEqual(rc, 0, out)
         self.assertIn('링크가 아니라 건드리지 않음', out)
         self.assertIn('링크 대상 이름이 달라 건드리지 않음', out)
@@ -219,33 +297,8 @@ class InstallHostsTest(unittest.TestCase):
         self.assertTrue(os.path.lexists(self.home / '.gemini' / 'config' / 'skills' / 'herdr-crew-agy'))
         self.assertTrue(other.is_dir())
 
-    def test_new_link_created_before_old_link_removed(self):
+    def test_link_creation_failure_stops_before_the_hook_is_written(self):
         self.make_home_dirs()
-        old_target = self.home / 'old-repo' / 'herdr-crew-agy'
-        old_target.mkdir(parents=True)
-        self.make_link(self.home / '.gemini' / 'config' / 'skills' / 'herdr-crew-agy', old_target)
-        order = []
-        orig_make, orig_remove = ih.Installer.make_dir_link, ih.Installer.remove_link
-
-        def trace_make(inst, dst, src):
-            order.append('make')
-            return orig_make(inst, dst, src)
-
-        def trace_remove(path):
-            order.append('remove')
-            return orig_remove(path)
-
-        with patch.object(ih.Installer, 'make_dir_link', trace_make), patch.object(ih.Installer, 'remove_link', staticmethod(trace_remove)):
-            rc, out = self.run_main(['--apply'], which=('agy',))
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(order, ['make', 'make', 'remove'])
-
-    def test_link_creation_failure_stops_and_keeps_old_link(self):
-        self.make_home_dirs()
-        old_target = self.home / 'old-repo' / 'herdr-crew-agy'
-        old_target.mkdir(parents=True)
-        old_link = self.home / '.gemini' / 'config' / 'skills' / 'herdr-crew-agy'
-        self.make_link(old_link, old_target)
 
         def fail(inst, dst, src):
             raise OSError('simulated link failure')
@@ -254,7 +307,7 @@ class InstallHostsTest(unittest.TestCase):
             rc, out = self.run_main(['--apply'], which=('agy',))
         self.assertEqual(rc, 2)
         self.assertIn('STOP:', out)
-        self.assertTrue(os.path.lexists(old_link))
+        self.assertFalse((self.home / '.gemini' / 'config' / 'hooks.json').exists())
 
     # ---- 사전 검사 ----
     def test_conflicting_new_link_stops_without_changes(self):
@@ -280,20 +333,20 @@ class InstallHostsTest(unittest.TestCase):
 
         # 1) JSON 후행 쉼표 오류
         codex_path.write_text('{"hooks": {},}', encoding='utf-8')
-        rc, out = self.run_main(['--apply'])
+        rc, out = self.run_main(['--apply', '--host', 'codex', '--host', 'claude', '--host', 'agy'])
         self.assertEqual(rc, 2)
         self.assertIn('STOP:', out)
         assert_untouched()
         # 2) UTF-8 BOM
         codex_path.write_bytes(b'\xef\xbb\xbf{"hooks": {}}')
-        rc, out = self.run_main(['--apply'])
+        rc, out = self.run_main(['--apply', '--host', 'codex', '--host', 'claude', '--host', 'agy'])
         self.assertEqual(rc, 2)
         assert_untouched()
         # 3) 읽기 전용 파일(바꿀 내용이 있을 때)
         codex_path.write_text(before[codex_path], encoding='utf-8')
         os.chmod(codex_path, stat.S_IREAD)
         self.addCleanup(lambda: os.chmod(codex_path, stat.S_IREAD | stat.S_IWRITE) if codex_path.exists() else None)
-        rc, out = self.run_main(['--apply'])
+        rc, out = self.run_main(['--apply', '--host', 'codex', '--host', 'claude', '--host', 'agy'])
         self.assertEqual(rc, 2)
         self.assertIn('STOP:', out)
         assert_untouched()

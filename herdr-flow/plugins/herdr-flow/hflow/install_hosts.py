@@ -1,12 +1,14 @@
-"""agy·여러 Claude 계정(필요하면 Codex)에 스킬 링크와 세션 시작 훅을 등록하고, 옛 herdr-crew 링크·훅을 해제한다.
+"""agy·여러 Claude 계정(필요하면 Codex)에 스킬 링크와 세션 시작 훅을 등록한다. 옛 herdr-crew 해제는 따로 지시할 때만 한다.
 
-사용: hflow install-hosts [--apply] [--host claude|codex|agy]... [--python 경로] [--keep-legacy | --legacy-only]
+사용: hflow install-hosts [--apply] [--host claude|codex|agy]... [--python 경로] [--legacy-only]
 
 - 기본은 dry-run이다. 바꿀 내용만 출력하고 아무것도 쓰지 않는다. `--apply`가 있어야 바꾼다.
 - 설치 대상 기본값은 Claude 계정(`local.json`까지 반영)과 agy다. Claude·Codex 마켓플레이스로 플러그인을 설치한 호스트는 훅이
   이미 있으므로 대상에서 뺀다(중복 훅 방지). Codex가 필요하면 `--host codex`.
-- 옛 herdr-crew의 스킬 링크(`herdr-crew`, `herdr-crew-claude|codex|agy`)와 세션 시작 훅은 설치된 모든 호스트에서 찾아 해제한다.
-  링크는 링크 자체만 지운다. 링크가 가리키는 원본 폴더는 지우지 않는다. 링크가 아닌 실제 폴더는 건드리지 않고 알린다.
+- **설치는 옛 herdr-crew를 건드리지 않는다.** `--legacy-only`를 주면 새로 설치하지 않고 옛 herdr-crew의 스킬 링크(`herdr-crew`,
+  `herdr-crew-claude|codex|agy`)와 세션 시작 훅만 해제한다(`--host`가 없으면 설치된 모든 호스트). 링크는 링크 자체만 지운다. 링크가 가리키는 원본 폴더는 지우지 않는다. 링크가 아닌 실제 폴더는 건드리지 않고 알린다.
+- 훅 명령은 기록하기 전에 이 컴퓨터의 셸(Windows: Git Bash·cmd·PowerShell, 그 밖: sh)로 실제로 실행해 확인한다. 하나라도
+  실패하면 아무것도 바꾸지 않고 STOP한다.
 - 바꾸는 설정 파일은 먼저 `<파일>.bak-<시각>-herdr-flow`로 백업한다.
 - 모든 대상의 링크·설정 파일·쓰기 가능 여부를 먼저 검사해 하나라도 걸리면 아무것도 바꾸지 않고 STOP한다.
 - Windows: 심볼릭 링크 권한이 없으면 디렉터리 연결(junction)을 쓴다.
@@ -55,15 +57,90 @@ def is_new_hook_cmd(cmd):
     return isinstance(cmd, str) and bool(NEW_HOOK_RE.search(cmd))
 
 
+# 따옴표 없이 bash·cmd·PowerShell이 같은 뜻으로 읽는 단어(`~`는 8.3 짧은 이름 때문에 단어 중간에만)
+PLAIN_WORD = re.compile(r'[\w./:+-][\w./:+~-]*')
+VERIFY_TIMEOUT = 60
+
+
+def _short_path(path):
+    """Windows 8.3 짧은 경로. 없는 경로이거나 볼륨에서 짧은 이름이 꺼져 있으면 None."""
+    try:
+        import ctypes
+        buffer = ctypes.create_unicode_buffer(1024)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, len(buffer))
+    except (AttributeError, OSError):
+        return None
+    return buffer.value if 0 < length < len(buffer) else None
+
+
+def _command_word(python):
+    """명령 자리의 단어. PowerShell은 따옴표로 시작하는 명령을 실행하지 않으므로 따옴표 없이 적을 수 있어야 한다."""
+    text = python.replace('\\', '/')
+    if not PLAIN_WORD.fullmatch(text):
+        text = (_short_path(python) or python).replace('\\', '/')
+    if not PLAIN_WORD.fullmatch(text):
+        raise Stop(f'Python 경로를 모든 셸에서 쓸 수 있게 적을 수 없다(공백·특수 문자): {python}. --python으로 공백 없는 경로를 준다')
+    return text
+
+
+def _argument(text):
+    if PLAIN_WORD.fullmatch(text):
+        return text
+    if any(c in text for c in '"$`%!'):
+        raise Stop(f'셸마다 다르게 읽는 글자가 든 경로다: {text}')
+    return f'"{text}"'
+
+
 def hook_cmd(python, host):
-    script = HOOK_SCRIPT.as_posix() if WINDOWS else str(HOOK_SCRIPT)
-    if WINDOWS:
-        return subprocess.list2cmdline([python, script, host])  # 공백이 있을 때만 따옴표를 붙인다
-    return shlex.join([python, script, host])
+    if not WINDOWS:
+        return shlex.join([python, str(HOOK_SCRIPT), host])
+    return ' '.join([_command_word(python), _argument(HOOK_SCRIPT.as_posix()), host])
+
+
+def _git_bash():
+    """Claude Code가 Windows에서 훅을 실행하는 Git Bash. WSL의 System32\\bash.exe는 쓰지 않는다."""
+    candidates = [os.environ.get('CLAUDE_CODE_GIT_BASH_PATH')]
+    for folder in os.environ.get('PATH', '').split(os.pathsep):
+        if folder and os.path.isfile(os.path.join(folder, 'git.exe')):
+            candidates.append(os.path.join(folder, '..', 'bin', 'bash.exe'))
+            candidates.append(os.path.join(folder, '..', '..', 'bin', 'bash.exe'))
+    for base, tail in (('ProgramFiles', 'Git'), ('LOCALAPPDATA', os.path.join('Programs', 'Git'))):
+        if os.environ.get(base):
+            candidates.append(os.path.join(os.environ[base], tail, 'bin', 'bash.exe'))
+    return next((c for c in candidates if c and os.path.isfile(c)), None)
+
+
+def _shell_runs(cmd):
+    """이 컴퓨터의 셸마다 `cmd`를 실행하는 subprocess 인자: [(셸 이름, args, shell)]."""
+    if not WINDOWS:
+        return [('sh', ['/bin/sh', '-c', cmd], False)]
+    runs = [('cmd', cmd, True)]
+    bash = _git_bash()
+    if bash:
+        runs.append(('Git Bash', [bash, '-c', cmd], False))
+    powershell = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    if os.path.isfile(powershell):
+        runs.append(('PowerShell', [powershell, '-NoProfile', '-NonInteractive', '-Command', cmd], False))
+    return runs
+
+
+def verify_hook_cmd(cmd):
+    """훅 명령을 서브 세션 환경으로 실제로 실행해 안내 문구가 나오는지 본다. 실패하면 Stop."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('HFLOW_')}
+    env.update(HERDR_ENV='1', HERDR_CREW_ROLE='sub')
+    for name, args, shell in _shell_runs(cmd):
+        try:
+            result = subprocess.run(args, shell=shell, capture_output=True, env=env, stdin=subprocess.DEVNULL,
+                                    timeout=VERIFY_TIMEOUT)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Stop(f'훅 명령을 {name}에서 실행하지 못했다: {cmd} ({exc})') from exc
+        if result.returncode != 0 or b'[herdr-flow]' not in result.stdout:
+            detail = result.stderr.decode('utf-8', 'replace').strip()[:300]
+            raise Stop(f'훅 명령이 {name}에서 동작하지 않는다(종료 코드 {result.returncode}): {cmd} {detail}')
 
 
 class Installer:
-    def __init__(self, apply=False, hosts=DEFAULT_HOSTS, python=None, install=True, legacy=True):
+    def __init__(self, apply=False, hosts=DEFAULT_HOSTS, python=None, install=True, legacy=False):
         self.apply = apply
         self.hosts = tuple(hosts)
         self.python = python or sys.executable
@@ -71,6 +148,7 @@ class Installer:
         self.legacy = legacy
         self.ts = time.strftime('%Y%m%d-%H%M%S')
         self.home = Path.home()
+        self.verified = set()
 
     def say(self, *parts):
         print(('' if self.apply else '[dry-run] ') + ' '.join(str(p) for p in parts), flush=True)
@@ -372,21 +450,39 @@ class Installer:
             if 'note' in target:
                 actions.append({'kind': 'note', 'parts': (target['note'],)})
                 continue
-            install = self.install and target['host'] in self.hosts
+            if target['host'] not in self.hosts:
+                if self.install:
+                    self.note_leftovers(actions, target)
+                continue
             action = {'kind': 'target', 'label': target['label'], 'links': [], 'legacy_links': [], 'notes': [], 'hook': None}
-            if install:
+            if self.install:
                 action['links'] = self.plan_new_links(target['skills'])
             if self.legacy:
                 action['legacy_links'], action['notes'] = self.plan_legacy_links(target['skills'])
-            cmd = hook_cmd(self.python, target['host'])
+            cmd = hook_cmd(self.python, target['host']) if self.install else ''
+            if self.install and cmd not in self.verified:
+                verify_hook_cmd(cmd)
+                self.verified.add(cmd)
             if target['host'] == 'agy':
-                action['hook'] = self.plan_agy_hook(target['settings'], cmd, install, self.legacy)
+                action['hook'] = self.plan_agy_hook(target['settings'], cmd, self.install, self.legacy)
             else:
-                action['hook'] = self.plan_nested_hook(target['settings'], target['default'], target['host'], cmd, install, self.legacy)
-            if not install and not self.legacy:
-                continue
+                action['hook'] = self.plan_nested_hook(target['settings'], target['default'], target['host'], cmd,
+                                                       self.install, self.legacy)
             actions.append(action)
+            if self.install:
+                self.note_leftovers(actions, target)
         return actions
+
+    def note_leftovers(self, actions, target):
+        """설치할 때 옛 herdr-crew가 남아 있으면 알리기만 한다(세션 시작 지시가 둘 다 들어간다)."""
+        left = [name for name in LEGACY_LINKS if os.path.lexists(target['skills'] / name)]
+        try:
+            text = target['settings'].read_text(encoding='utf-8') if target['settings'].is_file() else ''
+        except (OSError, UnicodeDecodeError):
+            text = ''
+        if left or re.search(r'herdr-crew[^"\n]*session-start\.(?:py|sh)', text):
+            actions.append({'kind': 'note', 'parts': (
+                f"주의: 옛 herdr-crew가 남아 있다({target['label']}). 그대로 두었다. 해제는 `hflow install-hosts --legacy-only`",)})
 
     def run(self):
         # 1단계(사전 검사): 어떤 링크·파일도 바꾸기 전에 모든 대상을 검사한다.
@@ -439,11 +535,11 @@ def main(argv=None):
     parser.add_argument('--apply', action='store_true', help='실제로 바꾼다(없으면 dry-run)')
     parser.add_argument('--host', action='append', choices=HOST_CHOICES, help='설치할 호스트(여러 번 가능). 기본: claude, agy')
     parser.add_argument('--python', help='훅이 쓸 Python 실행 파일(기본: 지금 실행 중인 것)')
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument('--keep-legacy', action='store_true', help='옛 herdr-crew 링크·훅을 그대로 둔다')
-    group.add_argument('--legacy-only', action='store_true', help='새로 설치하지 않고 옛 herdr-crew 링크·훅만 해제한다')
+    parser.add_argument('--legacy-only', action='store_true',
+                        help='새로 설치하지 않고 옛 herdr-crew 링크·훅만 해제한다(--host가 없으면 모든 호스트)')
     args = parser.parse_args(argv)
-    installer = Installer(args.apply, args.host or DEFAULT_HOSTS, args.python, install=not args.legacy_only, legacy=not args.keep_legacy)
+    hosts = args.host or (HOST_CHOICES if args.legacy_only else DEFAULT_HOSTS)
+    installer = Installer(args.apply, hosts, args.python, install=not args.legacy_only, legacy=args.legacy_only)
     try:
         installer.run()
     except (Stop, ValueError, OSError) as exc:

@@ -27,6 +27,9 @@ python <플러그인 폴더>/scripts/hflow.py install-hosts   # hflow가 PATH에
 
 - 기본 대상은 Claude 계정(아래 3절 `local.json` 반영)과 agy다. 플러그인으로 이미 설치한 호스트에 또 등록하면 세션 시작 문구가 두 번 나오므로 그 호스트는 `--host`로 고른다(예: `--host agy`). Codex는 `--host codex`.
 - 등록하는 것: `<호스트 스킬 폴더>/herdr-flow-main`, `herdr-flow-sub` 링크와 SessionStart 훅. 훅은 `--python`으로 고른 Python(기본: 지금 실행 중인 것)을 쓴다.
+- **옛 herdr-crew는 건드리지 않는다.** 남아 있으면 알려 주기만 한다. 해제는 4절.
+- 훅 명령은 기록하기 전에 실제로 실행해 확인한다(Windows: Git Bash·cmd·PowerShell, 그 밖: sh). 하나라도 실패하면 `STOP:`이고 아무것도 바꾸지 않는다. Windows에서 Python 경로에 공백이 있으면 8.3 짧은 경로로 적고, 짧은 이름이 꺼진 볼륨이면 `--python`으로 공백 없는 경로를 준다.
+- **install-hosts는 보안 훅(PreToolUse, L1)을 등록하지 않는다.** 데몬 모드 서브는 데몬이 `--plugin-dir`로 플러그인을 직접 싣는다(`references/security.md`). 손으로 큐 작업을 돌리는 서브에 L1을 적용하려면 1절의 플러그인 설치나 `claude --plugin-dir <플러그인 폴더>`를 쓴다.
 - 바꾸는 설정 파일은 `<파일>.bak-<시각>-herdr-flow`로 백업한다. 링크가 아닌 실제 폴더가 같은 이름으로 있거나 JSON이 깨져 있으면 `STOP:`을 내고 아무것도 바꾸지 않는다.
 - Windows에서 심볼릭 링크 권한(개발자 모드)이 없으면 디렉터리 연결(junction)을 만든다.
 
@@ -66,6 +69,8 @@ python <플러그인 폴더>/scripts/hflow.py install-hosts   # hflow가 PATH에
 hflow install-hosts --legacy-only            # dry-run: 해제할 링크·훅 목록
 hflow install-hosts --legacy-only --apply    # 해제
 ```
+
+- `--host`가 없으면 설치된 모든 호스트에서 해제한다. 새 것을 등록한 호스트만 해제하려면 `--host`로 고른다. Codex에 새 것을 설치하지 않았는데 해제하면 Codex에는 세션 시작 지시가 남지 않는다.
 
 - 옛 링크(`herdr-crew`, `herdr-crew-claude|codex|agy`)는 링크 자체만 지운다. 가리키는 원본 폴더는 지우지 않는다. 링크가 아닌 실제 폴더는 건드리지 않고 알린다.
 - 옛 훅(`.../herdr-crew/hooks/session-start.(py|sh)`)은 설정 파일에서 그 항목만 뺀다. 같은 파일의 다른 훅은 그대로다. 바꾸기 전에 백업한다.
