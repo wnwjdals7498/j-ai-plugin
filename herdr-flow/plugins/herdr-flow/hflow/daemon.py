@@ -857,7 +857,8 @@ class Daemon:
         prompt_file.write_text(prompt, encoding='utf-8', newline='\n')
         return sessions.SessionSpec(session_id=session_id, role=role, task_id=task_id, cwd=cwd, env=env, env_extra=extra,
                                     prompt=prompt, prompt_file=prompt_file, agent=pick.agent, model=pick.model, config=config,
-                                    tiers=tiers, extra_args=extra_args, label=label, log_dir=folder)
+                                    tiers=tiers, extra_args=extra_args, label=label, log_dir=folder,
+                                    done_idle=self.p['MAIN_DONE_IDLE'] if role in ('main', 'perm') else 0)
 
     def _start_sub(self, task, pick, tiers):
         tid = task['task_id']

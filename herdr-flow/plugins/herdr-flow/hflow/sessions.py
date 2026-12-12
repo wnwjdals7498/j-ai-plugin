@@ -68,7 +68,7 @@ class SessionSpec:
     """세션 하나를 띄우는 데 필요한 값. `env`는 프로세스 전체 환경, `env_extra`는 데몬이 더한 것만(herdr 패널용)."""
 
     def __init__(self, *, session_id, role, task_id, cwd, env, env_extra, prompt, prompt_file, agent, model, config,
-                 tiers, extra_args=(), label=None, log_dir=None):
+                 tiers, extra_args=(), label=None, log_dir=None, done_idle=0):
         self.session_id = session_id
         self.role = role            # sub | main | perm
         self.task_id = task_id
@@ -84,6 +84,7 @@ class SessionSpec:
         self.extra_args = list(extra_args)
         self.label = label or task_id or session_id
         self.log_dir = Path(log_dir) if log_dir else None
+        self.done_idle = done_idle  # 0이면 끔. herdr 메인·권한 메인: `agent_status`가 idle·done으로 이만큼(초) 이어지면 완료
 
 
 class SessionHandle:
@@ -303,6 +304,10 @@ class HerdrHandle(SessionHandle):
         self._gone = False
         self._label = spec.label
         self._folder = spec.log_dir
+        self._done_idle = spec.done_idle if spec.role in ('main', 'perm') else 0
+        self._busy_seen = False     # 지시문을 받은 뒤 일하는(working·blocked) 모습을 본 적이 있다
+        self._still_since = None    # idle·done이 이어지기 시작한 때(화면이 바뀌면 다시 센다)
+        self._still_digest = None
         self.unmeasurable = None if (spec.config or {}).get('kind', 'claude') == 'claude' else \
             '호스트(%s)의 세션 기록 형식을 읽을 수 없다' % (spec.config or {}).get('kind')
 
@@ -321,7 +326,33 @@ class HerdrHandle(SessionHandle):
             self._digest = digest
             self._token += 1
             self._changed_at = self.clock()
+        if self._done_idle and not self._gone:
+            self._watch_status()
         return self._token
+
+    def _status(self):
+        """이 패널의 우리 에이전트가 보고하는 상태(working·blocked·idle·done). 읽을 수 없거나 다른 에이전트면 None."""
+        try:
+            answer = self.herdr.run(['agent', 'get', self.pane])
+        except (RuntimeError, OSError):
+            return None
+        agent = ((answer.get('result') or {}).get('agent') or {}) if isinstance(answer, dict) else {}
+        if agent.get('name') != self.name:
+            return None
+        return agent.get('agent_status')
+
+    def _watch_status(self):
+        """메인이 `CREW-DONE`을 빼먹어도 끝난 것을 알아채기 위한 관찰. 일찍 끝내지 않도록 조건을 둔다(`exited` 참고)."""
+        status = self._status()
+        if status in ('working', 'blocked'):
+            self._busy_seen = True
+            self._still_since = None
+        elif status in ('idle', 'done') and self._busy_seen:
+            if self._still_since is None or self._still_digest != self._digest:
+                self._still_since = self.clock()
+                self._still_digest = self._digest
+        else:
+            self._still_since = None    # 상태를 모르거나 아직 일을 시작하기 전
 
     def context(self):
         """claude 패널: 훅이 남긴 transcript 경로의 마지막 assistant 줄. 경로가 아직 없으면 None."""
@@ -338,6 +369,8 @@ class HerdrHandle(SessionHandle):
             return 1
         if watcher.has_marker(self._screen, self._marker):
             return 0
+        if self._done_idle and self._still_since is not None and self.clock() - self._still_since >= self._done_idle:
+            return 0    # 표지는 없지만 에이전트가 일을 마치고 `done_idle`초 동안 화면도 상태도 그대로다
         return None
 
     def kill(self):

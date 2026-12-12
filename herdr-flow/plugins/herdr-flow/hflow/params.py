@@ -48,6 +48,7 @@ DEFAULTS = {
     'GATE_DEFER_NOTIFY': 3,      # 같은 작업이 이 횟수만큼 연달아 보류되면 메인을 부른다(GATE_STUCK)
     'MAIN_MAX_RETRY': 3,         # 메인 호출이 이 횟수만큼 연달아 실패하면 묶음을 처리한 것으로 넘긴다
     'MAIN_RUN_LIMIT': 1800,      # 메인 세션 한 번의 최대 실행 시간(초)
+    'MAIN_DONE_IDLE': 30,        # herdr 메인·권한 메인 패널이 일한 뒤 idle·done으로 이만큼(초) 가만히 있으면 `CREW-DONE` 없이도 끝난 것으로 본다
     'DECISIONS_TAIL': 20,        # 메인 입력에 넣는 decisions.log 줄 수
     'GUARD_CHECK_TTL': 300,      # L1 훅 배정 전 점검 결과를 재사용하는 시간(초)
     'LIMIT_COOLDOWN': 3600,      # 서브가 사용량 한도를 만났을 때 그 에이전트를 쉬게 하는 시간(초)
