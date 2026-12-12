@@ -61,13 +61,16 @@ class DaemonQueue(Queue):
             return expires
 
     def reclaim_expired(self):
-        """리스가 만료된 IN_PROGRESS를 FAILED_RETRYABLE(TIMEOUT)로 회수한다. 회수한 task_id 목록."""
+        """리스가 만료된 IN_PROGRESS를 FAILED_RETRYABLE(TIMEOUT)로 회수한다. 회수한 task_id 목록.
+
+        종료 보고(`report_kind`)를 이미 낸 작업은 병합 관문을 기다리는 중이라 회수하지 않는다.
+        """
         stamp = self.now()
         reclaimed = []
         with self.txn():
             rows = self.conn.execute(
                 "SELECT task_id FROM tasks WHERE status = 'IN_PROGRESS' AND lease_expires_at IS NOT NULL "
-                "AND lease_expires_at <= ? ORDER BY task_id", (stamp,)).fetchall()
+                "AND report_kind IS NULL AND lease_expires_at <= ? ORDER BY task_id", (stamp,)).fetchall()
             for row in rows:
                 self.fail_task(row['task_id'], 'TIMEOUT', summary='리스 만료로 회수', extra={'lease_expired': True})
                 reclaimed.append(row['task_id'])
@@ -90,13 +93,23 @@ class DaemonQueue(Queue):
     def _task_deps(self, task_id):
         return [r[0] for r in self.conn.execute('SELECT depends_on FROM task_deps WHERE task_id = ?', (task_id,))]
 
-    def fail_task(self, task_id, code, *, summary=None, log=None, retryable=None, extra=None):
-        """데몬이 기록하는 실패(IN_PROGRESS -> FAILED_*). retryable이 None이면 4.6 분류와 반복 규칙으로 정한다."""
+    def fail_task(self, task_id, code, *, summary=None, log=None, retryable=None, extra=None, log_stored=None):
+        """데몬이 기록하는 실패(IN_PROGRESS -> FAILED_*). retryable이 None이면 4.6 분류와 반복 규칙으로 정한다.
+
+        `log`는 작업 폴더 안 경로(검사한다). `log_stored`는 이미 저장 형식인 값(`@flow/...` 등)을 그대로 쓴다.
+        """
         if code not in ERROR_CODES:
             raise ValidationError('BAD_CODE', '알 수 없는 error_code: %s' % code)
         summary = summary or code
         return self._fail(task_id, code=code, retryable=retryable, summary=summary[:self.params['SUMMARY_MAX']], log=log,
-                          actor=DAEMON, extra=extra)
+                          actor=DAEMON, extra=extra, log_stored=log_stored)
+
+    def note_event(self, task_id, type, payload=None):
+        """상태를 바꾸지 않는 데몬 이벤트(병합 관문의 보류·보정 기록 등)를 남긴다."""
+        with self.txn():
+            if task_id:
+                self._get(task_id)
+            self._emit(DAEMON, type, task_id, payload)
 
     def settle_retryable(self):
         """FAILED_RETRYABLE를 정리한다: 횟수 초과·인계 초과는 FAILED_FATAL, 백오프가 끝난 것은 PENDING.

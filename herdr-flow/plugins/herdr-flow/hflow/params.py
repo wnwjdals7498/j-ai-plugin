@@ -32,6 +32,18 @@ DEFAULTS = {
     'PERMIT_TTL': 900,      # 일회성 허용 토큰 유효 시간
     'BUSY_TIMEOUT': 30,     # SQLite 쓰기 잠금 대기
     'REPEAT_FATAL': 2,      # ACCEPTANCE_FAILED·SCOPE_VIOLATION이 이 횟수째 연속이면 치명
+    # 3단계(병합 관문·worktree)가 더한 값
+    'ACCEPTANCE_TIMEOUT': 900,   # acceptance 한 번의 제한 시간(초). 넘으면 ACCEPTANCE_FAILED
+    'MERGE_LOCK_TIMEOUT': 600,   # 병합 잠금을 기다리는 시간(초). 넘으면 보류
+    'MERGE_ROUNDS': 3,           # 통합 브랜치가 그새 움직였을 때 rebase를 다시 하는 최대 횟수
+    'GIT_TIMEOUT': 120,          # git 명령 한 번의 제한 시간(초)
+}
+
+# 문자열 설정. 빈 값은 "정하지 않음"(코드가 기본 규칙을 쓴다).
+STRING_DEFAULTS = {
+    'INTEGRATION_BRANCH': '',   # 병합 대상 브랜치. 비면 main, 없으면 master
+    'WORKTREE_ROOT': '',        # 작업별 worktree를 두는 저장소 밖 폴더. 비면 `<저장소>.hflow-wt`(저장소 옆)
+    'OUTPUTS_DIR': 'outputs',   # RESEARCH·PLAN 산출물 폴더(저장소 최상위 기준)
 }
 
 # 스키마 CHECK가 30·60자로 고정이라 이 값은 낮출 수만 있다.
@@ -49,7 +61,25 @@ def _positive_int(name, value):
     return int(value)
 
 
+def _clean_string(name, value):
+    if not isinstance(value, str):
+        raise ParamsError('%s는 문자열이어야 한다: %r' % (name, value))
+    text = value.strip()
+    if name == 'OUTPUTS_DIR':
+        if text.startswith(('/', '\\')):
+            raise ParamsError('OUTPUTS_DIR는 저장소 안의 상대 경로여야 한다: %r' % value)
+        text = text.replace('\\', '/').strip('/')
+        if text and (text.startswith('~') or ':' in text or '..' in text.split('/') or '\0' in text):
+            raise ParamsError('OUTPUTS_DIR는 저장소 안의 상대 경로여야 한다: %r' % value)
+    elif name == 'INTEGRATION_BRANCH':
+        if text and (text.startswith('-') or any(c in text for c in ' ~^:?*[\\\0') or '..' in text or text.endswith(('/', '.lock'))):
+            raise ParamsError('INTEGRATION_BRANCH가 브랜치 이름으로 쓸 수 없는 값이다: %r' % value)
+    return text
+
+
 def _coerce(name, value):
+    if name in STRING_DEFAULTS:
+        return _clean_string(name, value)
     if name == 'BACKOFF':
         if isinstance(value, str):
             value = [part for part in value.replace(' ', '').split(',') if part]
@@ -72,6 +102,7 @@ def load(flow_dir=None, env=None):
     """기본값에 config.json과 환경 변수를 덮어 검증한 딕셔너리를 돌려준다."""
     env = os.environ if env is None else env
     result = {key: (list(value) if isinstance(value, list) else value) for key, value in DEFAULTS.items()}
+    result.update(STRING_DEFAULTS)
     if flow_dir is not None:
         path = Path(flow_dir) / 'config.json'
         if path.is_file():
@@ -82,10 +113,10 @@ def load(flow_dir=None, env=None):
             if not isinstance(data, dict):
                 raise ParamsError('config.json은 객체여야 한다')
             for key, value in data.items():
-                if key not in DEFAULTS:
+                if key not in DEFAULTS and key not in STRING_DEFAULTS:
                     raise ParamsError('config.json에 알 수 없는 파라미터: %s' % key)
                 result[key] = _coerce(key, value)
-    for key in DEFAULTS:
+    for key in list(DEFAULTS) + list(STRING_DEFAULTS):
         raw = env.get('HFLOW_' + key)
         if raw not in (None, ''):
             result[key] = _coerce(key, raw)

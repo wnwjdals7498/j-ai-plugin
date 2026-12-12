@@ -60,6 +60,8 @@ TASK_ID = re.compile(r'^T-\d+$')
 PROPOSAL_ID = re.compile(r'^P-\d+$')
 REQUEST_ID = re.compile(r'^REQ-\d+$')
 
+ARTIFACTS_DIR = 'artifacts'   # 큐 폴더 안: worktree를 지우기 전에 보존한 결정 문서·인계 노트·로그(`<작업>/files/<상대 경로>`)
+FLOW_PREFIX = '@flow/'        # detail_log가 이 접두사로 시작하면 작업 폴더가 아니라 큐 폴더 기준 경로다
 JSON_COLUMNS = ('target_scope', 'outputs')
 SCOPE_CHECK_MAX = 200
 PATH_ACTIONS = ('read', 'write', 'edit', 'delete')  # 허용 범위를 경로 glob으로 비교하는 요청 종류
@@ -598,7 +600,8 @@ class Queue:
         seconds = table[min(max(attempt, 1), len(table)) - 1]
         return db.add_seconds(self.now(now), seconds)
 
-    def _fail(self, task_id, *, code, retryable, summary, log, actor, worker=None, restrict_codes=None, extra=None):
+    def _fail(self, task_id, *, code, retryable, summary, log, actor, worker=None, restrict_codes=None, extra=None,
+              log_stored=None):
         code = self._choice(code, ERROR_CODES, 'code')
         if restrict_codes is not None and code not in restrict_codes:
             raise ValidationError('CODE_NOT_ALLOWED', '서브가 보고할 수 없는 코드다: %s(가능: %s)' % (code, ', '.join(restrict_codes)))
@@ -610,7 +613,7 @@ class Queue:
             self._check_worker(task, worker)
             self._not_reported(task, actor)
             summary = self._summary(summary)
-            log_path = self.rel_path(log, 'log') if log else None
+            log_path = log_stored or (self.rel_path(log, 'log') if log else None)
             want_retry = (self.retry_allowed(task_id, code) if retryable is None else
                           bool(retryable) and self.retry_allowed(task_id, code))
             to = 'FAILED_RETRYABLE' if want_retry else 'FAILED_FATAL'
@@ -795,6 +798,9 @@ class Queue:
             task['derived'] = dict(info, labels=[REASON_LABEL[r] for r in info['reasons']])
         history = self.events(task_id)
         task['events'] = history[-events:] if events else []
+        saved = self.flow / ARTIFACTS_DIR / task_id
+        if saved.is_dir():
+            task['artifacts_dir'] = str(saved)
         return task
 
     def snapshot(self, decisions=0, full=False):

@@ -198,7 +198,7 @@ def render_show(task):
                         ('(READY)' if task.get('derived') else ''))]
     for key in ('type', 'size_budget', 'priority', 'spec_path', 'target_scope', 'depends_on', 'acceptance', 'summary',
                 'error_code', 'outputs', 'decision_doc', 'human_decision', 'detail_log', 'handoff_note', 'worker_id',
-                'lease_expires_at', 'attempt', 'max_attempts', 'handoff_count', 'next_attempt_at', 'report_kind'):
+                'lease_expires_at', 'attempt', 'max_attempts', 'handoff_count', 'next_attempt_at', 'report_kind', 'artifacts_dir'):
         value = task.get(key)
         if value not in (None, [], ''):
             lines.append('  %s: %s' % (key, json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict)) else value))

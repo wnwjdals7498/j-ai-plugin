@@ -24,6 +24,23 @@ class ParamsTest(unittest.TestCase):
              'LEASE_TTL': 900, 'MAX_ATTEMPTS': 3, 'MAX_HANDOFFS': 2, 'BACKOFF': [60, 300, 900], 'MAIN_PERMISSION_WAIT': 300,
              'SUMMARY_MAX': 30, 'PROPOSAL_BATCH': 5, 'EVENT_COALESCE': 120, 'MAX_WORKERS': 3, 'BULK_DELETE_THRESHOLD': 20})
 
+    def test_gate_settings_defaults_and_overrides(self):
+        p = params.load(None, {})
+        self.assertEqual((p['ACCEPTANCE_TIMEOUT'], p['MERGE_LOCK_TIMEOUT'], p['MERGE_ROUNDS'], p['GIT_TIMEOUT']), (900, 600, 3, 120))
+        self.assertEqual((p['INTEGRATION_BRANCH'], p['WORKTREE_ROOT'], p['OUTPUTS_DIR']), ('', '', 'outputs'))
+        (self.tmp / 'config.json').write_text(json.dumps({'INTEGRATION_BRANCH': 'develop', 'OUTPUTS_DIR': 'out'}), encoding='utf-8')
+        q = params.load(self.tmp, {'HFLOW_WORKTREE_ROOT': 'wt-root', 'HFLOW_OUTPUTS_DIR': 'results/'})
+        self.assertEqual((q['INTEGRATION_BRANCH'], q['WORKTREE_ROOT'], q['OUTPUTS_DIR']), ('develop', 'wt-root', 'results'))
+
+    def test_bad_string_settings_are_rejected(self):
+        for env in ({'HFLOW_OUTPUTS_DIR': '../x'}, {'HFLOW_OUTPUTS_DIR': '/abs'}, {'HFLOW_INTEGRATION_BRANCH': 'a b'},
+                    {'HFLOW_INTEGRATION_BRANCH': '-x'}, {'HFLOW_INTEGRATION_BRANCH': 'a..b'}):
+            with self.assertRaises(params.ParamsError, msg=str(env)):
+                params.load(None, env)
+        with self.assertRaises(params.ParamsError):
+            (self.tmp / 'config.json').write_text(json.dumps({'WORKTREE_ROOT': 5}), encoding='utf-8')
+            params.load(self.tmp, {})
+
     def test_defaults_are_not_shared_between_loads(self):
         a = params.load(None, {})
         a['BACKOFF'].append(1)
