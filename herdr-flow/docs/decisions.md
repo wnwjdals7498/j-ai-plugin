@@ -128,8 +128,8 @@
 - 처음 보는 명령·도구, `WebFetch`·`WebSearch`는 L2. 설계서는 "허용 목록 밖 전송 → 거부"인데 허용 목록 설정이 없고 URL 한 건을 메인이 판단하게 두는 편이 쓸모 있어서 올림으로 했다.
 - 비밀 값 **내용**: 토큰·개인 키처럼 확실한 것은 거부, JWT·`password=…` 같은 모호한 것은 시험 값일 수 있어 L2.
 - 셸 분석은 "명령 위치의 단어"를 본다(`grep curl README`는 명령이 아니다). 해석이 불확실한 문자열(치환·괄호 등)에서는 강한 신호(`git push`·`curl`·환경 변수 대입·`.git/`)만 정규식으로 찾는다. 감싸기(`sudo`·`env`·`xargs`·`find -exec`·`bash -c`·`cmd /c`·`powershell -Command/-EncodedCommand`)는 벗기고 안쪽을 본다. 허용은 안쪽까지 확실할 때만이다.
-- 파일 도구의 L2 대상은 worktree 상대 경로(허용 범위는 glob), 셸은 공백을 정리한 명령 전체(완전 일치)다. 여러 파일을 건드리는 호출(`apply_patch`·`MultiEdit`)은 파일마다 허용을 받는다(`worst`가 `needs`를 합친다). 처음에는 첫 파일만 올려서 한 번의 허용으로 패치 전체가 통과하는 결함이 있었고 시험으로 고쳤다.
-- acceptance와 글자가 같은 명령(공백만 정리)은 허용한다. 설계서 6장 표의 "등록된 acceptance 명령 실행 (L0 안에서)"를 L0 없이 허용하는 것이므로, **L0가 없으면 acceptance는 격리되지 않는다**(`security.md`에 한계로 적음).
+- 파일 도구의 L2 대상은 worktree 상대 경로(허용 범위는 glob), 셸은 명령 원문 전체(앞뒤 공백만 뺀 완전 일치, 4000자 초과는 올리지 않고 거부)다. 여러 파일을 건드리는 호출(`apply_patch`·`MultiEdit`)은 파일마다 허용을 받는다(`worst`가 `needs`를 합친다). 처음에는 첫 파일만 올려서 한 번의 허용으로 패치 전체가 통과하는 결함이 있었고 시험으로 고쳤다.
+- acceptance와 원문이 같은 명령(앞뒤 공백만 무시)은 거부 목록에 걸리지 않으면 허용한다. 설계서 6장 표의 "등록된 acceptance 명령 실행 (L0 안에서)"를 L0 없이 허용하는 것이므로, **L0가 없으면 acceptance는 격리되지 않는다**(`security.md`에 한계로 적음).
 - 비밀 패턴은 `forge-ledger/ledger/secrets.py`에서 훅에 필요한 것만 옮겼다(플러그인이 단독 설치되므로 import하지 않는다). IP·이메일·홈 경로 같은 노출 검사용 패턴은 도구 입력 검사에 쓰지 않았다.
 
 **실행**
@@ -180,10 +180,10 @@
 - 핸들은 `activity()`·`exited()`·`kill()`·`close()`·`limit_hit()`만 노출한다. `herdr`(1단계 `herdr_backend`의 `allocate_slot`·`launch_agent`를 `crew_cli`에서 꺼내 재사용; `HERDR_ENV=1`이면 기본)와 `headless`(`claude -p --output-format stream-json --verbose`, 자식 프로세스, 프롬프트는 stdin).
 - **훅이 반드시 로드되게**: 두 백엔드 모두 `--plugin-dir <플러그인 폴더>`를 준다(`claude --help`로 `--plugin-dir`·`-p`·`--output-format stream-json`·`--verbose`·`--allowedTools` 존재를 로컬 Claude Code 2.1.346에서 확인했다). **`--bare`는 훅을 끄므로 쓰지 않는다.** 이 인자가 실제로 훅·`${user_config.python_path}`를 로드하는지는 실제 Claude Code로 확인해야 한다(미확인 항목).
 - 서브에 넣는 환경: `HERDR_CREW_ROLE=sub`, `HFLOW_TASK`, `HFLOW_WORKER`, `HFLOW_ROOT`(= worktree), `HFLOW_DIR`(큐 폴더, 컨테이너 마운트 지점), 계정이 있으면 `CLAUDE_CONFIG_DIR`. 시험은 가짜 서브가 이 환경으로 **실제 `hflow queue` CLI와 실제 L1 훅(`guard.run`)** 을 부르게 해서 환경이 충분한지 확인한다(`HFLOW_WORKER`가 다르면 훅이 막는다).
-- 사용량 한도 판정은 headless에서 **실패로 끝난 프로세스의 마지막 출력**만 본다(성공한 세션의 작업 내용에 "rate limit"이 있어도 한도가 아니다). herdr는 화면이 2번 연속 같고 한도 문구가 있을 때만.
-- herdr 패널의 빈 패널 재사용 때 작업 폴더가 다를 수 있어 실행 줄 앞에 `cd`/`Set-Location`을 붙인다. 승인·폴더 신뢰 창에서 멈추면(`BLOCKED`) 자동 승인하지 않고 기동 실패(`TOOL_ERROR`)로 기록한다.
+- 사용량 한도 판정은 headless에서 **실패로 끝난 프로세스의 마지막 출력**만 본다(성공한 세션의 작업 내용에 "rate limit"이 있어도 한도가 아니다). herdr는 호스트 한도 문구가 화면 끝에 있고 60초 넘게 화면이 그대로일 때만(L2 대기 중 제외).
+- herdr 패널의 빈 패널 재사용 때 작업 폴더가 다를 수 있어 실행 줄 앞에 `cd`/`Set-Location`을 붙인다. 승인·폴더 신뢰 창에서 멈추면(`BLOCKED`) 자동 승인하지 않고 시도 횟수를 쓰지 않은 채 기다린다(아래 2차 검토 절).
 - `HEADLESS_COMMAND`로 실행 명령을 바꿀 수 있다(JSON 배열 권장). 시험은 가짜 `claude`(`tests/_fake_claude.py`)를 실제 자식 프로세스로 띄워 인자·환경·stdin·출력 활동·강제 종료·한도 판정을 확인한다.
-- **메인 세션의 도구 허용**: `--permission-mode dontAsk --allowedTools Read Glob Grep Edit(//<큐 폴더>/reports/**) Edit(//<저장소>/.hflow-input/**) Bash(<hflow 명령>:*)`. 훅도 두 폴더 밖의 파일 쓰기를 막는다. 규칙 형식과 거부 동작은 2.1.346에서 임시 HOME·가짜 API로 확인했다. 셸 명령은 권한 규칙만 거르므로 신뢰할 수 없는 입력을 메인이 읽는 구조라면 L0(6단계)가 필요하다.
+- **메인 세션의 도구 허용**: `--permission-mode dontAsk --allowedTools Read Glob Grep Edit(//<큐 폴더>/reports/**) Edit(//<저장소>/.hflow-input/**) Bash(<hflow 명령> queue:*)`. 훅도 두 폴더 밖의 파일 쓰기를 막는다. 규칙 형식과 거부 동작은 2.1.346에서 임시 HOME·가짜 API로 확인했다. 셸 명령은 권한 규칙만 거르므로 신뢰할 수 없는 입력을 메인이 읽는 구조라면 L0(6단계)가 필요하다.
 
 **모델 선택** (`hflow/dispatch.py`)
 - 작업 유형 → 모델 작업 종류: `PLAN·VERIFY → review`, `RESEARCH → lookup`, `EDIT → impl`, `DELETE → edit`, 이미 2번 시도했으면(`attempt >= 2`, `CONTEXT_HANDOFF` 제외) `hard`, 비상주 메인은 `review`. **`size_budget`(컨텍스트 예산 S/M/L)은 읽지 않는다**(별개 필드; 시험이 같은 크기·다른 유형의 선택이 크기와 무관함을 고정한다). 분석 보고서의 "EDIT/DELETE → edit/impl"은 크기로 가르는 해석이 될 수 있어 유형으로만 정했다.
@@ -204,7 +204,7 @@
 - `sessions` 테이블에 데몬이 쓰는 `session_start`·`session_end`와 6단계용 `session_usage`(최고 사용률은 낮아지지 않는다)를 `DaemonQueue`에 더했다. 서브·메인·권한 전용 메인 모두 기록하고(`role`은 main|sub), 모델·에이전트·크기·시도는 `session_started` 이벤트 payload에 둔다.
 - `queue_cli.main`에 `clock` 인자를 더했다(시험이 같은 가짜 시계로 서브의 CLI 호출을 돌리려고).
 - `herdr_backend.shell_command`가 추가 환경 변수·변수 해제·인자·시작 폴더를 받는다(없으면 기존 줄 그대로).
-- 서브가 시작하자마자 죽는 환경 문제(승인 창·실행 파일 없음)는 `TOOL_ERROR`로 시도 횟수를 쓴다. 같은 이유로 3번 실패하면 치명이라 메인이 보게 된다. 대기만 하는 것이 낫다는 판단도 가능하지만, 기동 실패는 원인을 모른 채 기다릴 수 없어 시도로 셌다.
+- 실행 파일 없음처럼 원인을 모르는 기동 실패는 `TOOL_ERROR`로 시도 횟수를 쓴다(3번이면 치명이라 메인이 본다). 원인이 분명하고 사용자가 풀 수 있는 것(빈 패널 없음·승인 창)은 시도를 쓰지 않고 기다린다.
 - `graphify`는 이 환경에 없어 `graphify update .`를 실행하지 못했다(2~4단계와 같다).
 
 ## 검토(hf-r1) 뒤 고치면서 정한 것
@@ -247,4 +247,28 @@
 **스스로 정한 그 밖의 것**
 - `sessions.output_tokens`에는 마지막 요청의 출력 토큰을 적는다(누적이 아니다).
 - `graphify`는 이 환경에 없어 `graphify update .`를 실행하지 못했다(2~5단계와 같다).
+
+## 2차 검토(hf-r2)·실사용 시험(hf-s1) 뒤에 정한 것
+
+**메인이 보는 것 = 실행되는 것**
+- L2 대상은 원문 전체를 저장한다. 해시 대조 대신 문자열 완전 일치를 그대로 쓴다(저장 길이 4000자 상한이 있어 해시가 필요 없다). `permit`의 `--scope` 200자 제한은 경로 요청과 손으로 적는 범위에만 남는다.
+- 서브가 낸 `acceptance`는 메인이 다시 적어야(`--acceptance`) 등록된다. 거부 목록은 두 셸 문법으로 보고, 인터프리터에 코드를 직접 넘기는 명령만 문자열 안의 강한 신호까지 찾는다(항상 찾으면 `tests/hub` 같은 평범한 경로가 걸린다).
+- 제안 명세는 제안 시점에 큐 폴더로 복사한다. worktree 보존 목록을 늘리는 방식은 제안한 작업의 정리 시점에 기대서 택하지 않았다. 그래서 `propose`는 자기 작업 폴더의 파일만 받는다(원본 폴더에만 있는 미커밋 파일은 받지 않는다).
+
+**L2 → L3** (설계서 6장 "확신이 없으면 L3")
+- 메인은 진행 중인 작업을 직접 `NEEDS_HUMAN`으로 바꾸지 않는다. `deny --human`을 받은 **훅이** L3 절차(결정 문서 + `NEEDS_HUMAN`)를 밟는다. 서브가 살아 있는 동안 결정 문서를 쓰는 주체가 하나로 남는다.
+- 메인이 결정하지 않고 정상 종료하면 바로 거부한다. 명령이 권한 규칙에 막혀도 종료 코드가 0이라(hf-s1 D3), 다시 부르는 것보다 서브를 빨리 풀어 주는 쪽을 골랐다.
+
+**데몬**
+- 일반 메인의 "처리함"은 종료 코드가 아니라 흔적(큐의 메인 이벤트나 보고서)으로 본다. 흔적 판정은 근사다: 같은 때 권한 메인이나 사람이 남긴 메인 이벤트도 세어진다.
+- 열린 제안이 있으면 `QUEUE_DRAINED`를 내지 않는다. 다시 올리기를 다 쓴 제안은 `status`에 남고 사람이 `accept`·`reject`한다.
+- 전이 `IN_PROGRESS → PENDING`(데몬 전용)을 설계서 4장의 표에 **더했다**. 빈 패널 없음·승인 창에서 시도 횟수를 쓰지 않기 위해서다. 새로 만든 worktree는 지우고, 인계 재개로 쓰던 worktree는 그대로 둔다.
+- 폴더 신뢰: 공식 문서(`permissions`)에 따르면 신뢰는 git 저장소 최상위에 기록되고 worktree는 원본 체크아웃의 것을 쓴다. 그래서 새 worktree에서 창이 뜨는 것은 그 계정이 원본 저장소를 신뢰한 적이 없을 때다. 사용자가 할 일로 안내하고 자동 승인하지 않는다.
+- 세션 참조: `pid:<번호>:<시작 시각>`, `pane:<패널>|<에이전트 이름>`. 같은지 확인하지 못하면 죽이지 않는다(남을 수 있는 쪽이 남의 것을 죽이는 것보다 낫다).
+- 데몬이 띄운 세션에는 `HERDR_ENV`를 주지 않는다. herdr의 상태 감지는 herdr가 직접 하므로 영향이 없다고 보았다(실제 패널 완주는 미확인).
+
+**설계서와 다른데 아직 만들지 않은 것**
+- 11장 "기본 지표"(시간당 완료 수·재시도율·`error_code` 분포·사람 대기 시간·작업당 평균 토큰)의 집계와 출력. 원자료는 `events`·`sessions`에 있다. `status`는 상태별 작업 수만 보인다.
+- 5.3·5.4의 크기 예산 집계와 임계값 조정 지표.
+- herdr 백엔드로 서브가 끝까지 도는 것의 실제 확인.
 

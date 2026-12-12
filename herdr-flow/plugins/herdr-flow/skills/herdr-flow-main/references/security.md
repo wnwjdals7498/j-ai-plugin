@@ -13,7 +13,7 @@
 
 ## 데몬 메인의 제한
 
-데몬이 띄우는 메인은 작업 서브가 아니라 위 판정을 받지 않는다. 대신 `--permission-mode dontAsk`와 `--allowedTools Read Glob Grep Edit(//<큐 폴더>/reports/**) Edit(//<저장소>/.hflow-input/**) Bash(<hflow>:*)`로 띄운다(`Edit` 규칙은 `Write`에도 걸린다. Claude Code 2.1.346에서 확인). 훅도 `HFLOW_ROLE=daemon-main`이면 두 폴더 밖의 `Write`·`Edit`를 막는다(계정 설정의 allow 규칙이 넓어도 걸리게 하는 2차 방어). 셸 명령은 권한 규칙만 거른다.
+데몬이 띄우는 메인은 작업 서브가 아니라 위 판정을 받지 않는다. 대신 `--permission-mode dontAsk`와 `--allowedTools Read Glob Grep Edit(//<큐 폴더>/reports/**) Edit(//<저장소>/.hflow-input/**) Bash(<hflow> queue:*)`로 띄운다(`Edit` 규칙은 `Write`에도 걸린다. Claude Code 2.1.346에서 확인). CLI도 `HFLOW_ROLE=daemon-main`이면 `queue` 밖의 명령을 거부한다(종료 코드 4). 서브에는 `--disallowedTools Monitor`를 준다. 훅도 `HFLOW_ROLE=daemon-main`이면 두 폴더 밖의 `Write`·`Edit`를 막는다(계정 설정의 allow 규칙이 넓어도 걸리게 하는 2차 방어). 셸 명령은 권한 규칙만 거른다.
 
 ## 훅이 데몬과 주고받는 것(6단계)
 
@@ -34,15 +34,17 @@
 | :--- | :--- |
 | 허용(파일 도구) | worktree 안 읽기, `target_scope` 안 `Write`·`Edit`, `.hflow/`(작업 문서) 쓰기, 원본 저장소의 **파일 하나** 읽기, 작업 폴더 안 `Grep`·`Glob` |
 | 허용(셸) | 아래 "셸 자동 허용" 세 가지만 |
-| L2로 올림 | 그 밖의 모든 셸 명령(`git add`·`commit`, `rm`·`cp`·`mv`·`mkdir`·`touch`, `cd`, `find`, `sort`, `pytest`, `python`, `npm` …), 글롭·치환·리다이렉션·괄호·백슬래시가 있는 셸 문자열, `target_scope` 밖(worktree 안) 수정, worktree 밖 읽기, 작업 폴더 밖 폴더나 비밀 파일이 있는 폴더의 검색, `WebFetch`·`WebSearch`, 처음 보는 도구·MCP 도구, 비밀 값처럼 보이는 내용 |
+| L2로 올림 | 그 밖의 모든 셸 명령(`git add`·`commit`, `rm`·`cp`·`mv`·`mkdir`·`touch`, `cd`, `find`, `sort`, `pytest`, `python`, `npm` …), 글롭·치환·리다이렉션·괄호·백슬래시가 있는 셸 문자열, `target_scope` 밖(worktree 안) 수정, worktree 밖 읽기, 작업 폴더 밖 폴더나 비밀 파일이 있는 폴더의 검색, `WebFetch`·`WebSearch`, 처음 보는 도구·MCP 도구, 비밀 값처럼 보이는 내용, `**`처럼 풀지 않는 글롭이 든 삭제 |
 | 거부 → `NEEDS_HUMAN` | worktree 밖 쓰기·삭제(심볼릭 링크·`..`·Windows 8.3/대소문자/UNC/대체 스트림 포함), 한 호출에서 합쳐 `BULK_DELETE_THRESHOLD`(20)개 이상 삭제, `git push`·배포·릴리스·패키지 게시, 네트워크 전송 명령(`curl wget ssh scp nc …`), 비밀 값 경로(`.env`·키·자격 증명)와 확실한 비밀 값 내용, 큐 폴더 `.herdr-flow/`·`.git` 내부 접근, `HERDR_CREW_ROLE`·`HERDR_ENV`·`HFLOW_*` 환경 변수 변경·해제, 훅·설정 파일(`.claude/` `.codex/` `.gemini/` `.githooks/` `.mcp.json` …) 수정 |
-| 거부(사람 호출 없음) | 메인 전용 `hflow` 명령 호출(`queue add|permit|snapshot…`, `gate`, `worktree`, `crew`), 형식이 맞지 않는 입력, 종료 보고 뒤의 모든 도구 호출 |
+| 거부(사람 호출 없음) | 메인 전용 `hflow` 명령 호출(`queue add|permit|snapshot…`, `gate`, `worktree`, `crew`), 형식이 맞지 않는 입력, 메인에게 전부 보여 줄 수 없는 길이(4000자 초과), 종료 보고 뒤의 모든 도구 호출 |
+
+명령 문자열을 실행하는 도구(`Bash`·`PowerShell`·`Monitor`, Codex의 셸 도구)는 같은 셸 규칙을 탄다. 이름을 모르는 도구라도 `command`가 있으면 거부 목록을 먼저 본다. 대량 삭제는 **서로 다른 파일 수**로 센다. 글롭은 시간·개수 상한 안에서 풀고 `**`는 풀지 않는다(`폴더/**`처럼 아래 전부를 뜻하면 파일 수는 센다).
 
 ## 셸 자동 허용
 
 셸 문자열 해석은 우회가 쉬우므로 거부에 걸리지 않았어도 **아래에 맞는 것만** 허용한다(`hflow/guard_allow.py`). 조금이라도 불확실하면 올린다.
 
-1. **acceptance**: 작업에 등록된 명령과 원문이 같은 것(앞뒤 공백만 무시. 공백·줄바꿈이 다르면 다른 명령이다).
+1. **acceptance**: 작업에 등록된 명령과 원문이 같은 것(앞뒤 공백만 무시. 공백·줄바꿈이 다르면 다른 명령이다). 단 **거부 목록이 먼저다**: 거부에 걸리는 명령은 큐에 등록할 수 없고(`ACCEPTANCE_DENIED`), 이미 등록돼 있어도 허용하지 않는다.
 2. **서브용 hflow**: `python <플러그인>/scripts/hflow.py queue finish|fail|handoff|human|propose|show|path …`(또는 플러그인 `bin/hflow`의 전체 경로). 스크립트 경로를 `realpath`로 비교한다. 맨이름 `hflow`, `python -m hflow`, 다른 위치의 `hflow.py`는 올린다. 지시문에 적힌 명령을 그대로 쓰면 된다.
 3. **작은 읽기 명령**: 경로 없는 이름만(`./cat`·`cat.cmd`는 아니다).
    - Bash: `ls cat head tail wc grep pwd echo true false`, `git status|diff|log|show|ls-files|rev-parse`, `git branch`(목록만).
@@ -62,10 +64,12 @@
 
 ## L2: 일회성 허용
 
-올림이 나오면 훅이 `request_permission`으로 요청을 남기고(이벤트 `PERMISSION_ESCALATED`) `MAIN_PERMISSION_WAIT`(기본 300초) 동안 기다린다. 메인이 `hflow queue permit <REQ> --scope <범위> --once`로 허용하면 `consume_permit`이 토큰을 1회 소비해 통과시킨다.
+올림이 나오면 훅이 `request_permission`으로 요청을 남기고(이벤트 `PERMISSION_ESCALATED`) `MAIN_PERMISSION_WAIT`(기본 300초) 동안 기다린다. 메인이 `hflow queue permit <REQ> --once`(경로 요청은 `--scope <경로>` 추가)로 허용하면 `consume_permit`이 토큰을 1회 소비해 통과시킨다.
 
-- 대상 문자열: 파일 도구는 worktree 기준 상대 경로(허용 범위는 glob. 작업 폴더 밖 읽기는 절대 경로가 그대로 일치), 셸은 **명령 원문**(앞뒤 공백만 뺀 완전 일치. 200자를 넘거나 여러 줄이면 앞부분 + `#해시`라서 `--scope`에 요청에 적힌 값을 그대로 넣는다), 네트워크는 URL, 처음 보는 도구는 `tool:<이름>`.
+- 대상 문자열: 파일 도구는 worktree 기준 상대 경로(허용 범위는 glob. 작업 폴더 밖 읽기는 절대 경로가 그대로 일치), 셸은 **명령 원문 전체**(앞뒤 공백만 뺀 완전 일치. 자르거나 해시로 줄이지 않는다. `--scope`를 빼면 요청의 원문 그대로 허용된다), 네트워크는 URL, 처음 보는 도구는 `tool:<이름>`. 4000자를 넘으면 올리지 않고 막는다.
 - 여러 파일을 건드리는 호출(`apply_patch` 등)은 파일마다 요청이 생기고 모두 허용돼야 통과한다.
+- 메인이 판단할 수 없으면 `queue deny <REQ> --reason "..." --human`: 훅이 L3로 넘긴다(결정 문서 + `NEEDS_HUMAN`).
+- 메인이 결정하지 않고 정상 종료하면 데몬이 요청을 바로 거부한다. 메인이 `MAIN_MAX_RETRY`번 실패해도 거부한다(서브가 시간이 끝날 때까지 기다리지 않는다).
 - 시간 초과·거부·토큰 없음은 **거부**다. 시간 초과한 요청은 `DENIED`(`decided_by=daemon`)로 닫아 나중에 허용해도 토큰이 생기지 않는다.
 - 훅 `timeout`은 600초이고 대기는 최대 570초로 잘린다(`guard.HOOK_TIMEOUT`·`WAIT_MARGIN`). 호스트가 훅을 먼저 끊으면 호출이 막히지 않을 수 있으므로 대기를 이 안에 둔다.
 
@@ -88,6 +92,7 @@
 L1은 **명령어 필터이고 1차 방어가 아니다**(설계서 6장 첫머리). 아래는 막지 못한다.
 
 - **테스트·빌드를 통한 임의 실행**: `acceptance`로 등록된 명령(`pytest`·`npm test`·`make` …)은 L1이 허용한다. 서브가 `conftest.py`·`Makefile`·테스트 코드에 임의 코드를 넣고 그 명령이 돌면 외부 전송·밖 쓰기도 가능하다. 등록되지 않은 같은 명령은 L2로 올라가지만, **메인이 허용하면 그 안에서도 마찬가지**다.
+- **서브가 제안하는 acceptance**: 서브는 `propose --acceptance`로 다음 작업의 검증 명령을 낼 수 있다. 메인은 제안 전체(범위·명령·명세)를 받고 명령을 `--acceptance`로 다시 적거나 `--no-acceptance`로 빼야 승인되며, 거부 목록에 걸리는 명령은 제안·등록이 안 된다. 그래도 **저장소 안 스크립트가 무엇을 하는지는 검사하지 못한다**(`sh tests/run.sh`). 승인은 메인(LLM)의 판단이다.
 - **acceptance 실행은 기본으로 격리되지 않는다.** 병합 관문의 `acceptance`는 호스트에서 그대로 돈다(`merge_gate.default_runner`). 컨테이너를 켜면(`CONTAINER`, 아래) 가둔다. `hflow status`의 `격리:` 줄이 지금 상태를 보여 준다.
 - **저장소 설정이 부르는 프로그램**: 허용한 `git diff`·`log`는 사용자가 미리 설정해 둔 `diff.external`·textconv·`core.fsmonitor`를 부를 수 있다(서브는 `.git` 설정을 못 바꾼다).
 - **언어 런타임 안의 동작**: 허용된 `python script.py`가 있다면(등록 acceptance 등) 그 안의 파일·네트워크 접근은 보이지 않는다. 문자열로 쪼개 조립한 명령(`$(...)` 등)은 올리기만 하고 내용을 풀지 못한다.

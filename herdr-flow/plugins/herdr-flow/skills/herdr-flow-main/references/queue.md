@@ -25,6 +25,7 @@
 | `PENDING` → `IN_PROGRESS` | 데몬 | (없음) |
 | `PENDING` → `CANCELLED` | 데몬·메인 | `cancel` |
 | `IN_PROGRESS` → `DONE` | **데몬만** | (없음) |
+| `IN_PROGRESS` → `PENDING` | 데몬(세션을 띄우지 못하고 기다릴 때. 시도 횟수를 쓰지 않는다) | (없음) |
 | `IN_PROGRESS` → `FAILED_RETRYABLE` | 서브·데몬 | `fail --retryable`, `handoff` |
 | `IN_PROGRESS` → `FAILED_FATAL` | 서브·데몬 | `fail` |
 | `IN_PROGRESS` → `NEEDS_HUMAN` | 서브·데몬 | `human` |
@@ -50,28 +51,31 @@ Q propose --from T-042 --spec specs/proposed/P.md --scope "src/auth/session.ts" 
 - `handoff`는 노트 파일이 있어야 하고 `attempt`는 올리지 않는다. `human`은 결정 문서가 있고 비어 있지 않아야 한다. 결정 문서는 서브가 쓰고 **즉시 종료**한다(기다리지 않는다).
 - `summary`는 30자 이하, `reason`은 60자 이하다(글자 수). 넘으면 거부하고 자르지 않는다.
 - `propose`한 제안은 직접 처리하지 않는다. 제안한 작업이 `IN_PROGRESS`일 때만 받는다.
+- `propose --spec`은 **자기 작업 폴더에 있는 파일**이어야 한다(`.hflow/spec/proposals/` 권장). 비밀 경로·비밀 값이 든 파일, 256KB 초과는 거부한다. 명세는 `<큐 폴더>/proposals/<P-id>/`로 복사되고, 승인한 작업의 worktree에는 `.hflow/spec/proposals/<P-id>/`로 들어간다.
+- `--acceptance`가 거부 목록(`security.md`)에 걸리면 `add`·`propose`·`accept`·`requeue` 모두 `ACCEPTANCE_DENIED`다.
 
 ## 4. 메인용 명령
 
 ```
 Q add     --type EDIT --spec specs/T-050.md --scope "src/api/**" --size M [--deps T-042,T-043] [--acceptance "pytest tests/api -q"] [--priority 100]
-Q accept  P-007 [--edit-spec specs/x.md --scope ... --size ... --deps ...]
+Q accept  P-007 [--acceptance "..." | --no-acceptance] [--edit-spec specs/x.md --scope ... --size ... --deps ...]
 Q reject  P-007 --reason "..."
 Q requeue T-042 [--spec specs/T-042-v2.md --scope ... --deps ... --decision "A안으로 진행"]
 Q cancel  T-042 [--cascade] [--reason "..."]
 Q lease   T-042 [--worker w1]      # 데몬 없이 손으로 돌릴 때만(8절). 서브에 넣을 환경 변수를 출력한다
 Q reclaim T-042 [--force]          # 손으로 돌리다 보고 없이 멈춘 작업 되돌리기(8절)
-Q permit  REQ-088 --once --scope "docs/**"
-Q deny    REQ-088 --reason "..."
+Q permit  REQ-088 --once [--scope "docs/**"]   # 명령 요청은 --scope를 빼면 요청 원문 그대로
+Q deny    REQ-088 --reason "..." [--human]      # --human: 사람이 정해야 함(작업이 NEEDS_HUMAN)
 Q snapshot [--decisions 20] [--all] [--json]
 Q log     "T-042는 범위를 줄여 재등록" [--task T-042]
 Q ack     123                      # 이벤트 123까지 처리했다고 데몬에 알린다(컨텍스트 한도로 일찍 끝나는 메인용, daemon.md 7절)
-Q show    T-042 [--json]
+Q show    T-042 | P-007 | REQ-088 [--json]
 ```
 
 - `--scope`는 glob(`*` `?` `[a-z]` `**`)이고 여러 번 쓰거나 JSON 배열 하나로 준다. 상대 경로만 된다(`..`·절대 경로 거부). 끝이 `/`면 `/**`다.
-- `requeue`: `FAILED_FATAL`이면 `attempt`를 0으로 되돌린다. `NEEDS_HUMAN`이 될 때 이전 `human_decision`은 비운다(이력은 `events`). 따라서 질문마다 결정을 새로 받아야 한다. `NEEDS_HUMAN`은 `--decision`(사람 결정 요약·경로)이 있어야 한다. 의존성을 바꾸면 순환을 거부한다(`DEP_CYCLE`).
-- `permit`은 `--once --scope`가 둘 다 있어야 한다(범위·횟수를 한정한 일회성 허용만). 15분 안에 쓰지 않으면 만료된다. 확신이 없으면 허용하지 말고 `human`으로 사람에게 넘긴다. 요청의 `target`(파일은 상대 경로, 작업 폴더 밖 읽기는 절대 경로, 셸은 명령 원문 전체)과 L1 훅의 규칙은 `security.md`다.
+- `accept`: 메인은 승인 전에 스냅샷의 `target_scope`·`acceptance`·명세(`spec_file`)를 읽는다. 제안에 `acceptance`가 있으면 `--acceptance`로 다시 적거나 `--no-acceptance`를 줘야 한다(`ACCEPTANCE_UNCONFIRMED`).
+- `requeue`: `FAILED_FATAL`이면 `attempt`를 0으로 되돌린다. 마지막 사람 결정 뒤 `MAX_REQUEUES`(3)번까지만 되고, 넘으면 `REQUEUE_LIMIT`이다(`human`으로 넘긴다). `NEEDS_HUMAN`이 될 때 이전 `human_decision`은 비운다(이력은 `events`). 따라서 질문마다 결정을 새로 받아야 한다. `NEEDS_HUMAN`은 `--decision`(사람 결정 요약·경로)이 있어야 한다. 의존성을 바꾸면 순환을 거부한다(`DEP_CYCLE`).
+- `permit`은 `--once`가 있어야 하고, 경로 요청은 `--scope`도 있어야 한다(범위·횟수를 한정한 일회성 허용만). 15분 안에 쓰지 않으면 만료된다. 확신이 없으면 허용하지 말고 `human`으로 사람에게 넘긴다. 요청의 `target`(파일은 상대 경로, 작업 폴더 밖 읽기는 절대 경로, 셸은 명령 원문 전체)과 L1 훅의 규칙은 `security.md`다.
 - `cancel`은 기본으로 그 작업 하나만 취소하고, 후속은 `PENDING`으로 남아 `BLOCKED(선행 실패)`다. `--cascade`를 주면 후속 `PENDING`을 한 트랜잭션으로 함께 취소하고(각각 이벤트 기록), 취소할 수 없는 후속(진행 중 등)은 건드리지 않고 알려 준다. 서브는 `cancel`을 쓸 수 없다.
 - 판단을 내릴 때마다 `log`로 한 줄을 남기고 종료한다(다음 메인 세션의 입력이다).
 - `ack <event_id>`는 `main_ack` 이벤트만 남긴다(상태를 바꾸지 않는다). 데몬은 메인이 컨텍스트 한도(60%)에 닿은 뒤 끝났을 때만 이것을 읽어 처리 커서를 부분 전진시킨다. 서브는 쓸 수 없다.
@@ -128,7 +132,7 @@ hflow gate T-050                       # 병합 관문: 범위 검사 → 출력
 
 | 단계 | 하는 일 | 실패하면 |
 |---|---|---|
-| 1 범위 검사 | `base..HEAD`의 **모든 커밋**이 건드린 경로 + 미커밋·미추적 변경이 `target_scope` 안인가. 이름 바꿈·삭제는 옛 경로·새 경로 모두 | `SCOPE_VIOLATION`(첫 위반은 재시도, 두 번째는 치명) |
+| 1 범위 검사 | 추적하지 않는 `__pycache__` 바이트코드를 지운 뒤(심어 둔 `.pyc`가 검증을 속이지 못하게, acceptance 앞에서도 지운다), `base..HEAD`의 **모든 커밋**이 건드린 경로 + 미커밋·미추적 변경이 `target_scope` 안인가. 이름 바꿈·삭제는 옛 경로·새 경로 모두 | `SCOPE_VIOLATION`(첫 위반은 재시도, 두 번째는 치명) |
 | 2 출력 보정 | 서브가 보고한 `outputs`와 실제 diff 비교. 다르면 diff로 고치고 `outputs_corrected` 이벤트 | (실패 없음) |
 | 3 검증 | worktree에서 `acceptance` 실행(제한 `ACCEPTANCE_TIMEOUT`, 기본 900초) | `ACCEPTANCE_FAILED`(연속 2번째는 치명) |
 | 4 통합 | **병합 잠금**(`<큐 폴더>/merge.lock`) 아래 통합 브랜치 최신으로 rebase → 바뀌었으면 3 재실행 → 범위 재검사 → 저장소 `pre-commit` → 검사한 커밋 해시로 fast-forward | 충돌·계속 움직임은 `MERGE_CONFLICT`(재시도) |
@@ -137,7 +141,7 @@ hflow gate T-050                       # 병합 관문: 범위 검사 → 출력
 - 검증 전에 병합할 커밋을 고정한다. 검증 중에 작업 브랜치에 커밋이 생기거나 브랜치가 바뀌면 병합하지 않는다(범위 밖이면 `SCOPE_VIOLATION`, 아니면 `TOOL_ERROR`). 같은 작업의 관문은 하나만 돈다(`GATE_BUSY` 보류). 종료 보고 뒤에는 L1 훅이 서브의 모든 도구 호출을 막는다.
 - 1~3은 병렬로 돌 수 있고, 4만 한 번에 하나다. 통합 브랜치가 그새 움직이면 `MERGE_ROUNDS`(3)번까지 rebase부터 다시 한다. rebase가 필요 없었으면(브랜치가 안 움직였으면) 3을 다시 돌리지 않는다.
 - `RESEARCH`·`PLAN`: 모든 변경이 `target_scope` 안이면서 `outputs/`(설정 `OUTPUTS_DIR`) 아래여야 하고, acceptance는 건너뛴다. 병합은 같다.
-- acceptance 실행기는 주입한다: `MergeGate(queue, runner=fn)`, `fn(command, cwd, timeout) -> AcceptanceResult(returncode, output, timed_out)`. 컨테이너 어댑터는 기본 실행기(`default_runner`)를 감싸 바꿔 끼운다. 기본 실행기는 `HERDR_CREW_ROLE`·`HFLOW_TASK`·`HFLOW_WORKER`를 지우고 셸로 실행하며 시간이 넘으면 프로세스 트리를 끊는다.
+- acceptance 실행기는 주입한다: `MergeGate(queue, runner=fn)`, `fn(command, cwd, timeout) -> AcceptanceResult(returncode, output, timed_out)`. 컨테이너 어댑터는 기본 실행기(`default_runner`)를 감싸 바꿔 끼운다. 기본 실행기는 `HERDR_CREW_ROLE`·`HFLOW_TASK`·`HFLOW_WORKER`를 지우고 `PYTHONDONTWRITEBYTECODE=1`을 넣어 셸로 실행하며 시간이 넘으면 프로세스 트리를 끊는다.
 - 실패 상세는 `<큐 폴더>/artifacts/<작업>/gate-<attempt>.log`에 쓰고 `detail_log`에는 `@flow/artifacts/<작업>/gate-<attempt>.log`(**`@flow/`는 큐 폴더 기준**)로 저장한다. 재시도하는 서브에게 이 로그와 `error_code`를 넘긴다.
 
 ### 워크트리 안의 미커밋·미추적 변경
