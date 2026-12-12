@@ -1139,7 +1139,10 @@ class Daemon:
         `Edit(경로)` 규칙은 파일을 고치는 모든 도구(Write 포함)에 걸린다. `//`는 파일시스템 절대 경로다(Windows는 `//c/...`).
         """
         rules = ['Edit(%s/**)' % permission_path(folder) for folder in guard.main_write_dirs(self.flow, self.q.root)]
-        return ['--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep'] + rules + ['Bash(%s queue:*)' % self.hflow]
+        # herdr 패널의 셸은 PowerShell이라 메인이 Bash 대신 PowerShell 도구를 고르기도 한다. 두 도구 모두 `hflow queue`로 좁힌다.
+        # PowerShell은 `queue *`(공백+별표) 형태다: 실제 `dontAsk` 실행에서 `; 명령`·`| 명령`·`&&`·`> 파일`·앞의 변수 대입이 거부됨을 확인했다.
+        return (['--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep'] + rules
+                + ['Bash(%s queue:*)' % self.hflow, 'PowerShell(%s queue *)' % self.hflow])
 
     def _delay_main(self, kind):
         """실패가 아닌 이유로 못 띄웠다: 잠시 뒤 다시 본다(권한 요청은 서브가 기다리므로 짧게)."""

@@ -183,7 +183,7 @@ def main_prompt(queue, bundle, snapshot, decisions, hflow, report_path, marker, 
     lines += [
         '',
         '## hflow 부르는 법(어기면 거부된다)',
-        '- 아래 명령 문자열을 그대로 쓰고 한 번에 한 명령만 실행한다. 변수에 담기·`cd`·`;`·`&&`·파이프·리다이렉션을 붙이지 않는다.',
+        '- 셸 도구는 Bash(없으면 PowerShell)로 쓴다. 아래 명령 문자열을 그대로 쓰고 한 번에 한 명령만 실행한다. 변수에 담기·`cd`·`;`·`&&`·파이프·리다이렉션을 붙이지 않는다.',
         '  예: `%s queue permit REQ-001 --once` · `%s queue deny REQ-001 --reason "필요 없는 명령"`' % (hflow, hflow),
         '',
         '## 끝낼 때',
