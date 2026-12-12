@@ -218,11 +218,12 @@ class HerdrBackendTest(SpecMixin, unittest.TestCase):
         tab = next(c for c in herdr.commands if c[:2] == ['tab', 'create'])
         self.assertNotIn('HERDR_CREW_ROLE=sub', tab)
 
-    def test_blocked_agent_closes_the_pane_and_fails_the_start(self):
+    def test_blocked_agent_keeps_the_pane_and_waits_for_a_person(self):
         herdr = FakeHerdr(blocked=True)
-        with self.assertRaises(sessions.SessionStartError):
+        with self.assertRaises(sessions.SessionWait) as caught:
             sessions.HerdrBackend(herdr).start(self.spec())
-        self.assertFalse(herdr.panes_alive)
+        self.assertTrue(herdr.panes_alive, '창이 뜬 패널을 닫으면 사람이 누를 수 없다')
+        self.assertIsNotNone(caught.exception.parked)
 
     def test_kill_closes_the_pane(self):
         herdr = FakeHerdr()

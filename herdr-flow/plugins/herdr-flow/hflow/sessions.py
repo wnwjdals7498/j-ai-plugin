@@ -35,13 +35,33 @@ class SessionStartError(RuntimeError):
     """세션을 띄우지 못했다(패널이 없다·승인 창에서 멈췄다·실행 파일이 없다)."""
 
 
-class SessionWait(SessionStartError):
-    """지금은 띄울 수 없지만 실패는 아니다. `reason`: NO_SLOT(빈 패널 없음)·TRUST_PROMPT(폴더 신뢰 창)·BLOCKED(그 밖의 창)."""
+PARK_WAIT, PARK_READY, PARK_GONE = 'WAIT', 'READY', 'GONE'   # `check()`의 답: 창이 그대로·사람이 눌렀다·패널이 없어졌다
+PARK_MISSES = 3          # 에이전트를 연달아 이만큼 못 읽으면 사라진 것으로 본다(한 번의 읽기 실패로 닫지 않는다)
 
-    def __init__(self, reason, detail=''):
+
+class Parked:
+    """폴더 신뢰·승인 창에서 멈춘 채 닫지 않고 남긴 패널. 사람이 누르면 이어서 쓴다(데몬은 대신 누르지 않는다)."""
+
+    def __init__(self, ref, pane, name, reason, detail=''):
+        self.ref = ref
+        self.pane = pane
+        self.name = name
+        self.reason = reason
+        self.detail = detail
+        self.misses = 0
+
+
+class SessionWait(SessionStartError):
+    """지금은 띄울 수 없지만 실패는 아니다. `reason`: NO_SLOT(빈 패널 없음)·TRUST_PROMPT(폴더 신뢰 창)·BLOCKED(그 밖의 창).
+
+    `parked`가 있으면 창이 뜬 패널을 닫지 않고 남겼다는 뜻이다: 호출한 쪽이 `check`·`resume`·`discard`로 이어 간다.
+    """
+
+    def __init__(self, reason, detail='', parked=None):
         super().__init__('%s: %s' % (reason, detail))
         self.reason = reason
         self.detail = detail
+        self.parked = parked
 
 
 class SessionSpec:
@@ -103,6 +123,16 @@ class SessionBackend:
 
     def terminate(self, ref):
         """이전 데몬이 남긴 세션(핸들 참조 `ref`)을 끝낸다. 이미 없으면 조용히 넘어간다."""
+
+    # 승인 창에서 멈춰 남겨 둔 패널(`SessionWait.parked`)을 다루는 세 가지. 패널을 쓰지 않는 백엔드는 남기는 일이 없다.
+    def check(self, parked):
+        return PARK_GONE
+
+    def resume(self, parked, spec):
+        raise SessionStartError('남겨 둔 패널을 이어 쓸 수 없다')
+
+    def discard(self, parked):
+        """남겨 둔 패널을 닫는다(지금도 우리 에이전트가 있을 때만)."""
 
 
 # ---- headless ---------------------------------------------------------------------------
@@ -353,15 +383,52 @@ class HerdrBackend(SessionBackend):
             if state != 'READY':
                 code, screen = self.herdr.run_text(['pane', 'read', pane, '--source', 'recent-unwrapped', '--lines', '40'])
                 reason = 'TRUST_PROMPT' if code == 0 and TRUST_RE.search(screen) else 'BLOCKED'
-                raise SessionWait(reason, '패널에 승인 창이 떴다(자동으로 승인하지 않는다)')
-            self.herdr.run(['agent', 'prompt', name, '다음 파일의 지시를 그대로 수행해: ' + spec.prompt_file])
+                # 패널을 닫지 않는다: 닫으면 사람이 누를 수 없다. 사람이 누르면 `resume`이 이어 가고, 자동으로 승인하지 않는다.
+                parked = Parked('pane:%s|%s' % (pane, name), pane, name, reason, '패널에 승인 창이 떴다(자동으로 승인하지 않는다)')
+                raise SessionWait(reason, parked.detail, parked=parked)
+            self._brief(name, spec)
+        except SessionWait:
+            raise
         except SessionStartError:
             self._close(pane)
             raise
         except (RuntimeError, OSError, ValueError) as exc:
             self._close(pane)
             raise SessionStartError('herdr 기동 실패: %s' % exc)
+        return self._handle(pane, name, spec)
+
+    def _brief(self, name, spec):
+        self.herdr.run(['agent', 'prompt', name, '다음 파일의 지시를 그대로 수행해: ' + spec.prompt_file])
+
+    def _handle(self, pane, name, spec):
         return HerdrHandle(self.herdr, pane, name, watcher.marker_re('DONE', spec.label), spec)
+
+    def check(self, parked):
+        """남겨 둔 패널을 본다: 아직 창이 떠 있으면 WAIT, 사람이 눌러 에이전트가 쉬는 중이면 READY, 패널이 없어졌으면 GONE."""
+        try:
+            answer = self.herdr.run(['agent', 'get', parked.pane])
+        except (RuntimeError, OSError):
+            answer = None
+        agent = ((answer.get('result') or {}).get('agent') or {}) if isinstance(answer, dict) else {}
+        if agent.get('name') == parked.name:
+            parked.misses = 0
+            return PARK_READY if agent.get('agent_status') == 'idle' else PARK_WAIT
+        if watcher.pane_gone(self.herdr, parked.pane):
+            return PARK_GONE
+        parked.misses += 1      # 패널은 있는데 우리 에이전트가 안 보인다(사람이 "No, exit"를 골랐거나 읽기 실패)
+        return PARK_GONE if parked.misses >= PARK_MISSES else PARK_WAIT
+
+    def resume(self, parked, spec):
+        """사람이 승인한 패널에 지시문을 보내고 핸들을 돌려준다. 실패하면 패널을 닫고 SessionStartError."""
+        try:
+            self._brief(parked.name, spec)
+        except (RuntimeError, OSError, ValueError) as exc:
+            self.discard(parked)
+            raise SessionStartError('herdr 지시 전달 실패: %s' % exc)
+        return self._handle(parked.pane, parked.name, spec)
+
+    def discard(self, parked):
+        self.terminate(parked.ref)
 
     def _close(self, pane):
         try:

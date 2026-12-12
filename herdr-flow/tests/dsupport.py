@@ -18,7 +18,7 @@ import qsupport
 import support  # noqa: F401
 from hflow import context as context_mod, daemon as daemon_mod, dispatch, guard, queue_cli
 from hflow.queue_daemon import DaemonQueue
-from hflow.sessions import SessionBackend, SessionHandle, SessionStartError
+from hflow.sessions import Parked, SessionBackend, SessionHandle, SessionStartError, SessionWait
 
 OUT, IDLE, HANG = 'out', 'idle', 'hang'
 
@@ -136,6 +136,11 @@ class FakeHandle(SessionHandle):
         return context_mod.Reading(self.ctx.tokens, 50) if self.ctx.tokens else None
 
 
+class FakeParked(Parked):
+    """승인 창에서 멈춘 가짜 패널. `state`를 시험이 바꾼다: WAIT(창이 떠 있다)·READY(사람이 눌렀다)·GONE(패널이 닫혔다)."""
+    state = 'WAIT'
+
+
 class FakeBackend(SessionBackend):
     name = 'fake'
 
@@ -152,6 +157,9 @@ class FakeBackend(SessionBackend):
         self.unmeasurable = None  # 문자열이면 모든 세션이 "측정 불가"(그 사유)
         self.default_sub = None   # 스크립트를 따로 정하지 않은 작업이 쓸 스크립트(없으면 good_sub)
         self.counts = {}
+        self.park_roles = set()   # 이 역할('sub'·'main'·'perm')의 세션은 폴더 신뢰 창에서 멈춘다(패널을 닫지 않고 남긴다)
+        self.panes = []           # 연 패널(FakeParked) 전부
+        self.discarded = []       # 데몬이 닫은 남겨 둔 패널의 ref
 
     def script_for(self, spec):
         if spec.role == 'sub':
@@ -167,10 +175,28 @@ class FakeBackend(SessionBackend):
     def start(self, spec):
         if spec.task_id in self.fail_start:
             raise SessionStartError('가짜 기동 실패')
+        if spec.role in self.park_roles:
+            parked = FakeParked('fake-pane:%d' % (len(self.panes) + 1), 'p%d' % (len(self.panes) + 1), 'fake-%s' % spec.session_id,
+                                'TRUST_PROMPT', '창이 떴다')
+            self.panes.append(parked)
+            raise SessionWait('TRUST_PROMPT', '창이 떴다', parked=parked)
+        return self._launch(spec)
+
+    def _launch(self, spec):
         self.starts.append(spec)
         handle = FakeHandle(self, spec, self.script_for(spec))
         self.handles.append(handle)
         return handle
+
+    def check(self, parked):
+        return parked.state
+
+    def resume(self, parked, spec):
+        parked.state = 'USED'
+        return self._launch(spec)
+
+    def discard(self, parked):
+        self.discarded.append(parked.ref)
 
     def terminate(self, ref):
         self.terminated.append(ref)

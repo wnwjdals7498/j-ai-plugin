@@ -6,6 +6,7 @@
   3. 병합 관문 결과 거두기와 보류(`DEFERRED`) 재시도, 재시작 뒤 보고만 남은 작업 처리.
   4. 만료 리스 회수, 백오프 끝난 재시도 복귀, 취소 연쇄.
   5. 배정: 실행 가능한 작업에 `MAX_WORKERS` 안에서 모델 선택 -> 리스 -> worktree -> 서브 기동.
+     폴더 신뢰·승인 창에서 멈춘 herdr 패널은 닫지 않고 남겨(`parked`) 사람이 누르면 같은 패널에서 이어 간다(자동 승인 없음).
   6. 메인 호출: 이벤트를 `EVENT_COALESCE` 동안 모아 비상주 메인 1회(L2 권한 요청은 기다리지 않고 따로), `QUEUE_DRAINED` 최종 보고.
 시계·잠자기·백엔드·모델 선택·훅 점검·병합 관문 실행기를 모두 바꿔 끼울 수 있어서 가짜 세션과 가짜 시계로 전 수명주기를 시험한다.
 데몬은 저장소 하나에 하나만 뜬다(`<큐 폴더>/daemon.lock`).
@@ -19,7 +20,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import threading
 import traceback
@@ -46,6 +46,10 @@ HOLD_BACKOFF = (60, 300, 600)   # 초. 빈 패널·승인 창을 기다리며 �
 TRUST_ACTION = ('그 계정(CLAUDE_CONFIG_DIR)으로 원본 저장소에서 `claude`를 한 번 실행해 폴더 신뢰 창을 직접 확인한다'
                 '(worktree는 원본 저장소의 신뢰를 따른다). 데몬은 대신 승인하지 않는다')
 HOLD_ACTIONS = {'NO_SLOT': 'subs 탭의 패널을 하나 닫는다', 'TRUST_PROMPT': TRUST_ACTION, 'BLOCKED': TRUST_ACTION}
+PARK_ACTIONS = {
+    'TRUST_PROMPT': '패널 %s(subs 탭)의 폴더 신뢰 창에서 경로를 확인하고 직접 승인한다. 데몬은 대신 승인하지 않고, 승인하면 같은 패널에서 이어 간다',
+    'BLOCKED': '패널 %s(subs 탭)에 뜬 승인 창을 읽고 직접 응답한다. 데몬은 대신 승인하지 않고, 응답하면 같은 패널에서 이어 간다',
+}
 WAIT = object()                 # 메인을 지금은 못 띄운다(실패가 아니다)
 
 
@@ -93,6 +97,11 @@ def shell_word(text):
     return text if re.fullmatch(r'[A-Za-z0-9_./:+-]+', text) else '"%s"' % text
 
 
+def unhandled_ids(open_ids, offers, limit):
+    """열린 제안 중 메인에 올린 횟수가 `limit`에 닿은 것(더는 다시 올리지 않는다)."""
+    return [pid for pid in open_ids if offers.get(pid, 0) >= limit]
+
+
 def _utc():
     return dt.datetime.now(dt.timezone.utc)
 
@@ -124,6 +133,39 @@ class Run:
         return {'session': self.session_id, 'kind': self.kind, 'task': self.task_id, 'worker': self.worker,
                 'ref': self.handle.ref, 'agent': self.spec.agent, 'model': self.spec.model,
                 'ctx_pct': self.ctx_pct, 'ctx_tokens': self.ctx_tokens, 'ctx_note': self.ctx_note}
+
+
+class ParkedRun:
+    """창이 뜬 채 닫지 않고 남긴 패널과, 그 패널로 시작하려던 세션의 맥락. 사람이 누르면 `resume`으로 이어 간다.
+
+    서브는 리스를 쥔 채 기다린다(그 리스가 곧 이 세션의 시도 하나다. 패널이 닫히면 `before`로 되돌려 시도를 쓰지 않은 것으로 한다).
+    """
+
+    def __init__(self, role, key, wait, spec, pick, since, **extra):
+        self.role = role                # sub | main
+        self.key = key                  # 작업 id 또는 'main'
+        self.parked = wait.parked
+        self.reason = wait.reason
+        self.spec = spec
+        self.pick = pick
+        self.since = since
+        self.task_id = extra.get('task_id')
+        self.worker = extra.get('worker')
+        self.leased = extra.get('leased')
+        self.before = extra.get('before')
+        self.reused = extra.get('reused', False)
+        self.run_kind = extra.get('run_kind')       # 메인: main | perm
+        self.bundle = extra.get('bundle')
+        self.report = extra.get('report')
+        self.open_proposals = extra.get('open_proposals', [])
+
+    def action(self):
+        return PARK_ACTIONS.get(self.reason, PARK_ACTIONS['BLOCKED']) % self.parked.pane
+
+    def record(self):
+        return {'role': self.role, 'kind': self.run_kind or 'sub', 'task': self.task_id, 'worker': self.worker, 'session': self.spec.session_id,
+                'ref': self.parked.ref, 'pane': self.parked.pane, 'reason': self.reason, 'detail': self.parked.detail,
+                'action': self.action(), 'since': db.to_iso(self.since), 'before': self.before, 'reused': self.reused}
 
 
 class _Done:
@@ -166,6 +208,7 @@ class Daemon:
         self.hflow = hflow or hflow_command(self.env)
         self.python = self.env.get('HFLOW_PYTHON') or sys.executable  # 띄우는 세션의 훅이 쓸 Python
         self.runs = {}                  # session_id -> Run
+        self.parked = {}                # 작업 id 또는 'main' -> ParkedRun (승인 창이 뜬 채 남겨 둔 패널)
         self.inflight = {}              # task_id -> future (병합 관문)
         self.gate_due = {}              # task_id -> 다시 시도할 시각
         self.guard_cache = {}           # 에이전트(계정) -> (시각, 문제 목록)
@@ -180,7 +223,7 @@ class Daemon:
 
     def _load_state(self):
         base = {'main_cursor': 0, 'drained_event': 0, 'runs': {}, 'gate_defer': {}, 'waiting': {}, 'main_fail': 0,
-                'perm_attempts': {}, 'proposal_offers': {}, 'holds': {}, 'stuck': [], 'pid': None, 'started_at': None, 'errors': []}
+                'perm_attempts': {}, 'proposal_offers': {}, 'holds': {}, 'parked': {}, 'stuck': [], 'pid': None, 'started_at': None, 'errors': []}
         try:
             data = json.loads((self.flow / STATE_FILE).read_text(encoding='utf-8'))
         except (OSError, ValueError):
@@ -209,6 +252,7 @@ class Daemon:
     def save_state(self):
         self.state['sandbox'] = self.sandbox_state()
         self.state['runs'] = {run.session_id: run.record() for run in self.runs.values()}
+        self.state['parked'] = {key: item.record() for key, item in self.parked.items()}
         self.state['updated_at'] = db.to_iso(self.clock())
         path = self.flow / STATE_FILE
         tmp = path.with_name(path.name + '.%d.tmp' % os.getpid())
@@ -248,6 +292,9 @@ class Daemon:
                 if task['status'] == 'IN_PROGRESS' and task['worker_id'] == rec.get('worker') and not task['report_kind']:
                     self.q.fail_task(tid, 'TIMEOUT', summary='데몬 재시작으로 회수', extra={'restart_recovered': True})
                     recovered.append(tid)
+        for key, rec in list(self.state.get('parked', {}).items()):
+            self._recover_parked(rec)
+        self.state['parked'] = {}
         self.state['runs'] = {}
         self.state['stopped'] = []
         self.state['holds'] = {}   # 사용자가 조치하고 데몬을 다시 띄우면 바로 다시 시도한다
@@ -261,6 +308,21 @@ class Daemon:
         if recovered:
             self.log('재시작 복구: %s' % ', '.join(recovered))
         return recovered
+
+    def _recover_parked(self, rec):
+        """비정상 종료로 남은 패널을 닫고 리스를 돌려놓는다(시도를 쓰지 않은 것으로 되돌린다)."""
+        if rec.get('ref'):
+            with contextlib.suppress(Exception):
+                self.backend.terminate(rec['ref'])
+        tid = rec.get('task')
+        if rec.get('role') != 'sub' or not tid or not rec.get('before'):
+            return
+        with contextlib.suppress(QueueError):
+            task = self.q.task(tid)
+            if task['status'] == 'IN_PROGRESS' and task['worker_id'] == rec.get('worker') and not task['report_kind']:
+                self.q.release_lease(rec['before'], rec['worker'], reason='daemon_restart')
+                if not rec.get('reused'):
+                    Worktrees(self.q, self.cwd).remove(tid, force=True)
 
     # ---- 훅 배정 전 점검 ----------------------------------------------------
 
@@ -311,6 +373,7 @@ class Daemon:
         try:
             self._flush_sandbox()
             self._poll_sessions()
+            self._poll_parked()
             self._collect_gates()
             self._submit_pending_gates()
             self._maintain()
@@ -366,6 +429,9 @@ class Daemon:
             if run.kind == 'sub':
                 stopped.append({'kind': 'sub', 'task': run.task_id, 'worker': run.worker})
         self.runs.clear()
+        # 남겨 둔 패널: 데몬이 멈추면 지켜볼 이가 없다. 닫고 리스를 돌려, 다음 데몬이 새로 시작하게 한다(승인은 사람이 그때 다시 한다).
+        for item in list(self.parked.values()):
+            self._drop_parked(item)
         if self._pool:
             self._pool.shutdown(wait=False)
         self.save_state()
@@ -672,7 +738,7 @@ class Daemon:
     # ---- 5. 배정 --------------------------------------------------------------
 
     def _live_subs(self):
-        return sum(1 for run in self.runs.values() if run.kind == 'sub')
+        return sum(1 for run in self.runs.values() if run.kind == 'sub') + sum(1 for item in self.parked.values() if item.role == 'sub')
 
     def _assign(self):
         free = self.p['MAX_WORKERS'] - self._live_subs()
@@ -705,7 +771,10 @@ class Daemon:
                     waiting[tid] = outcome.reason
                     self._note_waiting(tid, outcome)
                 elif isinstance(outcome, sessions.SessionWait):
-                    self._hold(tid, outcome)
+                    if outcome.parked is None:
+                        self._hold(tid, outcome)
+                    else:
+                        free -= 1      # 남겨 둔 패널이 이 서브의 자리를 쥐고 있다
                     waiting[tid] = outcome.reason
                 elif outcome:
                     holds.pop(tid, None)
@@ -809,6 +878,10 @@ class Daemon:
                                    extra_args=self._plugin_args() + ['--disallowedTools', 'Monitor'])
             handle = self.backend.start(spec)
         except sessions.SessionWait as wait:
+            if wait.parked is not None:
+                self._park('sub', tid, wait, spec, pick, task_id=tid, worker=worker, leased=leased, reused=info['reused'],
+                           before={key: task[key] for key in ('task_id', 'attempt', 'error_code')})
+                return wait
             with contextlib.suppress(QueueError):
                 if not info['reused']:
                     Worktrees(self.q, self.cwd).remove(tid, force=True)
@@ -820,6 +893,11 @@ class Daemon:
             with contextlib.suppress(QueueError):
                 self.q.fail_task(tid, 'TOOL_ERROR', summary='서브 기동 실패', log=None, extra={'start_error': str(exc)[:200]})
             return False
+        self._enter_sub(task, leased, worker, spec, pick, handle)
+        return True
+
+    def _enter_sub(self, task, leased, worker, spec, pick, handle):
+        tid, session_id = task['task_id'], spec.session_id
         run = Run('sub', session_id, tid, worker, handle, self.now(), spec)
         self.runs[session_id] = run
         self.q.session_start(session_id, 'sub', tid)
@@ -827,13 +905,79 @@ class Daemon:
                                                      'crew_task': pick.crew_task, 'size_budget': task['size_budget'],
                                                      'backend': self.backend.name, 'attempt': leased['attempt']})
         self.last.setdefault('started', []).append(tid)
-        return True
 
     def _plugin_args(self):
         """herdr 패널에서 띄우는 claude에 훅이 로드되도록 플러그인 폴더를 준다(headless는 백엔드가 직접 준다)."""
         if self.backend.name == 'herdr':
             return ['--plugin-dir', str(Path(__file__).resolve().parent.parent)]
         return []
+
+    # ---- 남겨 둔 패널(폴더 신뢰·승인 창) ---------------------------------------------
+
+    def _park(self, role, key, wait, spec, pick, **extra):
+        """창이 뜬 패널을 닫지 않고 남긴다. 같은 일을 위해 패널을 다시 만들지 않고, 사람이 누르기를 기다린다."""
+        item = ParkedRun(role, key, wait, spec, pick, self.now(), **extra)
+        self.parked[key] = item
+        self.q.note_event(item.task_id, 'session_waiting', {'reason': wait.reason, 'detail': wait.detail[:200], 'pane': item.parked.pane,
+                                                              'kept': True})
+        self.log('%s 패널을 남겨 두고 사람을 기다린다(%s): %s' % (key, wait.reason, item.action()))
+        return item
+
+    def _poll_parked(self):
+        for item in list(self.parked.values()):
+            if item.role == 'sub' and not self._keep_lease(item):
+                self._drop_parked(item, release=False)    # 작업이 이미 다른 상태가 됐다
+                continue
+            try:
+                status = self.backend.check(item.parked)
+            except Exception as exc:  # noqa: BLE001 - 패널을 못 읽은 것이 데몬을 죽이지 않게 한다
+                self.log('%s 남겨 둔 패널을 읽지 못했다: %s' % (item.key, exc))
+                status = sessions.PARK_WAIT
+            if status == sessions.PARK_READY:
+                self._resume_parked(item)
+            elif status == sessions.PARK_GONE:
+                self._drop_parked(item, hold='남겨 둔 패널이 닫혔다')
+
+    def _keep_lease(self, item):
+        """사람을 기다리는 동안에도 리스를 이어 둔다. 작업이 내 것이 아니게 됐으면 False."""
+        try:
+            task = self.q.task(item.task_id)
+            if task['status'] != 'IN_PROGRESS' or task['worker_id'] != item.worker or task['report_kind']:
+                return False
+            self.q.extend_lease(item.task_id, item.worker)
+        except (QueueError, LeaseError):
+            return False
+        return True
+
+    def _drop_parked(self, item, release=True, hold=None):
+        """남겨 둔 패널을 닫고 맥락을 되돌린다. 서브는 리스를 돌려(시도를 쓰지 않은 것으로) PENDING으로, 새로 만든 worktree는 지운다."""
+        self.parked.pop(item.key, None)
+        with contextlib.suppress(Exception):
+            self.backend.discard(item.parked)
+        if item.role == 'sub' and release:
+            with contextlib.suppress(QueueError):
+                self.q.release_lease(item.before, item.worker, reason=item.reason)
+                if not item.reused:
+                    Worktrees(self.q, self.cwd).remove(item.task_id, force=True)
+        if hold:
+            self._hold(item.key, sessions.SessionWait(item.reason, hold))
+
+    def _resume_parked(self, item):
+        """사람이 승인했다: 같은 패널에 지시문을 보내고 정상 세션으로 이어 간다."""
+        if item.role == 'main':
+            self._write_main_prompt(item.spec, item.run_kind, item.bundle, item.report)
+        try:
+            handle = self.backend.resume(item.parked, item.spec)
+        except sessions.SessionStartError as exc:
+            self.log('%s 남겨 둔 패널을 이어 쓰지 못했다: %s' % (item.key, exc))
+            self._drop_parked(item, hold=str(exc)[:200])
+            return
+        self.parked.pop(item.key, None)
+        self.log('%s 승인되어 이어 간다' % item.key)
+        if item.role == 'sub':
+            self._enter_sub(self.q.task(item.task_id), item.leased, item.worker, item.spec, item.pick, handle)
+        else:
+            self._enter_main(item.run_kind, item.bundle, item.spec, item.pick, handle, item.report, item.open_proposals)
 
     # ---- 6. 메인 호출 ---------------------------------------------------------
 
@@ -857,17 +1001,29 @@ class Daemon:
             previous = event
         return found
 
+    def unhandled_proposals(self, open_proposals=None):
+        """메인이 `MAIN_MAX_RETRY`번 다뤘는데도 결정하지 않아 열려 있는 제안 id. 더는 메인에 다시 올리지 않는다."""
+        offers = self.state['proposal_offers']
+        return unhandled_ids([p['proposal_id'] for p in (self.q.proposals('OPEN') if open_proposals is None else open_proposals)],
+                             offers, self.p['MAIN_MAX_RETRY'])
+
     def _drained_check(self, pending):
-        """실행 가능·진행 중인 작업이 없고 처리할 신호도 없으면 QUEUE_DRAINED를 한 번 낸다."""
-        if pending or self.runs or self.inflight or self.state['gate_defer'] or self.q.proposals('OPEN'):
-            return   # 처리 못 한 제안이 있으면 비었다고 하지 않는다
+        """실행 가능·진행 중인 작업이 없고 처리할 신호도 없으면 QUEUE_DRAINED를 한 번 낸다.
+
+        메인이 아직 결정할 수 있는 열린 제안(다시 올리기를 다 쓰지 않은 것)이 있으면 비었다고 하지 않는다.
+        다시 올리기를 다 쓴 제안은 막지 않고 최종 보고에 "처리되지 않은 제안"으로 싣는다(영영 멈춘 채 있지 않게).
+        """
+        opened = self.q.proposals('OPEN')
+        unhandled = self.unhandled_proposals(opened)
+        if pending or self.runs or self.parked or self.inflight or self.state['gate_defer'] or len(opened) > len(unhandled):
+            return
         if not self.q.is_drained():
             return
         last = self.state['drained_event']
         newer = [e for e in self.q.events(since=last) if e['type'] in ('task_added', 'transition', 'requeue')]
         if last and not newer:
             return
-        self.q.note_event(None, 'QUEUE_DRAINED', {'counts': self.q.snapshot()['counts']})
+        self.q.note_event(None, 'QUEUE_DRAINED', {'counts': self.q.snapshot()['counts'], 'proposals_unhandled': unhandled})
         self.state['drained_event'] = self.q.events(type='QUEUE_DRAINED')[-1]['event_id']
 
     def _dispatch_mains(self):
@@ -912,9 +1068,20 @@ class Daemon:
             if self.state['perm_attempts'].get(req_id, 0) >= self.p['MAIN_MAX_RETRY']:
                 self.q.expire_request(req_id, reason)
 
+    def _main_prompt(self, kind, bundle, session_id, report):
+        snapshot = self.q.snapshot(decisions=0)
+        decisions = self.q.recent_decisions(self.p['DECISIONS_TAIL'])
+        return prompts.main_prompt(self.q, bundle, snapshot, decisions, self.hflow, str(report),
+                                   prompts.done_marker(session_id), perm=kind == 'perm')
+
+    def _write_main_prompt(self, spec, kind, bundle, report):
+        """남겨 둔 패널을 이어 쓸 때: 기다린 동안 바뀐 큐 스냅샷으로 지시문을 다시 쓴다."""
+        spec.prompt = self._main_prompt(kind, bundle, spec.session_id, report)
+        Path(spec.prompt_file).write_text(spec.prompt, encoding='utf-8', newline='\n')
+
     def _start_main(self, kind, bundle):
-        if self._held('main'):
-            return WAIT
+        if 'main' in self.parked or self._held('main'):
+            return WAIT     # 승인 창이 뜬 패널이 남아 있으면 새로 만들지 않는다
         tiers = self.picker.tiers()
         avoid = self._unassignable()
         pick = self.picker.pick(dispatch.MAIN_CREW_TASK, avoid)
@@ -926,10 +1093,7 @@ class Daemon:
         # 링크로 된 경로가 섞이면 지시문의 경로와 권한 규칙(실제 경로)이 어긋난다: 둘 다 실제 경로로 적는다
         report = Path(os.path.realpath(str(self.flow))) / REPORTS_DIR / ('%s-%s.md' % (session_id, kind))
         report.parent.mkdir(parents=True, exist_ok=True)
-        snapshot = self.q.snapshot(decisions=0)
-        decisions = self.q.recent_decisions(self.p['DECISIONS_TAIL'])
-        prompt = prompts.main_prompt(self.q, bundle, snapshot, decisions, self.hflow, str(report),
-                                     prompts.done_marker(session_id), perm=kind == 'perm')
+        prompt = self._main_prompt(kind, bundle, session_id, report)
         extra = {'HERDR_CREW_ROLE': None, 'HERDR_ENV': None, 'HFLOW_ROLE': guard.MAIN_ROLE, 'HFLOW_DIR': str(self.flow),
                  'HFLOW_ROOT': str(self.q.root), 'HFLOW_PYTHON': self.python, 'HFLOW_SESSION': session_id}
         try:
@@ -938,6 +1102,11 @@ class Daemon:
                                    extra_args=self._plugin_args() + self._main_tool_args())
             handle = self.backend.start(spec)
         except sessions.SessionWait as wait:
+            if wait.parked is not None:
+                self.state['holds'].pop('main', None)
+                self._park('main', 'main', wait, spec, pick, run_kind=kind, bundle=bundle, report=report,
+                           open_proposals=[p['proposal_id'] for p in self.q.proposals('OPEN')])
+                return WAIT
             self._hold('main', wait)
             self._delay_main(kind)
             return WAIT
@@ -947,11 +1116,15 @@ class Daemon:
                 self._main_failed(bundle)
             return None
         self.state['holds'].pop('main', None)
+        return self._enter_main(kind, bundle, spec, pick, handle, report, [p['proposal_id'] for p in self.q.proposals('OPEN')])
+
+    def _enter_main(self, kind, bundle, spec, pick, handle, report, open_proposals):
+        session_id = spec.session_id
         run = Run(kind, session_id, None, None, handle, self.now(), spec)
         run.bundle_last = max(e['event_id'] for e in bundle)
         run.report_path = report
         run.bundle = bundle
-        run.open_proposals = [p['proposal_id'] for p in self.q.proposals('OPEN')]
+        run.open_proposals = open_proposals
         self.runs[session_id] = run
         self.q.session_start(session_id, 'main', None)
         self.q.note_event(None, 'session_started', {'session': session_id, 'role': 'main', 'kind': kind, 'agent': pick.agent,
@@ -981,6 +1154,10 @@ class Daemon:
         if self.state['main_fail'] >= self.p['MAIN_MAX_RETRY']:
             last = max(e['event_id'] for e in bundle)
             self.q.note_event(None, 'main_failed', {'events': [e['event_id'] for e in bundle], 'upto': last})
+            if any(e['signal'] == 'PROPOSALS_PENDING' for e in bundle):
+                # 제안을 맡은 메인이 계속 실패해 묶음을 넘겼다: 다시 올리기를 다 쓴 것으로 본다(최종 보고가 막히지 않게)
+                for proposal in self.q.proposals('OPEN'):
+                    self.state['proposal_offers'][proposal['proposal_id']] = self.p['MAIN_MAX_RETRY']
             self.state['main_cursor'] = max(self.state['main_cursor'], last)
             self.state['main_fail'] = 0
             self.main_retry_at = None
@@ -1070,6 +1247,8 @@ class Daemon:
             'sessions': [run.record() | {'started': db.to_iso(run.started)} for run in self.runs.values()],
             'waiting': self.state.get('waiting', {}),
             'holds': self.state.get('holds', {}),
+            'parked': {key: item.record() for key, item in self.parked.items()},
+            'proposals_unhandled': self.unhandled_proposals(),
             'gate_defer': self.state.get('gate_defer', {}),
             'stuck': self.state.get('stuck', []),
             'main_cursor': self.state.get('main_cursor'),

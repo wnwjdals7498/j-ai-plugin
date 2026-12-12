@@ -215,7 +215,10 @@ def collect_status(queue, flow, sandbox=None):
                    'updated_at': state.get('updated_at')},
         'counts': snap['counts'], 'ready': snap['ready'], 'blocked': snap['blocked_reasons'],
         'in_progress': snap['in_progress'], 'failed': snap['failed'], 'needs_human': needs_human,
-        'proposals_open': snap['proposals_open'], 'permission_open': snap['permission_open'],
+        'proposals_open': snap['proposals_open'],
+        'proposals_unhandled': daemon_mod.unhandled_ids([p['proposal_id'] for p in snap['proposals_open']], state.get('proposal_offers', {}),
+                                                        queue.params['MAIN_MAX_RETRY']),
+        'parked': state.get('parked', {}), 'permission_open': snap['permission_open'],
         'sandbox': _sandbox_info(queue, flow, state, sandbox),
         'waiting': state.get('waiting', {}), 'holds': state.get('holds', {}), 'gate_defer': state.get('gate_defer', {}), 'stuck': state.get('stuck', []),
         'sessions': [_session_item(s, state.get('runs', {}).get(s['session_id'], {})) for s in sessions],
@@ -254,10 +257,14 @@ def render_status(info):
         lines.append('배정 대기: %s (%s)' % (tid, reason))
     for key, hold in (info.get('holds') or {}).items():
         lines.append('기다리는 중: %s %s — %s → 할 일: %s' % (key, hold['reason'], hold.get('detail', ''), hold.get('action') or '-'))
+    for key, item in (info.get('parked') or {}).items():
+        lines.append('사람이 눌러야 함: %s (%s) → %s' % (key, item.get('reason'), item.get('action') or '-'))
     for tid in info['stuck']:
         lines.append('병합 관문 보류: %s (사용자 조치 필요) · 보류 %d회' % (tid, info['gate_defer'].get(tid, 0)))
     if info['proposals_open']:
         lines.append('열린 제안: %d건' % len(info['proposals_open']))
+    for pid in info.get('proposals_unhandled') or []:
+        lines.append('처리되지 않은 제안: %s — 메인이 정해진 횟수만큼 다뤘으나 결정하지 않았다 → 사람이 `hflow queue accept %s` 또는 `reject %s --reason ...`' % (pid, pid, pid))
     for item in info['permission_open']:
         lines.append('권한 요청 대기: %s %s %s' % (item['req_id'], item['action'], item['target']))
     for sess in info['sessions']:

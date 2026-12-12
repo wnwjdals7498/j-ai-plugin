@@ -162,6 +162,11 @@ def main_prompt(queue, bundle, snapshot, decisions, hflow, report_path, marker, 
         '## 이번 이벤트 종류',
     ]
     lines += ['- `%s`: %s' % (kind, KIND_GUIDE.get(kind, '')) for kind in kinds]
+    for event in bundle:
+        unhandled = (event.get('payload') or {}).get('proposals_unhandled') if event['signal'] == 'QUEUE_DRAINED' else None
+        if unhandled:
+            lines.append('- 처리되지 않은 제안: %s. 앞선 메인 세션들이 다시 올려도 결정하지 않아 열려 있다. 지금 판단할 수 있으면 `queue accept`·`queue reject`로 처리하고, '
+                         '못 하면 최종 보고서의 미해결 항목에 적어 사람이 결정하게 한다.' % ', '.join(unhandled))
     lines += ['', '## 이벤트(원문)', '```json', _json(bundle), '```',
               '', '## 큐 스냅샷', '```json', _json({k: v for k, v in snapshot.items() if k != 'decisions'}), '```']
     if paths:

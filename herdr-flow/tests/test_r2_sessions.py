@@ -91,7 +91,8 @@ class HerdrScreenTest(SpecMixin, unittest.TestCase):
             with self.assertRaises(sessions.SessionWait) as caught:
                 sessions.HerdrBackend(herdr).start(self.make_spec(tiers={'agents': {'claude-a': {'kind': 'claude', 'command': 'claude'}}}))
             self.assertEqual(caught.exception.reason, reason)
-            self.assertFalse(herdr.panes_alive)
+            self.assertTrue(herdr.panes_alive, '승인 창이 뜬 패널은 닫지 않고 남긴다(사람이 눌러야 한다)')
+            self.assertEqual(caught.exception.parked.pane, 'p9')
             self.assertFalse([c for c in herdr.commands if c[:2] == ['agent', 'send-keys']], '창을 대신 승인하지 않는다')
 
 

@@ -148,7 +148,11 @@ class UnhandledMainTest(dsupport.DaemonCase):
         signals = [s for kind, s in self.main_signals()]
         self.assertGreaterEqual(sum('PROPOSALS_PENDING' in s for s in signals), 2)
         self.assertLessEqual(len(signals), 8, '다시 내는 횟수에는 상한이 있다')
-        self.assertNotIn('QUEUE_DRAINED', [e['type'] for e in self.d.q.events()], '열린 제안이 있으면 비었다고 하지 않는다')
+        events = self.d.q.events()
+        failed = [e['event_id'] for e in events if e['type'] == 'main_failed']
+        drained = [e['event_id'] for e in events if e['type'] == 'QUEUE_DRAINED']
+        self.assertTrue(failed, '메인이 계속 일을 안 해 묶음을 넘겼다')
+        self.assertTrue(not drained or drained[0] > failed[0], '메인이 아직 결정할 수 있는 동안에는 비었다고 하지 않는다')
 
     def test_open_proposal_after_a_busy_main_is_offered_again_and_spec_survives(self):
         plan = self.commit_spec_task(scope='outputs/p/**', type='PLAN')
