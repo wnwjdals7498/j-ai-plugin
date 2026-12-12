@@ -16,10 +16,10 @@ from pathlib import Path
 
 from . import context, db, guard_secrets, policy
 from .guard_shell import normalize
-from .guard_types import ALLOW, DENY, ESCALATE, Context
+from .guard_types import ALLOW, DENY, ESCALATE, Context, deny
 from .plan_docs import INPUT_DIR
 from .queue_daemon import DaemonQueue
-from .queue_ops import DAEMON
+from .queue_ops import DAEMON, HUMAN_PREFIX
 
 Outcome = namedtuple('Outcome', 'code stdout stderr')
 
@@ -229,7 +229,7 @@ def _decide(host, payload, env, queue, cwd, sleep, monotonic, poll):
     if verdict.kind == ALLOW:
         return allow_output(host, verdict.reason)
     if verdict.kind == ESCALATE:
-        return _level2(host, queue, env, ctx, verdict, sleep, monotonic, poll)
+        return _level2(host, queue, env, ctx, verdict, payload, sleep, monotonic, poll)
     if verdict.kind == DENY and verdict.human:
         return _level3(queue, ctx, verdict, payload)
     return block('%s [규칙 %s]' % (verdict.reason, verdict.rule))
@@ -237,7 +237,7 @@ def _decide(host, payload, env, queue, cwd, sleep, monotonic, poll):
 
 # ---- L2: 메인의 일회성 허용 ---------------------------------------------------
 
-def _level2(host, queue, env, ctx, verdict, sleep, monotonic, poll):
+def _level2(host, queue, env, ctx, verdict, payload, sleep, monotonic, poll):
     task_id = ctx.task_id
     deadline = monotonic() + wait_seconds(queue.params)
     pending = []
@@ -252,7 +252,9 @@ def _level2(host, queue, env, ctx, verdict, sleep, monotonic, poll):
             status = queue.permission_request(req)
             if status['status'] == 'PERMITTED':
                 if not queue.consume_permit(task_id, action=action, target=target):
-                    return block('메인이 허용했지만 허용 토큰이 없다(만료되었거나 범위가 맞지 않는다): %s %s' % (action, target))
+                    return block('메인이 허용했지만 허용 토큰이 없다(만료되었거나 범위가 맞지 않는다): %s %s' % (action, target[:200]))
+            elif status['status'] == 'DENIED' and str(status.get('decision_reason') or '').startswith(HUMAN_PREFIX):
+                return _level3(queue, ctx, deny(status['decision_reason'], 'l2_human'), payload)
             elif status['status'] == 'DENIED':
                 return block('메인이 거부했다(%s): %s' % (req, status.get('decision_reason') or verdict.reason))
             else:

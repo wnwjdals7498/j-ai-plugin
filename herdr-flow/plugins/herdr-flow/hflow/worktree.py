@@ -173,7 +173,13 @@ class Worktrees:
             (local / '.gitignore').write_text('*\n', encoding='utf-8')
         result = {'spec_copied': False, 'note_restored': False, 'spec_file': None}
         spec = task['spec_path']
-        if spec and (path / spec).is_file():
+        if spec and spec.startswith(FLOW_PREFIX):   # 승인된 제안의 명세: 큐 폴더 사본을 작업 문서 폴더로 가져온다
+            source = self.q.spec_file(spec)
+            if source.is_file():
+                target = local / 'spec' / spec[len(FLOW_PREFIX):]
+                _copy(source, target)
+                result.update(spec_copied=True, spec_file=str(target))
+        elif spec and (path / spec).is_file():
             result['spec_file'] = str(path / spec)
         elif spec and (self.main / spec).is_file():
             _copy(self.main / spec, local / 'spec' / spec)
@@ -189,7 +195,8 @@ class Worktrees:
     def _info(self, task, path, branch, integration, reused, base=None):
         task_id = task['task_id']
         spec = task['spec_path']
-        spec_file = [p for p in (Path(path) / spec, Path(path) / LOCAL_DIR / 'spec' / spec) if p.is_file()] if spec else []
+        rel = spec[len(FLOW_PREFIX):] if spec and spec.startswith(FLOW_PREFIX) else spec
+        spec_file = [p for p in (Path(path) / rel, Path(path) / LOCAL_DIR / 'spec' / rel) if p.is_file()] if rel else []
         return {'spec_file': str(spec_file[0]) if spec_file else None, 'local_dir': str(Path(path) / LOCAL_DIR),'task_id': task_id, 'path': str(path), 'branch': branch, 'integration': integration, 'reused': reused,
                 'base': base or gitutil.merge_base(path, 'HEAD', 'refs/heads/' + integration),
                 'env': {'HERDR_CREW_ROLE': 'sub', 'HFLOW_TASK': task_id, 'HFLOW_WORKER': task['worker_id'] or '',

@@ -31,7 +31,8 @@ def smart_sub(self):
         task = self.d.q.task(ctx.task_id)
         if task['type'] == 'PLAN':
             number = task['task_id'][-1]
-            ctx.cli('propose', '--from', ctx.task_id, '--spec', 'specs/impl-%s.md' % number, '--scope', 'src/m%s/**' % number,
+            spec = ctx.write_local('spec/proposals/impl-%s.md' % number, '구현 명세 %s\n' % number)   # PLAN이 자기 worktree에 쓴다
+            ctx.cli('propose', '--from', ctx.task_id, '--spec', spec, '--scope', 'src/m%s/**' % number,
                     '--reason', '구현 %s' % number, '--type', 'EDIT', '--size', 'S')
             ctx.cli('finish', ctx.task_id, '--summary', '계획 제안')
         else:
@@ -44,17 +45,13 @@ def smart_sub(self):
 
 class FullFlowTest(dsupport.DaemonCase):
     def test_document_to_drained(self):
-        for n in (1, 2):
-            self.write('specs/impl-%d.md' % n, '구현 명세 %d\n' % n)
         doc = self.tmp / '요구.md'
         doc.write_text(DOC, encoding='utf-8')
         out, err = io.StringIO(), io.StringIO()
         self.assertEqual(daemon_cli.main_start([str(doc), '--no-daemon', '--section-chars', '60'], env=self.env, cwd=self.repo, out=out, err=err, clock=self.clock), 0, err.getvalue())
         plans = [t['task_id'] for t in self.q.tasks()]
         self.assertEqual(len(plans), 3)   # 요구 문서 / 인증 / 결제
-        # 구역 3개 중 앞 2개만 계획을 올리면 되도록: 모든 PLAN이 같은 규칙으로 제안한다(번호 = 작업 id 끝자리)
-        for n in (1, 2, 3):
-            self.write('specs/impl-%d.md' % n, '구현 명세 %d\n' % n)
+        # 모든 PLAN이 같은 규칙으로 제안한다(번호 = 작업 id 끝자리)
         self.backend.mains = [smart_main(self)] * 6
         self.backend.default_sub = smart_sub(self)
         self.until(lambda: all(self.status(t) == 'DONE' for t in plans), what='PLAN 모두 완료')

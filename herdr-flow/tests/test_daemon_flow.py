@@ -120,11 +120,11 @@ class HumanDecisionTest(dsupport.DaemonCase):
 class ProposalTest(dsupport.DaemonCase):
     def test_plan_proposals_are_approved_by_main_and_executed(self):
         plan = self.commit_spec_task(scope='outputs/p/**', type='PLAN')
-        self.write('specs/impl.md', '구현 명세\n')
 
         def planner(ctx):
             yield OUT
-            ctx.cli('propose', '--from', ctx.task_id, '--spec', 'specs/impl.md', '--scope', 'src/impl/**',
+            spec = ctx.write_local('spec/proposals/impl.md', '구현 명세\n')
+            ctx.cli('propose', '--from', ctx.task_id, '--spec', spec, '--scope', 'src/impl/**',
                     '--reason', '구현이 필요하다', '--type', 'EDIT', '--size', 'S')
             ctx.cli('finish', ctx.task_id, '--summary', '계획 제안')
             yield OUT

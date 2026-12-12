@@ -73,6 +73,7 @@ def build_parser():
     p.add_argument('--size', choices=queue_ops.SIZES)
     p.add_argument('--deps', action='append')
     p.add_argument('--acceptance')
+    p.add_argument('--no-acceptance', action='store_true', dest='no_acceptance', help='제안의 acceptance를 쓰지 않는다')
     p.add_argument('--priority', type=int)
 
     p = sub('reject', '제안 반려(메인)')
@@ -96,11 +97,12 @@ def build_parser():
     p = sub('permit', '권한 요청 일회성 허용(메인)')
     p.add_argument('req_id')
     p.add_argument('--once', action='store_true')
-    p.add_argument('--scope', action='append', required=True)
+    p.add_argument('--scope', action='append', help='경로 요청은 필수. 명령 요청은 빼면 요청 원문 그대로')
 
     p = sub('deny', '권한 요청 거부(메인)')
     p.add_argument('req_id')
     p.add_argument('--reason', required=True)
+    p.add_argument('--human', action='store_true', help='판단할 수 없어 사람에게 넘긴다(작업이 NEEDS_HUMAN이 된다)')
 
     p = sub('snapshot', '메인 세션 입력용 큐 요약(메인)')
     p.add_argument('--decisions', type=int, default=0, help='판단 이력 최근 N줄을 함께 출력')
@@ -194,9 +196,9 @@ def render_snapshot(snap):
     for t in snap['needs_human']:
         lines.append('사람 대기: %s %s "%s"' % (t['task_id'], t['decision_doc'], _short(t['summary'])))
     for p in snap['proposals_open']:
-        lines.append('제안 대기: %s(%s) %s' % (p['proposal_id'], p['from_task'], _short(p['reason'])))
+        lines.extend(render_proposal(p).splitlines())
     for r in snap['permission_open']:
-        lines.append('권한 요청: %s %s %s %s' % (r['req_id'], r['task_id'], r['action'], _short(r['target'])))
+        lines.append('권한 요청: %s %s %s %s' % (r['req_id'], r['task_id'], r['action'], json.dumps(r['target'], ensure_ascii=False)))
     if snap['decisions']:
         lines.append('판단 이력:')
         lines.extend('  ' + line for line in snap['decisions'])
@@ -206,12 +208,21 @@ def render_snapshot(snap):
     return '\n'.join(lines)
 
 
+def render_proposal(item):
+    """제안 전체. 승인하는 쪽이 범위·acceptance·명세를 보지 않고 넘어갈 수 없게 모두 보인다."""
+    return '\n'.join([
+        '제안 대기: %s(%s) %s %s · %s' % (item['proposal_id'], item['from_task'], item['type'], item['size_budget'], _short(item['reason'])),
+        '  범위: %s' % json.dumps(item['target_scope'], ensure_ascii=False),
+        '  acceptance: %s' % (json.dumps(item['acceptance'], ensure_ascii=False) if item['acceptance'] else '-'),
+        '  의존: %s · 명세: %s' % (', '.join(item['depends_on']) or '-', item['spec_file'])])
+
+
 def render_show(task):
     lines = [_task_text(task, '(%s)' % '+'.join(task['derived']['labels']) if task.get('derived', {}).get('labels') else
                         ('(READY)' if task.get('derived') else ''))]
     for key in ('type', 'size_budget', 'priority', 'spec_path', 'target_scope', 'depends_on', 'acceptance', 'summary',
                 'error_code', 'outputs', 'decision_doc', 'human_decision', 'detail_log', 'handoff_note', 'worker_id',
-                'lease_expires_at', 'attempt', 'max_attempts', 'handoff_count', 'next_attempt_at', 'report_kind', 'artifacts_dir'):
+                'lease_expires_at', 'attempt', 'max_attempts', 'handoff_count', 'next_attempt_at', 'report_kind', 'artifacts_dir', 'spec_file'):
         value = task.get(key)
         if value not in (None, [], ''):
             lines.append('  %s: %s' % (key, json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict)) else value))
@@ -240,6 +251,12 @@ def run(queue, args, role, env):
     if cmd == 'path':
         return {'path': str(queue.flow)}, str(queue.flow)
     if cmd == 'show':
+        if queue_ops.PROPOSAL_ID.match(args.task_id):
+            item = queue.proposal(args.task_id)
+            return item, render_proposal(item) + '\n  상태: %s' % item['status']
+        if queue_ops.REQUEST_ID.match(args.task_id):
+            item = queue.permission_request(args.task_id)
+            return item, '\n'.join('%s: %s' % (k, item[k]) for k in ('req_id', 'task_id', 'action', 'status', 'reason', 'target'))
         task = queue.show(args.task_id, args.events)
         return task, render_show(task)
     if cmd == 'add':
@@ -262,7 +279,8 @@ def run(queue, args, role, env):
         return task, _task_text(task, note)
     if cmd == 'accept':
         task = queue.accept(args.proposal_id, edit_spec=args.edit_spec, scope=scope_list(args.scope), size=args.size,
-                            deps=args.deps, acceptance=args.acceptance, priority=args.priority, actor=actor)
+                            deps=args.deps, acceptance=args.acceptance, priority=args.priority, actor=actor,
+                            no_acceptance=args.no_acceptance)
         return task, '%s -> %s' % (args.proposal_id, _task_text(task))
     if cmd == 'reject':
         item = queue.reject(args.proposal_id, reason=args.reason, actor=actor)
@@ -285,7 +303,7 @@ def run(queue, args, role, env):
         grant = queue.permit(args.req_id, scope=scope_list(args.scope), once=args.once, actor=actor)
         return grant, '%s 허용(1회, %s까지) 범위=%s' % (grant['req_id'], grant['expires_at'], ', '.join(grant['scope']))
     if cmd == 'deny':
-        item = queue.deny(args.req_id, reason=args.reason, actor=actor)
+        item = queue.deny(args.req_id, reason=args.reason, actor=actor, human=args.human)
         return item, '%s %s' % (item['req_id'], item['status'])
     if cmd == 'snapshot':
         snap = queue.snapshot(decisions=args.decisions, full=args.all)

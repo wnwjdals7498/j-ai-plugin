@@ -11,8 +11,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 
-from . import db, params as params_mod, scope as scope_mod
+from . import db, guard_paths, guard_secrets, guard_shell, params as params_mod, scope as scope_mod
+from .guard_types import Context
 
 STATUSES = ('PENDING', 'IN_PROGRESS', 'DONE', 'FAILED_RETRYABLE', 'FAILED_FATAL', 'NEEDS_HUMAN', 'CANCELLED')
 TYPES = ('PLAN', 'RESEARCH', 'EDIT', 'DELETE', 'VERIFY')
@@ -65,6 +67,9 @@ FLOW_PREFIX = '@flow/'        # detail_log가 이 접두사로 시작하면 작�
 JSON_COLUMNS = ('target_scope', 'outputs')
 SCOPE_CHECK_MAX = 200
 PATH_ACTIONS = ('read', 'write', 'edit', 'delete')  # 허용 범위를 경로 glob으로 비교하는 요청 종류
+PROPOSALS_DIR = 'proposals'   # 큐 폴더 안: 제안 명세의 사본(제안한 작업의 worktree가 지워져도 남는다)
+SPEC_MAX_BYTES = 256 * 1024
+HUMAN_PREFIX = '[사람] '      # `deny --human`: L1 훅이 이 거부를 받으면 작업을 NEEDS_HUMAN으로 넘긴다(L2 -> L3)
 
 
 class QueueError(Exception):
@@ -217,6 +222,24 @@ class Queue:
         if not target.is_file():
             raise ValidationError('FILE_MISSING', '%s 파일이 없다: %s' % (what, rel))
         return rel
+
+    def _acceptance(self, value, scope=()):
+        """등록할 acceptance 명령. L1의 거부 목록에 걸리는 것은 큐에 넣지 않는다(자동 허용과 병합 관문이 그대로 실행한다)."""
+        text = (value or '').strip() or None
+        if text is None:
+            return None
+        ctx = Context(task_id='T-0', worktree=str(self.root), scope=tuple(scope), flow_dir=str(self.flow), cwd=str(self.root),
+                      bulk_threshold=int(self.params['BULK_DELETE_THRESHOLD']))
+        denial = guard_shell.acceptance_denial(text, ctx)
+        if denial:
+            raise ValidationError('ACCEPTANCE_DENIED', 'acceptance가 거부 목록에 걸린다(%s): %s' % (denial.rule, denial.reason))
+        return text
+
+    def _not_protected(self, rel):
+        """명세 경로가 비밀·큐·`.git`이면 거부한다(명세는 다른 세션의 작업 폴더로 복사된다)."""
+        kind = guard_paths.protected_kind(guard_paths.parts_lower(rel))
+        if kind in ('queue', 'git', 'secret'):
+            raise ValidationError('SPEC_PROTECTED', '명세로 쓸 수 없는 경로다(%s): %s' % (kind, rel))
 
     def _scope(self, patterns):
         try:
@@ -426,13 +449,17 @@ class Queue:
     # ---- 등록·제안 ----------------------------------------------------------
 
     def add_task(self, *, type, spec, scope, size, deps=(), acceptance=None, priority=100, parent=None,
-                 max_attempts=None, actor=MAIN):
+                 max_attempts=None, actor=MAIN, stored_spec=None):
+        """`stored_spec`은 큐 폴더 사본(`@flow/...`)을 명세로 쓰는 내부 경로다(`accept`만 준다)."""
         self._need_role(actor, {'main', 'daemon'}, 'add')
         type = self._choice(type, TYPES, 'type')
         size = self._choice(size, SIZES, 'size')
         with self.txn():
-            spec_path = self.rel_path(spec, 'spec')
+            spec_path = stored_spec or self.rel_path(spec, 'spec')
+            if not stored_spec:
+                self._not_protected(spec_path)
             patterns = self._scope(scope)
+            command = self._acceptance(acceptance, patterns)
             dep_ids = self._deps(deps)
             if parent:
                 self._get(parent)
@@ -447,7 +474,7 @@ class Queue:
                 'INSERT INTO tasks(task_id, parent_id, type, status, priority, size_budget, spec_path, target_scope, acceptance,'
                 ' max_attempts, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                 (task_id, parent, type, 'PENDING', priority, size, spec_path, _dumps(patterns),
-                 (acceptance or '').strip() or None, attempts, now, now))
+                 command, attempts, now, now))
             for dep in dep_ids:
                 self.conn.execute('INSERT INTO task_deps(task_id, depends_on) VALUES (?,?)', (task_id, dep))
             self._emit(actor, 'task_added', task_id, {'type': type, 'size': size, 'depends_on': dep_ids, 'parent': parent})
@@ -462,17 +489,28 @@ class Queue:
             task = self._get(from_task)
             if actor.role == 'sub' and task['status'] != 'IN_PROGRESS':
                 raise TransitionError('NOT_IN_PROGRESS', '%s는 진행 중이 아니라 제안할 수 없다(%s)' % (from_task, task['status']))
-            spec_path = self.rel_path(spec, 'spec')
+            spec_path = self.existing_file(spec, 'spec')
+            self._not_protected(spec_path)
+            source = self.root / spec_path
+            if source.stat().st_size > SPEC_MAX_BYTES:
+                raise ValidationError('SPEC_TOO_LARGE', '명세가 %d바이트를 넘는다' % SPEC_MAX_BYTES)
+            if guard_secrets.scan(source.read_text(encoding='utf-8', errors='replace'))[0]:
+                raise ValidationError('SPEC_SECRET', '명세에 비밀 값이 들어 있다: %s' % spec_path)
             patterns = self._scope(scope)
+            command = self._acceptance(acceptance, patterns)
             reason = self._text(reason, 'reason', self.params['REASON_MAX'])
             dep_ids = self._proposal_deps(deps)
             proposal_id = db.next_id(self.conn, 'P')
             now = self.now()
+            saved = self.flow / PROPOSALS_DIR / proposal_id / Path(spec_path).name
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(str(source), str(saved))
+            stored = FLOW_PREFIX + saved.relative_to(self.flow).as_posix()
             self.conn.execute(
                 'INSERT INTO proposals(proposal_id, from_task, spec_path, target_scope, reason, status, created_at, type,'
                 ' size_budget, acceptance, depends_on, priority) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                (proposal_id, from_task, spec_path, _dumps(patterns), reason, 'OPEN', now, type, size,
-                 (acceptance or '').strip() or None, _dumps(dep_ids), priority))
+                (proposal_id, from_task, stored, _dumps(patterns), reason, 'OPEN', now, type, size,
+                 command, _dumps(dep_ids), priority))
             self._emit(actor, 'proposal_created', from_task, {'proposal_id': proposal_id})
             open_count = self.conn.execute("SELECT COUNT(*) FROM proposals WHERE status = 'OPEN'").fetchone()[0]
             if open_count >= self.params['PROPOSAL_BATCH']:
@@ -504,19 +542,30 @@ class Queue:
         item = dict(row)
         item['target_scope'] = json.loads(item['target_scope'])
         item['depends_on'] = json.loads(item['depends_on']) if item['depends_on'] else []
+        item['spec_file'] = str(self.spec_file(item['spec_path']))
         return item
+
+    def spec_file(self, spec_path):
+        """저장된 명세 경로의 실제 파일 위치."""
+        if spec_path.startswith(FLOW_PREFIX):
+            return self.flow / spec_path[len(FLOW_PREFIX):]
+        return self.root / spec_path
 
     def proposals(self, status='OPEN'):
         return [self.proposal(r[0]) for r in self.conn.execute(
             'SELECT proposal_id FROM proposals WHERE status = ? ORDER BY proposal_id', (status,))]
 
     def accept(self, proposal_id, *, edit_spec=None, scope=None, size=None, deps=None, acceptance=None,
-               priority=None, actor=MAIN):
+               priority=None, actor=MAIN, no_acceptance=False):
+        """제안이 acceptance를 냈으면 승인하는 쪽이 `acceptance`로 다시 적거나 `no_acceptance`로 빼야 한다(읽지 않고 승인할 수 없게)."""
         self._need_role(actor, {'main'}, 'accept')
         with self.txn():
             item = self.proposal(proposal_id)
             if item['status'] != 'OPEN':
                 raise TransitionError('PROPOSAL_CLOSED', '%s는 이미 %s다' % (proposal_id, item['status']))
+            if item['acceptance'] and acceptance is None and not no_acceptance:
+                raise ValidationError('ACCEPTANCE_UNCONFIRMED', '제안이 acceptance를 냈다: `%s`. 읽어 보고 --acceptance "<명령>"으로 '
+                                      '다시 적거나 --no-acceptance로 뺀다' % item['acceptance'])
             dep_ids = []
             for dep in (item['depends_on'] if deps is None else self._proposal_deps(deps)):
                 if PROPOSAL_ID.match(dep):
@@ -525,9 +574,10 @@ class Queue:
                         raise ValidationError('DEP_NOT_ACCEPTED', '먼저 %s를 승인해야 한다' % dep)
                     dep = mapped[0]
                 dep_ids.append(dep)
+            stored = item['spec_path'] if not edit_spec and item['spec_path'].startswith(FLOW_PREFIX) else None
             task = self.add_task(
-                type=item['type'], spec=edit_spec or item['spec_path'], scope=scope or item['target_scope'],
-                size=size or item['size_budget'], deps=dep_ids, acceptance=acceptance or item['acceptance'],
+                type=item['type'], spec=edit_spec or item['spec_path'], stored_spec=stored, scope=scope or item['target_scope'],
+                size=size or item['size_budget'], deps=dep_ids, acceptance=None if no_acceptance else acceptance,
                 priority=item['priority'] if priority is None else priority, parent=item['from_task'], actor=actor)
             now = self.now()
             self.conn.execute("UPDATE proposals SET status = 'ACCEPTED', accepted_task = ?, decided_at = ? WHERE proposal_id = ?",
@@ -686,10 +736,12 @@ class Queue:
             if size:
                 fields['size_budget'] = self._choice(size, SIZES, 'size')
             if acceptance is not None:
-                fields['acceptance'] = acceptance.strip() or None
+                patterns = json.loads(fields.get('target_scope') or task['target_scope'])
+                fields['acceptance'] = self._acceptance(acceptance, patterns)
             if decision is not None:
                 fields['human_decision'] = self._text(decision, 'decision', 500)
             if task['status'] == 'FAILED_FATAL':
+                self._requeue_limit(task_id)
                 fields.update(attempt=0, handoff_count=0)
             if deps is not None:
                 dep_ids = self._deps(deps, task_id)
@@ -699,6 +751,19 @@ class Queue:
             result = self.move(task_id, 'PENDING', actor, fields, {'requeue': True})
             self._emit(actor, 'requeue', task_id, {'from': task['status'], 'edited': sorted(k for k in ('spec_path', 'target_scope', 'size_budget', 'acceptance', 'human_decision') if k in fields)})
             return result
+
+    def _requeue_limit(self, task_id):
+        """실패한 작업을 사람 모르게 끝없이 다시 돌리지 않는다: 마지막 사람 결정 뒤 `MAX_REQUEUES`번까지."""
+        count = 0
+        for row in self.conn.execute(
+                "SELECT type, payload FROM events WHERE task_id = ? AND type IN ('requeue','HUMAN_DECISION_RECEIVED') "
+                "ORDER BY event_id DESC", (task_id,)):
+            if row['type'] != 'requeue':
+                break
+            if json.loads(row['payload'] or '{}').get('from') == 'FAILED_FATAL':
+                count += 1
+        if count >= self.params['MAX_REQUEUES']:
+            raise TransitionError('REQUEUE_LIMIT', '%s는 이미 %d번 다시 등록했다. 결정 문서를 쓰고 `queue human`으로 사람에게 넘긴다' % (task_id, count))
 
     def cancel(self, task_id, *, reason=None, cascade=False, actor=MAIN):
         """작업을 취소한다. `cascade`면 후속 PENDING도 함께 취소한다(설계서 4.5·8.2).
@@ -734,19 +799,24 @@ class Queue:
         return dict(row)
 
     def permit(self, req_id, *, scope, once, actor=MAIN):
-        """범위와 횟수를 한정한 일회성 허용만 내린다(L2 규칙)."""
+        """범위와 횟수를 한정한 일회성 허용만 내린다(L2 규칙).
+
+        경로 요청이 아니면 `scope`를 생략할 수 있다: 요청에 저장된 원문과 글자가 같은 호출 한 번만 허용한다.
+        """
         self._need_role(actor, {'main'}, 'permit')
         if not once:
             raise ValidationError('ONCE_REQUIRED', '허용은 --once(1회성)로만 내릴 수 있다')
         items = [str(s).strip() for s in (scope or ()) if str(s).strip()]
-        if not items:
-            raise ValidationError('SCOPE_REQUIRED', '허용 범위(--scope)가 필요하다')
-        if any(len(s) > SCOPE_CHECK_MAX or '\n' in s for s in items):
-            raise ValidationError('BAD_SCOPE', '허용 범위는 한 줄 %d자 이하여야 한다' % SCOPE_CHECK_MAX)
         with self.txn():
             request = self.permission_request(req_id)
             if request['status'] != 'OPEN':
                 raise TransitionError('REQUEST_CLOSED', '%s는 이미 %s다' % (req_id, request['status']))
+            if not items:
+                if request['action'] in PATH_ACTIONS:
+                    raise ValidationError('SCOPE_REQUIRED', '경로 요청은 허용 범위(--scope)가 필요하다')
+                items = [request['target']]
+            if any(s != request['target'] and (len(s) > SCOPE_CHECK_MAX or '\n' in s) for s in items):
+                raise ValidationError('BAD_SCOPE', '허용 범위는 한 줄 %d자 이하여야 한다(명령은 --scope를 빼면 요청 원문 그대로)' % SCOPE_CHECK_MAX)
             now = self.now()
             expires = db.add_seconds(now, self.params['PERMIT_TTL'])
             self.conn.execute("UPDATE permission_requests SET status = 'PERMITTED', decided_at = ?, decided_by = ? WHERE req_id = ?",
@@ -758,9 +828,12 @@ class Queue:
             return {'req_id': req_id, 'token_id': cursor.lastrowid, 'task_id': request['task_id'], 'scope': items,
                     'uses_left': 1, 'expires_at': expires}
 
-    def deny(self, req_id, *, reason, actor=MAIN):
+    def deny(self, req_id, *, reason, actor=MAIN, human=False):
+        """요청을 거부한다. `human`이면 "판단할 수 없어 사람에게 넘긴다"이다(훅이 결정 문서를 쓰고 NEEDS_HUMAN으로 옮긴다)."""
         self._need_role(actor, {'main'}, 'deny')
         reason = self._text(reason, 'reason', self.params['DECISION_MAX'])
+        if human:
+            reason = HUMAN_PREFIX + reason
         with self.txn():
             request = self.permission_request(req_id)
             if request['status'] != 'OPEN':
@@ -813,6 +886,8 @@ class Queue:
             task['derived'] = dict(info, labels=[REASON_LABEL[r] for r in info['reasons']])
         history = self.events(task_id)
         task['events'] = history[-events:] if events else []
+        if task['spec_path'].startswith(FLOW_PREFIX):
+            task['spec_file'] = str(self.spec_file(task['spec_path']))
         saved = self.flow / ARTIFACTS_DIR / task_id
         if saved.is_dir():
             task['artifacts_dir'] = str(saved)
@@ -845,7 +920,8 @@ class Queue:
             'in_progress': [brief(t, 'worker_id', 'lease_expires_at', 'report_kind') for t in tasks if t['status'] == 'IN_PROGRESS'],
             'failed': [brief(t, 'status', 'attempt', 'detail_log') for t in tasks if t['status'] in ('FAILED_FATAL', 'FAILED_RETRYABLE')],
             'needs_human': [brief(t, 'decision_doc') for t in tasks if t['status'] == 'NEEDS_HUMAN'],
-            'proposals_open': [{'proposal_id': p['proposal_id'], 'from_task': p['from_task'], 'reason': p['reason']}
+            'proposals_open': [{key: p[key] for key in ('proposal_id', 'from_task', 'reason', 'type', 'size_budget', 'priority',
+                                                        'target_scope', 'acceptance', 'depends_on', 'spec_path', 'spec_file')}
                                for p in self.proposals('OPEN')],
             'permission_open': [{'req_id': r['req_id'], 'task_id': r['task_id'], 'action': r['action'], 'target': r['target']}
                                 for r in self.conn.execute("SELECT * FROM permission_requests WHERE status = 'OPEN' ORDER BY req_id")],

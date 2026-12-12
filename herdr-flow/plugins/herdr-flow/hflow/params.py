@@ -22,6 +22,7 @@ DEFAULTS = {
     'LEASE_TTL': 900,
     'MAX_ATTEMPTS': 3,
     'MAX_HANDOFFS': 2,
+    'MAX_REQUEUES': 3,       # 메인이 같은 실패 작업을 사람 결정 없이 다시 등록할 수 있는 횟수
     'BACKOFF': [60, 300, 900],
     'MAIN_PERMISSION_WAIT': 300,
     'SUMMARY_MAX': 30,

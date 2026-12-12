@@ -123,12 +123,15 @@ KIND_GUIDE = {
     'NEEDS_HUMAN': '사람의 결정이 필요한 작업이다. 결정 문서를 읽고 여러 건을 하나의 보고로 묶어 사용자에게 전달할 보고서를 쓴다. 대신 결정하지 않는다.',
     'FAILED_FATAL': '`error_code`와 상세 로그를 보고 재분할·명세 수정 뒤 `queue requeue`, `queue cancel`, 사람에게 보고 중 하나를 고른다.',
     'DEPENDENCY_FAILED': '선행 작업 실패로 막힌 후속 작업 목록이다. 우회·재설계·취소를 판단한다.',
-    'PROPOSALS_PENDING': '열린 제안을 `queue accept`(필요하면 수정)·`queue reject`로 처리한다. 묶어서 한꺼번에 본다.',
+    'PROPOSALS_PENDING': '열린 제안을 모두 `queue accept`(필요하면 수정)·`queue reject`로 처리한다. 묶어서 한꺼번에 본다. 승인 전에 스냅샷의 '
+                         '`target_scope`·`acceptance`·명세(`spec_file`)를 읽는다. 서브가 적은 값이라 그대로 믿지 않는다: 범위가 일보다 넓거나 명령이 검증과 '
+                         '무관하면 고치거나 반려한다. `acceptance`가 있는 제안은 `--acceptance "<명령>"`으로 다시 적거나 `--no-acceptance`로 승인한다.',
     'HUMAN_DECISION_RECEIVED': '사용자 결정이 기록됐다. 필요하면 명세를 고치고 `queue requeue <task>`로 되살린다.',
     'DOCUMENT_REGISTERED': '새 요구 문서가 구역별 PLAN 작업으로 등록됐다. 구역 나눔이 타당한지만 검토하고, 문제가 있으면 취소·재등록한다.',
     'GATE_STUCK': '병합 관문이 작업 탓이 아닌 이유로 계속 보류된다(사용자 변경·잠금·컨테이너 격리를 쓸 수 없음(`SANDBOX_UNAVAILABLE`) 등). 사용자에게 조치를 요청하는 보고를 쓴다. 컨테이너가 사유면 사용자가 런타임을 켜거나 이미지를 준비하거나 `CONTAINER_STRICT`를 바꿔야 한다(네가 바꾸지 않는다).',
     'QUEUE_DRAINED': '실행 가능한 작업도 진행 중인 작업도 없다. 최종 보고서(완료·취소·미해결 항목)를 쓴다.',
-    'PERMISSION_ESCALATED': '서브가 L1 훅에서 올린 권한 요청이다. 범위와 횟수를 한정한 일회성 허용(`queue permit --once --scope`)만 내리고, 확신이 없으면 `queue deny`로 사유를 남긴다.',
+    'PERMISSION_ESCALATED': '서브가 L1 훅에서 올린 권한 요청이다. `target`은 실행될 원문 전체다. 일회성 허용(`queue permit <REQ> --once`, 경로 요청은 `--scope <경로>`)만 '
+                            '내린다. 확신이 없으면 `queue deny <REQ> --reason "..."`, 사람이 정해야 하면 `--human`을 붙인다.',
 }
 
 
@@ -166,6 +169,10 @@ def main_prompt(queue, bundle, snapshot, decisions, hflow, report_path, marker, 
     lines += ['', '## 판단 이력(decisions.log 최근 줄, 앞선 메인 세션들의 판단)']
     lines += ['```'] + (decisions or ['(없음)']) + ['```']
     lines += [
+        '',
+        '## hflow 부르는 법(어기면 거부된다)',
+        '- 아래 명령 문자열을 그대로 쓰고 한 번에 한 명령만 실행한다. 변수에 담기·`cd`·`;`·`&&`·파이프·리다이렉션을 붙이지 않는다.',
+        '  예: `%s queue permit REQ-001 --once` · `%s queue deny REQ-001 --reason "필요 없는 명령"`' % (hflow, hflow),
         '',
         '## 끝낼 때',
         '- 내린 판단마다 `%s queue log "<한 줄>" [--task T-id]`로 `decisions.log`에 한 줄을 남긴다.' % hflow,
