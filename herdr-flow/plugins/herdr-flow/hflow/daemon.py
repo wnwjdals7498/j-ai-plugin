@@ -186,7 +186,9 @@ class _Done:
 class Daemon:
     def __init__(self, cwd=None, env=None, *, backend=None, picker=None, guard=None, clock=None, sleep=None,
                  gate_runner=None, threaded_gates=False, hflow=None, log=None, sandbox=None):
-        self.cwd = Path(cwd) if cwd else Path.cwd()
+        # 링크 경로(예: Windows에서 `C:\\Users` -> `D:\\Users`)로 불러도 실제 경로로 푼다. 메인에게 주는 지시문의 경로와 `Edit(...)` 권한 규칙이
+        # 같은 표기여야 한다(Claude Code는 규칙을 글자로 견주고, 링크 표기의 파일 쓰기는 푼 경로 규칙에도 걸리지 않았다. hf-s1 D3, hf-f5).
+        self.cwd = Path(cwd).resolve() if cwd else Path.cwd().resolve()
         self.env = dict(os.environ if env is None else env)
         self.clock = clock or _utc
         self.sleep = sleep

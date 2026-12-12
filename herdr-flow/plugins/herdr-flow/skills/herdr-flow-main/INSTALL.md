@@ -31,7 +31,7 @@ python <플러그인 폴더>/scripts/hflow.py install-hosts   # hflow가 PATH에
 - 훅 명령은 기록하기 전에 실제로 실행해 확인한다(Windows: Git Bash·cmd·PowerShell, 그 밖: sh). 하나라도 실패하면 `STOP:`이고 아무것도 바꾸지 않는다. Windows에서 Python 경로에 공백이 있으면 8.3 짧은 경로로 적고, 짧은 이름이 꺼진 볼륨이면 `--python`으로 공백 없는 경로를 준다.
 - **install-hosts는 보안 훅(PreToolUse, L1)을 등록하지 않는다.** 데몬 모드 서브는 데몬이 `--plugin-dir`로 플러그인을 직접 싣는다(`references/security.md`). 손으로 큐 작업을 돌리는 서브에 L1을 적용하려면 1절의 플러그인 설치나 `claude --plugin-dir <플러그인 폴더>`를 쓴다.
 
-**데몬 모드를 herdr 패널에서 돌리기 전**: 서브·메인에 쓸 계정(`CLAUDE_CONFIG_DIR`)마다 대상 저장소의 원본 폴더에서 `claude`를 한 번 실행해 폴더 신뢰를 직접 승인한다(worktree는 원본 저장소의 신뢰를 따른다. 데몬은 대신 승인하지 않는다. 미리 안 해 두면 창이 뜬 패널을 닫지 않고 남기니 `hflow status`의 "사람이 눌러야 함" 줄이 알려 주는 패널에서 직접 누른다). herdr 백엔드는 서브가 끝까지 도는 것을 아직 실제로 확인하지 못했다(`references/daemon.md` 2절). 확인된 경로는 headless(`BACKEND=headless`)다.
+**데몬 모드를 herdr 패널에서 돌리기 전**: 서브·메인에 쓸 계정(`CLAUDE_CONFIG_DIR`)마다 대상 저장소의 원본 폴더에서 `claude`를 한 번 실행해 폴더 신뢰를 직접 승인한다(worktree는 원본 저장소의 신뢰를 따른다. 데몬은 대신 승인하지 않는다. 미리 안 해 두면 창이 뜬 패널을 닫지 않고 남기니 `hflow status`의 "사람이 눌러야 함" 줄이 알려 주는 패널에서 직접 누른다). herdr 백엔드는 실제 Claude Code로 끝까지 도는 것을 확인했다(`references/daemon.md` 2절). 확인된 경로는 headless(`BACKEND=headless`)다.
 - 바꾸는 설정 파일은 `<파일>.bak-<시각>-herdr-flow`로 백업한다. 링크가 아닌 실제 폴더가 같은 이름으로 있거나 JSON이 깨져 있으면 `STOP:`을 내고 아무것도 바꾸지 않는다.
 - Windows에서 심볼릭 링크 권한(개발자 모드)이 없으면 디렉터리 연결(junction)을 만든다.
 

@@ -91,3 +91,27 @@ class SubShellToolsTest(dsupport.DaemonCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LinkedFolderTest(dsupport.DaemonCase):
+    """hf-f5 실동작: 이 PC는 `C:\\Users`가 `D:\\Users`로 가는 링크다. `C:` 표기로 데몬을 띄우면 메인에게 준 지시문 경로(`C:`)와 `Edit(//d/...)` 규칙이
+    달라 메인의 보고서·명세 쓰기가 거부됐다. 실제 `claude -p`로 규칙이 링크 표기의 파일 쓰기를 허용하지 않음을 확인했다(`//c/` 규칙도 마찬가지).
+    그래서 데몬이 처음부터 실제 경로로 푼다."""
+
+    def test_daemon_started_through_a_link_uses_the_real_path_everywhere(self):
+        import guardsupport
+        from pathlib import Path
+        link = Path(self.tmp) / 'alias'
+        if not guardsupport.make_dir_link(link, self.repo):
+            self.skipTest('디렉터리 링크를 만들 수 없다')
+        daemon = daemon_mod.Daemon(link, dict(self.env), backend=self.backend, picker=self.picker, guard=self._guard,
+                                   clock=self.clock, hflow='hflow')
+        self.addCleanup(daemon.close)
+        real = str(Path(self.repo).resolve())
+        self.assertEqual(str(daemon.cwd), real)
+        self.assertEqual(str(daemon.flow), str(Path(real) / '.herdr-flow'))
+        for rule in daemon._main_tool_args():
+            self.assertNotIn('alias', rule)
+        prompt = daemon._main_prompt('main', [{'event_id': 1, 'signal': 'QUEUE_DRAINED', 'payload': {}}], 'S-x', str(daemon.flow / 'reports' / 'r.md'))
+        self.assertNotIn('alias', prompt)
+        self.assertIn(real, prompt)
