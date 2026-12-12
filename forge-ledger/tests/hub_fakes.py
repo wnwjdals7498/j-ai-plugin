@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -18,6 +18,9 @@ class FakeGiteaServer:
         self.pulls: list[dict[str, Any]] = []
         self.runs: list[dict[str, Any]] = []
         self.commits: list[dict[str, Any]] = []
+        self.commits_limit_cap: Optional[int] = None  # 서버 API.MAX_RESPONSE_ITEMS처럼 limit을 줄인다
+        self.commits_total_header = True
+        self.after_commits: Optional[Callable[[], None]] = None  # 커밋 쪽 응답을 보낸 직후 호출
         self.status_queue: list[int] = []
         self.redirect_location = ""
         self.requests: list[tuple[str, str, dict[str, str]]] = []
@@ -39,11 +42,20 @@ class FakeGiteaServer:
                 self.end_headers()
                 self.wfile.write(raw)
 
-            def _send_page(self, entries: list[dict[str, Any]], query: dict[str, list[str]]) -> None:
+            def _send_page(
+                self,
+                entries: list[dict[str, Any]],
+                query: dict[str, list[str]],
+                limit_cap: Optional[int] = None,
+                send_total: bool = True,
+            ) -> None:
                 page = int(query.get("page", ["1"])[0])
                 limit = int(query.get("limit", ["50"])[0])
+                if limit_cap is not None:
+                    limit = min(limit, limit_cap)
                 start = (page - 1) * limit
-                self._send_json(200, entries[start : start + limit], total=len(entries))
+                total = len(entries) if send_total else None
+                self._send_json(200, entries[start : start + limit], total=total)
 
             def do_GET(self) -> None:
                 owner.requests.append(("GET", self.path, dict(self.headers.items())))
@@ -77,7 +89,13 @@ class FakeGiteaServer:
                         self._send_page(owner.pulls, query)
                         return
                     if rest == ["commits"]:
-                        self._send_page(owner.commits, query)
+                        entries = owner.commits
+                        if "sha" in query:  # 그 커밋에서 시작하는 이력(없으면 기본 브랜치 전체)
+                            starts = [i for i, c in enumerate(entries) if c.get("sha") == query["sha"][0]]
+                            entries = entries[starts[0] :] if starts else entries
+                        self._send_page(entries, query, owner.commits_limit_cap, owner.commits_total_header)
+                        if owner.after_commits is not None:
+                            owner.after_commits()
                         return
                     if len(rest) == 3 and rest[:2] == ["git", "commits"]:
                         found = [c for c in owner.commits if c.get("sha") == rest[2]]

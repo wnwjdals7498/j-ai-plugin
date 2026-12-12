@@ -16,6 +16,7 @@ from ledger.adapters import (
     PullInfo,
     RepoInfo,
     RunInfo,
+    is_valid_commit_ref,
     to_utc_iso,
     walk_commit_pages,
 )
@@ -301,15 +302,14 @@ class GitLabClient(ForgeHTTP):
     def list_default_branch_commits(
         self, owner: str, name: str, since_sha: str = "", max_pages: int = DEFAULT_MAX_COMMIT_PAGES
     ) -> CommitList:
-        branch = self.get_repo(owner, name).default_branch
-        if not branch:
-            return CommitList()
+        if max_pages <= 0:
+            return CommitList(truncated=True)
         project = urllib.parse.quote(owner + "/" + name, safe="")
+        # ref_name을 생략하면 기본 브랜치를 읽는다. 빈 저장소는 빈 목록이 온다.
         path = "/projects/" + project + "/repository/commits"
 
         def fetch_page(page: int) -> tuple[list[CommitInfo], bool]:
-            query = {"ref_name": branch, "per_page": str(COMMIT_PAGE_SIZE), "page": str(page)}
-            data, next_page = self._get(path, query)
+            data, next_page = self._get(path, {"per_page": str(COMMIT_PAGE_SIZE), "page": str(page)})
             if not isinstance(data, list):
                 raise ServiceError("GitLab 목록 응답 형식 오류")
             batch = [self._commit_info(self._object(row)) for row in data]
@@ -324,6 +324,8 @@ class GitLabClient(ForgeHTTP):
         return walk_commit_pages(fetch_page, since_sha, max_pages)
 
     def get_commit(self, owner: str, name: str, sha: str) -> CommitInfo:
+        if not is_valid_commit_ref(sha):
+            raise ServiceError("커밋 sha 형식 오류")
         project = urllib.parse.quote(owner + "/" + name, safe="")
         data, _ = self._get("/projects/" + project + "/repository/commits/" + urllib.parse.quote(sha, safe=""))
         return self._commit_info(self._object(data))

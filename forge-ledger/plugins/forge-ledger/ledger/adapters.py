@@ -239,6 +239,8 @@ class DocDetail:
 class DocHubSource(Protocol):
     """허브가 문서 서비스 메타데이터를 읽는 규격(읽기 전용)."""
 
+    calls: int
+
     def list_documents(self, collection_id: str) -> list[DocSummary]: ...
 
     def get_document(self, doc_id: str) -> DocDetail: ...
@@ -261,23 +263,34 @@ class WorkTracker(Protocol):
     def apply_change(self, item: ItemRef, change: ItemChange) -> None: ...
 
 
+def is_valid_commit_ref(sha: str) -> bool:
+    """커밋 조회 경로에 넣을 수 있는 값인가. 빈 값과 `.`·`..`은 경로가 달라지므로 거부한다."""
+    return bool(sha.strip()) and sha not in (".", "..")
+
+
 def walk_commit_pages(
     fetch_page: Callable[[int], tuple[list[CommitInfo], bool]], since_sha: str, max_pages: int
 ) -> CommitList:
     """쪽 번호(1부터)로 한 쪽씩 읽어 CommitList를 만든다.
 
     fetch_page(page)는 그 쪽의 커밋과 "다음 쪽이 더 있는가"를 돌려준다.
-    max_pages가 0 이하이면 아무것도 읽지 않고 잘림으로 돌려준다.
+    max_pages가 0 이하이면 fetch_page를 부르지 않고 잘림으로 돌려준다.
+    빈 쪽을 만나면 더 있다고 해도 끝으로 본다. 쪽이 밀려 같은 sha가 다시 나오면 한 번만 담는다.
     """
     if max_pages <= 0:
         return CommitList(truncated=True)
     commits: list[CommitInfo] = []
+    seen: set[str] = set()
     for page in range(1, max_pages + 1):
         batch, has_more = fetch_page(page)
+        if not batch:
+            return CommitList(tuple(commits))
         for commit in batch:
             if since_sha and commit.sha == since_sha:
                 return CommitList(tuple(commits), since_found=True)
-            commits.append(commit)
+            if commit.sha not in seen:
+                seen.add(commit.sha)
+                commits.append(commit)
         if not has_more:
             return CommitList(tuple(commits))
     return CommitList(tuple(commits), truncated=True)
