@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from . import daemon as daemon_mod, db, plan_docs
+from . import container, daemon as daemon_mod, db, plan_docs
 from .queue_daemon import DaemonQueue
 from .queue_ops import QueueError, RoleError, TransitionError, ValidationError
 
@@ -196,7 +196,19 @@ def _session_item(row, run):
             'ctx_note': run.get('ctx_note')}
 
 
-def collect_status(queue, flow):
+def _sandbox_info(queue, flow, state, sandbox=None):
+    """격리 상태: 데몬이 돌고 있으면 데몬이 적은 값, 아니면 지금 설정으로 런타임을 직접 확인한 값(꺼져 있으면 off)."""
+    if state.get('sandbox') and daemon_mod.is_running(flow):
+        return state['sandbox']
+    if sandbox is None and queue.params.get('CONTAINER'):
+        sandbox = container.Sandbox(queue.params)
+    if sandbox is None:
+        return {'state': 'off'}
+    sandbox.refresh(force=True)
+    return dict(sandbox.describe(), checked_now=True)
+
+
+def collect_status(queue, flow, sandbox=None):
     """데몬 상태 파일 + 큐 스냅샷을 합친 현황."""
     state = _read_state(flow)
     snap = queue.snapshot()
@@ -213,10 +225,22 @@ def collect_status(queue, flow):
         'counts': snap['counts'], 'ready': snap['ready'], 'blocked': snap['blocked_reasons'],
         'in_progress': snap['in_progress'], 'failed': snap['failed'], 'needs_human': needs_human,
         'proposals_open': snap['proposals_open'], 'permission_open': snap['permission_open'],
+        'sandbox': _sandbox_info(queue, flow, state, sandbox),
         'waiting': state.get('waiting', {}), 'gate_defer': state.get('gate_defer', {}), 'stuck': state.get('stuck', []),
         'sessions': [_session_item(s, state.get('runs', {}).get(s['session_id'], {})) for s in sessions],
         'reports': state.get('reports', [])[-3:], 'errors': state.get('errors', [])[-3:],
     }
+
+
+def render_sandbox(box):
+    state = box.get('state', 'off')
+    if state == 'container':
+        return '격리: 컨테이너(%s, 이미지 %s, 네트워크 %s) — acceptance를 가둬 실행한다' % (box.get('runtime'), box.get('image'), box.get('network'))
+    if state == 'refused':
+        return '격리: 컨테이너를 쓸 수 없어 병합 관문의 acceptance를 보류한다(CONTAINER_STRICT=yes) — %s' % box.get('reason')
+    if state == 'fallback':
+        return '격리: 컨테이너를 쓸 수 없어 acceptance를 호스트에서 비격리로 실행 중(CONTAINER_STRICT=no) — %s' % box.get('reason')
+    return '격리: 꺼짐 — acceptance는 호스트에서 실행된다(선택 기능 CONTAINER, 기본 꺼짐)'
 
 
 def render_status(info):
@@ -224,6 +248,7 @@ def render_status(info):
     daemon = info['daemon']
     lines.append('데몬: ' + ('실행 중(pid %s)' % daemon['pid'] if daemon['running'] else '멈춰 있음 (`hflow daemon start`)'))
     lines.append('작업: ' + (' '.join('%s=%d' % (k, v) for k, v in info['counts'].items() if v) or '없음'))
+    lines.append(render_sandbox(info.get('sandbox') or {}))
     if info['ready']:
         lines.append('실행 가능: ' + ', '.join(info['ready']))
     if info['blocked']:

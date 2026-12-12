@@ -126,7 +126,7 @@ KIND_GUIDE = {
     'PROPOSALS_PENDING': '열린 제안을 `queue accept`(필요하면 수정)·`queue reject`로 처리한다. 묶어서 한꺼번에 본다.',
     'HUMAN_DECISION_RECEIVED': '사용자 결정이 기록됐다. 필요하면 명세를 고치고 `queue requeue <task>`로 되살린다.',
     'DOCUMENT_REGISTERED': '새 요구 문서가 구역별 PLAN 작업으로 등록됐다. 구역 나눔이 타당한지만 검토하고, 문제가 있으면 취소·재등록한다.',
-    'GATE_STUCK': '병합 관문이 작업 탓이 아닌 이유로 계속 보류된다(사용자 변경·잠금 등). 사용자에게 조치를 요청하는 보고를 쓴다.',
+    'GATE_STUCK': '병합 관문이 작업 탓이 아닌 이유로 계속 보류된다(사용자 변경·잠금·컨테이너 격리를 쓸 수 없음(`SANDBOX_UNAVAILABLE`) 등). 사용자에게 조치를 요청하는 보고를 쓴다. 컨테이너가 사유면 사용자가 런타임을 켜거나 이미지를 준비하거나 `CONTAINER_STRICT`를 바꿔야 한다(네가 바꾸지 않는다).',
     'QUEUE_DRAINED': '실행 가능한 작업도 진행 중인 작업도 없다. 최종 보고서(완료·취소·미해결 항목)를 쓴다.',
     'PERMISSION_ESCALATED': '서브가 L1 훅에서 올린 권한 요청이다. 범위와 횟수를 한정한 일회성 허용(`queue permit --once --scope`)만 내리고, 확신이 없으면 `queue deny`로 사유를 남긴다.',
 }

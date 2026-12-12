@@ -88,7 +88,7 @@ class GuardCliTest(unittest.TestCase):
 class DocsTest(unittest.TestCase):
     def test_security_doc_lists_what_is_not_blocked_and_is_wired(self):
         doc = (PLUGIN / 'skills/herdr-flow-main/references/security.md').read_text(encoding='utf-8')
-        for needle in ('막지 못하는 것', 'acceptance 실행은 격리되지 않는다', '테스트·빌드를 통한 임의 실행', 'fail-closed', 'HFLOW_TASK',
+        for needle in ('막지 못하는 것', 'acceptance 실행은 기본으로 격리되지 않는다', '테스트·빌드를 통한 임의 실행', 'fail-closed', 'HFLOW_TASK',
                        'codex', 'agy', 'hflow guard check'):
             self.assertIn(needle, doc)
         main = (PLUGIN / 'skills/herdr-flow-main/SKILL.md').read_text(encoding='utf-8')

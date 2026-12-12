@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 
 from . import context
 
@@ -65,9 +66,24 @@ STRING_DEFAULTS = {
     'BACKEND': '',              # 세션 실행 백엔드. 비면 HERDR_ENV=1일 때 herdr, 아니면 headless
     'HEADLESS_COMMAND': '',     # headless 백엔드가 실행할 명령(시험·특수 설치용). 비면 에이전트 설정의 claude 명령
     'STALE_CATALOG': 'block',   # 카탈로그가 168시간 넘게 갱신되지 않았을 때: block(배정을 기다림) | allow(그대로 씀)
+    'CONTAINER': '',            # 선택형 컨테이너(L0): 비면 꺼짐 | auto | docker | podman. 켜면 병합 관문의 acceptance를 컨테이너에서 돌린다
+    'CONTAINER_STRICT': 'yes',  # yes: 켰는데 런타임을 쓸 수 없으면 관문을 보류한다(비격리로 내려가지 않는다) | no: 호스트에서 돌린다(기록을 남긴다)
+    'CONTAINER_IMAGE': '',      # 미리 받아 둔 이미지(이미지는 내려받지 않는다). acceptance가 쓰는 도구가 들어 있어야 한다
+    'CONTAINER_NETWORK': 'none',  # none: 네트워크 차단. 다른 값은 사용자가 만든 네트워크 이름(호스트 단위 허용 목록은 이 도구가 강제하지 못한다)
+    'CONTAINER_CPUS': '2',      # CPU 제한(코어 수)
+    'CONTAINER_MEMORY': '2g',   # 메모리 제한(예: 512m, 2g)
     'CONTEXT_LIMITS': '',       # 모델별 컨텍스트 한도. JSON 객체 {"모델 이름 조각": 토큰 수}. 처음 맞는 항목이 CONTEXT_LIMIT보다 우선
 }
-STRING_CHOICES = {'BACKEND': ('', 'herdr', 'headless'), 'STALE_CATALOG': ('block', 'allow')}
+STRING_CHOICES = {'BACKEND': ('', 'herdr', 'headless'), 'STALE_CATALOG': ('block', 'allow'), 'CONTAINER': ('', 'auto', 'docker', 'podman'),
+                  'CONTAINER_STRICT': ('yes', 'no')}
+
+# 컨테이너 설정 값의 모양(명령 줄에 그대로 들어가므로 옵션 주입을 막는다). container.py도 이것을 쓴다.
+CONTAINER_PATTERNS = {
+    'CONTAINER_IMAGE': re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/:@-]*$'),
+    'CONTAINER_NETWORK': re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$'),
+    'CONTAINER_CPUS': re.compile(r'^\d+(\.\d+)?$'),
+    'CONTAINER_MEMORY': re.compile(r'^\d+[kKmMgG]?$'),
+}
 
 # 스키마 CHECK가 30·60자로 고정이라 이 값은 낮출 수만 있다.
 HARD_CEILING = {'SUMMARY_MAX': 30, 'REASON_MAX': 60}
@@ -93,6 +109,8 @@ def _clean_string(name, value):
             context.parse_limits(text)
         except ValueError as exc:
             raise ParamsError('CONTEXT_LIMITS가 올바르지 않다: %s' % exc)
+    if name in CONTAINER_PATTERNS and text and not CONTAINER_PATTERNS[name].match(text):
+        raise ParamsError('%s 값이 올바르지 않다: %r' % (name, value))
     if name in STRING_CHOICES and text not in STRING_CHOICES[name]:
         raise ParamsError('%s는 %s 중 하나여야 한다: %r' % (name, ', '.join(repr(c) for c in STRING_CHOICES[name]), value))
     if name == 'OUTPUTS_DIR':

@@ -13,6 +13,7 @@ import sqlite3
 import sys
 
 from . import gitutil
+from . import container
 from .merge_gate import MergeGate
 from .queue_cli import current_role
 from .queue_daemon import DaemonQueue
@@ -78,7 +79,7 @@ def run_gate(args, env, cwd, runner=None):
     _guard(env)
     queue = DaemonQueue.open(cwd=cwd, env=env)
     try:
-        result = MergeGate(queue, cwd=cwd, runner=runner).run(args.task_id)
+        result = MergeGate(queue, cwd=cwd, runner=runner or container.runner_for(queue.params)).run(args.task_id)
     finally:
         queue.close()
     code = {'DONE': 0, 'FAILED': EXIT_FAILED, 'DEFERRED': EXIT_DEFERRED}[result.outcome]

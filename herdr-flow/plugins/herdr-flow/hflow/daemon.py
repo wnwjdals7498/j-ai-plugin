@@ -21,10 +21,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import traceback
 import uuid
 
-from . import context, db, dispatch, filelock, guard, guard_hosts, prompts, sessions
+from . import container, context, db, dispatch, filelock, guard, guard_hosts, prompts, sessions
 from .merge_gate import MergeGate
 from .queue_daemon import DaemonQueue, LeaseError
 from .queue_ops import QueueError
@@ -136,7 +137,7 @@ class _Done:
 
 class Daemon:
     def __init__(self, cwd=None, env=None, *, backend=None, picker=None, guard=None, clock=None, sleep=None,
-                 gate_runner=None, threaded_gates=False, hflow=None, log=None):
+                 gate_runner=None, threaded_gates=False, hflow=None, log=None, sandbox=None):
         self.cwd = Path(cwd) if cwd else Path.cwd()
         self.env = dict(os.environ if env is None else env)
         self.clock = clock or _utc
@@ -144,6 +145,14 @@ class Daemon:
         self.gate_runner = gate_runner
         self.q = DaemonQueue.open(cwd=self.cwd, env=self.env, clock=self.clock)
         self.p = self.q.params
+        # 선택형 컨테이너(L0): 켜져 있으면 acceptance 실행기를 컨테이너 샌드박스로 바꾼다. 관문은 다른 스레드에서 돌 수 있어
+        # 샌드박스가 알리는 일은 목록에 쌓았다가 틱에서 큐에 적는다(SQLite 연결은 스레드마다 따로다).
+        self._sandbox_events = []
+        self._sandbox_lock = threading.Lock()
+        self.sandbox = sandbox or (container.Sandbox(self.p, clock=self.clock, ttl=self.p['GUARD_CHECK_TTL'], on_event=self._sandbox_event)
+                                   if self.p['CONTAINER'] else None)
+        if self.gate_runner is None and self.sandbox is not None:
+            self.gate_runner = self.sandbox.run
         self.flow = Path(self.q.flow)
         self.backend = backend or sessions.choose_backend(self.p['BACKEND'], self.env, self.p['HEADLESS_COMMAND'] or None)
         self.picker = picker or dispatch.CrewPicker(self.p['STALE_CATALOG'], clock=self.clock)
@@ -173,7 +182,25 @@ class Daemon:
             base.update(data)
         return base
 
+    def _sandbox_event(self, kind, payload):
+        with self._sandbox_lock:
+            self._sandbox_events.append((kind, payload))
+
+    def _flush_sandbox(self):
+        with self._sandbox_lock:
+            events, self._sandbox_events = self._sandbox_events, []
+        for kind, payload in events:
+            self.q.note_event(None, kind, payload)
+            if payload.get('state') in ('refused', 'fallback'):
+                self.log('컨테이너 격리를 쓸 수 없다(%s): %s' % (payload['state'], payload.get('reason')))
+
+    def sandbox_state(self):
+        """`hflow status`가 보일 격리 상태. 컨테이너가 꺼져 있으면 acceptance는 호스트에서 실행된다."""
+        return self.sandbox.describe() if self.sandbox is not None else {'state': 'off', 'reason': '', 'runtime': None, 'image': None,
+                                                                          'network': None, 'strict': None}
+
     def save_state(self):
+        self.state['sandbox'] = self.sandbox_state()
         self.state['runs'] = {run.session_id: run.record() for run in self.runs.values()}
         self.state['updated_at'] = db.to_iso(self.clock())
         path = self.flow / STATE_FILE
@@ -219,6 +246,8 @@ class Daemon:
         recovered += self.q.reclaim_expired()
         self.state['pid'] = os.getpid()
         self.state['started_at'] = db.to_iso(self.clock())
+        if self.sandbox is not None:
+            self.sandbox.refresh(force=True)
         self.save_state()
         if recovered:
             self.log('재시작 복구: %s' % ', '.join(recovered))
@@ -271,6 +300,7 @@ class Daemon:
         """한 바퀴. 무슨 일이 있었는지 요약 딕셔너리를 돌려준다."""
         self.last = {'log': []}
         try:
+            self._flush_sandbox()
             self._poll_sessions()
             self._collect_gates()
             self._submit_pending_gates()
@@ -279,6 +309,7 @@ class Daemon:
             self._dispatch_mains()
         except QueueError as exc:
             self._error('큐 오류: %s' % exc)
+        self._flush_sandbox()
         self.save_state()
         return self.last
 
@@ -910,6 +941,7 @@ class Daemon:
             'pid': self.state.get('pid'),
             'started_at': self.state.get('started_at'),
             'updated_at': self.state.get('updated_at'),
+            'sandbox': self.sandbox_state(),
             'sessions': [run.record() | {'started': db.to_iso(run.started)} for run in self.runs.values()],
             'waiting': self.state.get('waiting', {}),
             'gate_defer': self.state.get('gate_defer', {}),

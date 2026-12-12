@@ -35,6 +35,10 @@ from .queue_ops import ARTIFACTS_DIR, FLOW_PREFIX, TransitionError
 from .worktree import ARTIFACT_COLUMNS, Worktrees, WorktreeError
 
 AcceptanceResult = namedtuple('AcceptanceResult', 'returncode output timed_out')
+
+
+class SandboxRefused(RuntimeError):
+    """격리가 필요한데 컨테이너를 쓸 수 없다(엄격 모드). 작업 탓이 아니므로 관문을 보류하고 `acceptance`는 돌리지 않는다."""
 CODE_FREE_TYPES = ('RESEARCH', 'PLAN')   # 코드를 바꾸지 않는 유형: outputs/ 아래만 허용하고 acceptance는 건너뛴다
 LOG_TAIL = 6000
 MAX_LISTED = 50
@@ -328,6 +332,9 @@ class MergeGate:
         run.say('%s: %s' % (label, command))
         try:
             result = self.runner(command, path, timeout)
+        except SandboxRefused as exc:
+            run.say('샌드박스를 쓸 수 없어 acceptance를 돌리지 않았다: %s' % exc)
+            self._defer(task, run, 'SANDBOX_UNAVAILABLE', str(exc))
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             run.say('실행기 오류: %s' % exc)
             self._fail(task, run, 'TOOL_ERROR', 'acceptance 실행기 오류', {'error': str(exc)[:300]})
