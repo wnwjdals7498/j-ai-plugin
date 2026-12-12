@@ -1,13 +1,15 @@
 """2차 검토·실사용 시험 결함 재현(데몬): 메인 권한(M3), 메인 실패(M4·M6·D2·D3), 창·패널 대기(M5), 관문 상태(M8), 환경(6·D4)."""
 import contextlib
 import io
+import json
 import os
+from pathlib import Path
 import unittest
 from unittest import mock
 
 import dsupport
 from dsupport import EXIT, HANG, IDLE, OUT, good_sub
-from hflow import cli, dispatch, guard, sessions
+from hflow import cli, daemon_cli, dispatch, guard, sessions
 from hflow.queue_ops import MAIN
 import support  # noqa: F401
 
@@ -32,6 +34,59 @@ class MainRuleTest(dsupport.DaemonCase):
             with mock.patch.dict(os.environ, {'HFLOW_ROLE': guard.MAIN_ROLE}), contextlib.redirect_stderr(err):
                 self.assertEqual(cli.main(argv), 4, argv)
             self.assertIn('queue', err.getvalue())
+
+
+class MainPathTest(dsupport.DaemonCase):
+    env_extra = {'HFLOW_EVENT_COALESCE': '5'}
+
+    def test_prompt_and_permission_rule_name_the_same_real_folder(self):
+        tid = self.commit_spec_task()
+        self.backend.subs[tid] = [HumanSub.script]
+        self.until(lambda: self.backend.main_specs(), advance=10, what='메인 호출')
+        spec = self.backend.main_specs()[0]
+        report = os.path.join(os.path.realpath(str(self.d.flow)), 'reports')
+        self.assertIn(report, spec.prompt)
+        self.assertEqual(spec.cwd, os.path.realpath(str(self.q.root)))
+        self.assertIn('한 번에 한 명령', spec.prompt)
+        self.assertIn('queue permit REQ-001 --once', spec.prompt)
+
+
+class LimitWhileAskingTest(dsupport.DaemonCase):
+    def test_a_sub_waiting_for_permission_is_not_killed_as_limited(self):
+        tid = self.commit_spec_task()
+        seen = {}
+
+        def asks(ctx):
+            yield OUT
+            seen['req'] = self.d.q.request_permission(tid, action='command', target='make')
+            yield IDLE
+            ctx.limit = True
+            seen['limit'] = True
+            while True:
+                yield IDLE
+
+        def hang(ctx):
+            yield HANG
+        self.backend.subs[tid] = [asks]
+        self.backend.perms = [hang]
+        self.tick(count=6, advance=1)
+        self.assertTrue(seen.get('limit'))
+        self.assertEqual(self.d.q.permission_request(seen['req'])['status'], 'OPEN')
+        self.assertFalse(self.backend.killed)
+        self.d.q.expire_request(seen['req'], '시험')
+        self.tick(advance=1)
+        self.assertTrue(self.backend.killed, '요청이 닫히면 한도 판정이 다시 적용된다')
+
+
+class StopIdentityTest(dsupport.DaemonCase):
+    def test_stop_does_not_kill_a_pid_it_cannot_identify(self):
+        self.d.state['pid'] = os.getppid()
+        self.d.state['pid_token'] = 'not-that-process'
+        self.d.save_state()
+        with mock.patch.object(daemon_cli.daemon_mod, 'is_running', return_value=True), \
+                mock.patch.object(daemon_cli, '_kill_pid') as kill:
+            daemon_cli.main_daemon(['stop', '--wait', '0'], env=self.env, cwd=self.repo, out=io.StringIO(), err=io.StringIO())
+        kill.assert_not_called()
 
 
 class MainFailureTest(dsupport.DaemonCase):
@@ -157,6 +212,8 @@ class StartWaitTest(dsupport.DaemonCase):
                 holds = list(self.d.state['holds'].values())
                 self.assertEqual(holds[0]['reason'], reason)
                 self.assertTrue(holds[0]['action'])
+                shown = daemon_cli.render_status(daemon_cli.collect_status(self.d.q, self.d.flow))
+                self.assertIn('%s → 할 일' % reason, shown.replace(' — 창이 떴다', ''))
                 state['on'] = False
                 self.until(lambda: self.status(tid) == 'DONE', advance=400, what='풀린 뒤 완료')
                 self.assertEqual(self.d.state['holds'], {})
