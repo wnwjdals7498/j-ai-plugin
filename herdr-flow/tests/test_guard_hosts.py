@@ -4,6 +4,7 @@ import os
 import sys
 import unittest
 
+import support  # noqa: F401
 from hflow import guard, guard_hosts, params
 from support import PLUGIN
 
@@ -55,6 +56,49 @@ class HostSupportTest(unittest.TestCase):
         self.assertEqual(guard_hosts.python_command({'HFLOW_PYTHON': 'X'}), ['X'])
         self.assertEqual(guard_hosts.python_command({'CLAUDE_PLUGIN_OPTION_PYTHON_PATH': 'Y'}), ['Y'])
         self.assertNotIn('python3', ' '.join(guard_hosts.python_command({'PATH': os.environ.get('PATH', '')}) or ['']))
+
+
+class GuardCliTest(unittest.TestCase):
+    def run_cli(self, *argv):
+        import io
+        out = io.StringIO()
+        code = guard_hosts.main(list(argv), out=out)
+        return code, out.getvalue()
+
+    def test_hosts_lists_every_host(self):
+        code, text = self.run_cli('hosts')
+        self.assertEqual(code, 0)
+        for host in ('claude', 'codex', 'agy'):
+            self.assertIn(host, text)
+        self.assertIn('배정 불가', text)
+
+    def test_check_unassignable_host_fails(self):
+        code, text = self.run_cli('check', 'codex')
+        self.assertEqual(code, 1)
+        self.assertIn('문제:', text)
+
+    def test_dispatched_from_hflow_cli(self):
+        import subprocess
+        done = subprocess.run([sys.executable, str(PLUGIN / 'scripts' / 'hflow.py'), 'guard', 'hosts'], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env={key: os.environ[key] for key in ('PATH', 'SYSTEMROOT') if key in os.environ})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('claude'.encode(), done.stdout)
+
+
+class DocsTest(unittest.TestCase):
+    def test_security_doc_lists_what_is_not_blocked_and_is_wired(self):
+        doc = (PLUGIN / 'skills/herdr-flow-main/references/security.md').read_text(encoding='utf-8')
+        for needle in ('막지 못하는 것', 'acceptance 실행은 격리되지 않는다', '테스트·빌드를 통한 임의 실행', 'fail-closed', 'HFLOW_TASK',
+                       'codex', 'agy', 'hflow guard check'):
+            self.assertIn(needle, doc)
+        main = (PLUGIN / 'skills/herdr-flow-main/SKILL.md').read_text(encoding='utf-8')
+        sub = (PLUGIN / 'skills/herdr-flow-sub/SKILL.md').read_text(encoding='utf-8')
+        self.assertIn('references/security.md', main)
+        self.assertIn('security.md', sub)
+
+    def test_doc_does_not_claim_codex_or_agy_are_enforceable(self):
+        doc = (PLUGIN / 'skills/herdr-flow-main/references/security.md').read_text(encoding='utf-8')
+        self.assertIn('불확실 → 배정 불가', doc)
 
 
 class RegistrationTest(unittest.TestCase):

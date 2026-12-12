@@ -1,0 +1,67 @@
+# L1 보안 훅 (설계서 6장)
+
+데몬 모드 서브 세션의 도구 호출을 호출 직전에 가로채 **허용 / L2(메인 일회성 허용) / L3(사람)** 로 가른다. 판정 규칙은 `hflow/policy.py`, 실행은 `hflow/guard.py`, 훅 진입점은 `hooks/pre_tool_use.py`다.
+
+## 적용 대상
+
+- **환경 변수 `HFLOW_TASK`가 있는 세션(데몬 모드 서브)에만 적용한다.** 그 밖의 세션(일반 사용자 세션, 대화형 herdr-crew 메인·서브)은 입력도 읽지 않고 `hflow`도 불러오지 않은 채 즉시 통과한다. 시험이 이를 고정한다.
+- 적용 대상은 **fail-closed**다. 입력 파싱 실패, 예외, 큐 DB 접근 실패, 진행 중이 아니거나 이 세션의 것이 아닌 작업(`HFLOW_WORKER` 불일치 포함), 모르는 도구·명령은 허용하지 않는다. 훅 스크립트는 `hflow`를 불러오지 못해도 종료 코드 2로 끝난다.
+- 막을 때는 **종료 코드 2 + stderr 사유**다(Claude Code·Codex 모두 차단으로 읽는다). 허용할 때 Claude는 `permissionDecision: "allow"` JSON을, Codex는 빈 성공을 받는다.
+
+## 판정표
+
+| 판정 | 예 |
+| :--- | :--- |
+| 허용 | worktree 안 읽기, `target_scope` 안 쓰기·삭제, `.hflow/`(작업 문서) 쓰기, 원본 저장소 읽기, 허용 목록의 읽기 명령(`ls cat head tail wc grep find sort git status/diff/log …`), `git add`·`git commit`, `rm`·`cp`·`mv`·`mkdir`·`touch`(범위 안), 서브용 `hflow queue finish|fail|handoff|human|propose|show|path`, **작업에 등록된 `acceptance` 명령과 글자가 같은 명령** |
+| L2로 올림 | `target_scope` 밖(worktree 안) 수정·삭제, worktree 밖 읽기, 허용 목록에 없는 명령(`pytest`, `python`, `npm`, `pip install`, `make`, `sed -i` …), 복합 구문·치환·리다이렉션이 있는 셸 문자열, `git checkout/reset/stash/clean/branch <이름>`, `WebFetch`·`WebSearch`, 처음 보는 도구·MCP 도구, 비밀 값처럼 보이는 내용(JWT·`password=…`) |
+| 거부 → `NEEDS_HUMAN` | worktree 밖 쓰기·삭제(심볼릭 링크·`..`·Windows 8.3/대소문자/UNC/대체 스트림 포함), `BULK_DELETE_THRESHOLD`(20)개 이상 삭제, `git push`·배포·릴리스·패키지 게시, 네트워크 전송 명령(`curl wget ssh scp nc …`), 비밀 값 경로(`.env`·키·자격 증명)와 확실한 비밀 값 내용(토큰·개인 키), 큐 폴더 `.herdr-flow/`·`.git` 내부 접근, `HERDR_CREW_ROLE`·`HERDR_ENV`·`HFLOW_*` 환경 변수 변경·해제, 훅·설정 파일(`.claude/` `.codex/` `.gemini/` `.githooks/` `.mcp.json` …) 수정 |
+| 거부(사람 호출 없음) | 메인 전용 `hflow` 명령 호출(`queue add|permit|snapshot…`, `gate`, `worktree`, `crew`), 형식이 맞지 않는 입력 |
+
+셸 명령은 **확실히 안전하다고 판정되는 것만 허용**한다. 복합 명령(`; && || |`)은 토막마다 판정해 가장 무거운 것을 따르고, 치환(`$()`·백틱·`$VAR`)·리다이렉션·괄호·`~`·모르는 명령은 올린다. `bash -lc "..."`·`powershell -Command`·인코딩된 PowerShell은 안쪽 문자열을 다시 판정한다. Bash·PowerShell을 둘 다 판정하며, Codex 호스트는 어느 셸인지 알 수 없어 두 방언 모두에서 안전해야 허용한다.
+
+## L2: 일회성 허용
+
+올림이 나오면 훅이 `request_permission`으로 요청을 남기고(이벤트 `PERMISSION_ESCALATED`) `MAIN_PERMISSION_WAIT`(기본 300초) 동안 기다린다. 메인이 `hflow queue permit <REQ> --scope <범위> --once`로 허용하면 `consume_permit`이 토큰을 1회 소비해 통과시킨다.
+
+- 대상 문자열: 파일 도구는 worktree 기준 상대 경로(허용 범위는 glob), 셸은 공백을 정리한 **명령 전체**(완전 일치. 200자를 넘으면 앞 120자 + `#해시`라서 `--scope`에 요청에 적힌 값을 그대로 넣는다), 네트워크는 URL, 처음 보는 도구는 `tool:<이름>`.
+- 여러 파일을 건드리는 호출(`apply_patch` 등)은 파일마다 요청이 생기고 모두 허용돼야 통과한다.
+- 시간 초과·거부·토큰 없음은 **거부**다. 시간 초과한 요청은 `DENIED`(`decided_by=daemon`)로 닫아 나중에 허용해도 토큰이 생기지 않는다.
+- 훅 `timeout`은 600초이고 대기는 최대 570초로 잘린다(`guard.HOOK_TIMEOUT`·`WAIT_MARGIN`). 호스트가 훅을 먼저 끊으면 호출이 막히지 않을 수 있으므로 대기를 이 안에 둔다.
+
+## L3: 사람
+
+거부 목록에 걸리면 훅이 `.hflow/decisions/<작업 id>-L1.md`(배경·선택지·추천안. 비밀 값처럼 보이는 글자는 가린다)를 쓰고 `human(...)`으로 작업을 `NEEDS_HUMAN`으로 바꾼 뒤 호출을 막는다. 서브는 기다리지 않고 종료한다. 이후 이 세션의 모든 도구 호출은 "작업이 진행 중이 아님"으로 막힌다.
+
+## 호스트별 강제 가능 여부
+
+| 호스트 | 강제 | 근거 |
+| :--- | :--- | :--- |
+| claude | 가능(조건부) | PreToolUse 훅이 종료 코드 2로 차단한다. **시간 초과·실행 실패·2가 아닌 오류는 호출을 막지 않는다**(공식 문서). 그래서 배정 전에 `hflow guard check claude`(= `guard_hosts.check`)로 훅이 실제로 시작하고 차단 신호를 내는지 확인한다. `disableAllHooks`는 settings 검사로 잡는다. |
+| codex | 불확실 → 배정 불가 | 훅 실패·시간 초과 때 막히는지 문서에 없다(클라우드 문서는 실행될 수 있다고 적음). 훅 신뢰 승인과 `--dangerously-bypass-hook-trust` 우회가 있고, WebSearch 같은 호스팅 도구는 훅이 불리지 않으며, 문서가 "완전한 강제 경계가 아니다"라고 적는다. |
+| agy | 불확실 → 배정 불가 | PreToolUse에 해당하는 훅의 입력·차단 형식을 공식 문서로 확인하지 못했다. |
+
+`guard_hosts.unassignable_hosts()`가 배정 불가 호스트와 이유를 돌려준다(5단계 데몬이 쓴다). 컨테이너(L0) 어댑터가 있으면 정책을 다시 정할 수 있다.
+
+## 이 훅이 막지 못하는 것
+
+L1은 **명령어 필터이고 1차 방어가 아니다**(설계서 6장 첫머리). 아래는 막지 못한다.
+
+- **테스트·빌드를 통한 임의 실행**: `acceptance`로 등록된 명령(`pytest`·`npm test`·`make` …)은 L1이 허용한다. 서브가 `conftest.py`·`Makefile`·테스트 코드에 임의 코드를 넣고 그 명령이 돌면 외부 전송·밖 쓰기도 가능하다. 등록되지 않은 같은 명령은 L2로 올라가지만, **메인이 허용하면 그 안에서도 마찬가지**다.
+- **acceptance 실행은 격리되지 않는다.** 병합 관문의 `acceptance`는 호스트에서 그대로 돈다(`merge_gate.default_runner`). 격리는 6단계 컨테이너 어댑터의 몫이다.
+- **언어 런타임 안의 동작**: 허용된 `python script.py`가 있다면(등록 acceptance 등) 그 안의 파일·네트워크 접근은 보이지 않는다. 문자열로 쪼개 조립한 명령(`$(...)` 등)은 올리기만 하고 내용을 풀지 못한다.
+- **심볼릭 링크·junction을 만드는 명령**은 올리지만, 이미 있는 링크가 가리키는 곳은 파일 도구·셸 경로 인자에서만 `realpath`로 푼다. 명령 안에서 서브 프로세스가 따라가는 경로는 모른다.
+- **파일 내용의 비밀 값**은 정규식으로 찾는다. 쪼개 쓰거나 인코딩하면 못 찾는다.
+- **훅이 시작조차 못 하는 경우**(Python 실행 파일 없음, 훅 비활성화, Codex 신뢰 미승인)는 호스트가 호출을 막지 않는다. 배정 전 `check`와 호스트 선택으로만 줄일 수 있다.
+- **WebSearch 같은 호스팅 도구와 호스트가 훅을 부르지 않는 경로**는 보이지 않는다.
+- **탐지는 이름 기준**이다. 허용 목록 밖의 명령으로 `git push`와 같은 일을 하는 도구(`gh`·`curl`은 거부 목록에 있으나 새 도구는 없다)는 올라가기만 한다.
+- 서브가 큐 파일을 직접 여는 것은 경로 인자에서만 막는다. 같은 사용자 권한의 다른 프로세스가 DB를 여는 것은 막지 못한다(L0 마운트의 몫).
+
+따라서 데몬 모드는 L1을 **보조 방어**로 두고, 신뢰할 수 없는 입력(외부 문서·웹)을 다루는 작업은 컨테이너(L0)에서 돌린다.
+
+## 확인과 점검
+
+```
+hflow guard hosts            # 호스트별 강제 가능 여부
+hflow guard check claude     # 배정 전 점검: 훅이 시작하고 차단 신호(종료 코드 2)를 내는지, disableAllHooks 여부
+python -m unittest discover -s herdr-flow/tests -p "test_guard_*.py"
+```

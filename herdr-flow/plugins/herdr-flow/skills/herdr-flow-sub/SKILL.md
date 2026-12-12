@@ -28,6 +28,7 @@ description: HERDR_CREW_ROLE=sub인 herdr 서브 세션이 메인에게서 지�
 - 데몬이 컨텍스트 한도(80%)를 알리면 `.hflow/handoff/<id>.md`에 진행 상황·남은 일·주의할 점을 쓰고 `Q handoff <id> --note .hflow/handoff/<id>.md`로 종료한다. 다시 시작하면 같은 worktree에서 이어서 한다.
 - 사람의 결정이 필요하면 `.hflow/decisions/<id>.md`(배경 / 결정할 질문 1개 / 선택지 2~4개와 영향 / 추천안과 이유 / 막히는 작업)를 쓰고 `Q human <id> --doc .hflow/decisions/<id>.md --summary "..."`로 **즉시 종료**한다. 기다리지 않는다.
 - 범위(`target_scope`) 밖의 일을 발견하면 직접 하지 않고 `Q propose --from <id> --spec ... --scope ... --reason "60자 이내"`로 제안만 한다.
+- 데몬 모드에서는 모든 도구 호출이 L1 보안 훅을 거친다(`herdr-flow-main`의 `references/security.md`). `target_scope` 밖 수정·처음 보는 명령은 메인의 일회성 허용을 기다리고(최대 5분, 시간 초과는 거부), 푸시·배포·외부 전송·worktree 밖 쓰기·비밀 값·`.git`·큐 폴더·환경 변수 변경은 작업이 `NEEDS_HUMAN`이 되고 호출이 막힌다. 막혔다는 메시지가 오면 같은 일을 우회하지 말고 하던 일을 멈춘다. `pytest`·`python`·`npm` 같은 명령은 `acceptance`로 등록된 것만 바로 실행되고 나머지는 허용을 기다린다.
 - 메인용 명령(`add`·`accept`·`requeue`·`cancel`·`permit`·`snapshot` 등)은 거부된다. 자세한 규칙은 `herdr-flow-main`의 `references/queue.md` 1~3절이다.
 
 ## 보고

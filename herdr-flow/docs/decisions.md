@@ -107,3 +107,39 @@
 - `.gitignore`로 무시된 파일의 변경은 범위 검사를 받지 않는다. 병합되지 않으므로 통합 브랜치에는 영향이 없지만 acceptance 결과에는 영향을 줄 수 있다.
 - 서브가 worktree 밖(예: 저장소의 공통 `.git`)을 건드리는 것은 이 단계가 막지 못한다(4단계 L1 훅 범위).
 - 원본 폴더에서 `merge --ff-only`가 사용자의 작업 폴더 파일을 갱신한다. 통합 브랜치를 체크아웃한 폴더라면 피할 수 없고, 겹치는 변경은 보류로 지킨다.
+
+## 4단계(L1 보안 훅)에서 정한 것
+
+사용법과 판정표는 [`security.md`](../plugins/herdr-flow/skills/herdr-flow-main/references/security.md)다. 여기에는 선택과 이유만 적는다.
+
+**적용 범위**
+- 훅은 환경 변수 `HFLOW_TASK`가 있는 세션에만 적용한다. 훅 스크립트는 이것만 확인하고 입력도 읽지 않은 채 종료 코드 0으로 나간다(약 20ms). `hflow`도 불러오지 않으므로 플러그인 폴더가 깨져 있어도 일반 세션은 영향이 없다. 시험이 일반 세션·herdr-crew 메인·서브·`HFLOW_TASK=''`에서 출력이 비어 있음을 고정한다.
+- 훅을 `hooks.json`(Claude, `matcher: "*"`)과 `codex.json`에 일반 플러그인 훅으로 등록한다. Claude Code의 `onFailure: "block"`은 **쓰지 않았다**: 플러그인 전체에 걸리므로 Python 경로가 틀리면 데몬 모드가 아닌 모든 세션의 모든 도구 호출이 막힌다. 대신 데몬이 배정 전에 `guard_hosts.check`(훅을 실제로 실행해 차단 신호를 확인)로 거른다.
+
+**호스트 동작(공식 문서, 2026-12 확인)**
+- Claude Code: PreToolUse에서 종료 코드 2만 차단이다. 시간 초과·실행 실패·다른 종료 코드·잘못된 출력은 호출을 막지 않는다(문서: "On most events, when a hook fails or times out, Claude Code still carries out the action"). 그래서 훅 안에서는 어떤 예외도 종료 코드 2로 바꾸고(`BaseException` 포함, import 실패·문법 오류도), 훅이 아예 못 뜨는 경우는 배정 전 점검으로 막는다. 훅 기본 제한은 600초다.
+- `${user_config.python_path}`: hooks 문서는 exec 형식(`command`+`args`)의 `command`와 `args` 모두에서 치환된다고 하고, plugins-reference는 `args`만 적는다. 두 문서가 어긋나므로 현재 등록(`command`가 `${user_config.python_path}`, `args`가 스크립트)을 유지하되 실제 Claude Code에서 확인하지 못한 값으로 적는다. 셸 형식은 `${user_config.*}`를 거부하므로 쓰지 않는다. Windows에서 exec 형식의 `command`는 실제 실행 파일(`.exe`)이어야 하고(`python`·`py`는 해당) `.cmd`는 안 된다. 환경 변수 `CLAUDE_PLUGIN_OPTION_PYTHON_PATH`도 훅 프로세스에 들어가므로 `guard_hosts.python_command`가 배정 전 점검에서 같은 순서(`HFLOW_PYTHON` > 설정 경로 > `python` > `py -3`)로 해소한다. 기본값 `python`은 유지하고 `python3`은 쓰지 않는다.
+- Codex: 로컬 명령 훅의 실패·시간 초과 동작이 문서에 없고(클라우드 문서는 오류·시간 초과·잘못된 응답이면 도구가 실행될 수 있다고 적음), 훅 신뢰 승인(`--dangerously-bypass-hook-trust`로 우회)과 "완전한 강제 경계가 아니다"라는 주의, 호스팅 도구 미적용이 있다. **불확실로 보아 배정 불가**다. 이 부분은 문서 요약으로 확인한 것이라(원문 일부만 읽음) 5단계 전에 원문을 한 번 더 보는 편이 안전하다.
+- agy: 훅 형식을 공식 문서로 확인하지 못했다. 배정 불가. `pre_tool_use.py agy`가 불리면 막는다(세션 시작 훅 형식과 달리 차단 형식이 불명).
+
+**판정 선택**
+- 거부 목록 중 설계서 6장 표의 항목(밖 쓰기, 대량 삭제, 푸시·배포·전송, 비밀 값)과 지시문이 더한 변조 항목(큐·`.git` 직접 접근, 세션 환경 변수 변경, 훅·설정 파일 수정)은 L3(`NEEDS_HUMAN`)다. **메인 전용 `hflow` 호출과 형식이 틀린 입력은 막기만** 한다(CLI가 어차피 거부하는 서브의 실수에 작업을 끝내지 않으려고).
+- 읽기: worktree 안·원본 저장소는 허용, 그 밖은 L2, 비밀·큐·`.git`은 거부. 설계서 표의 "worktree 밖 접근 → 거부"를 쓰기에만 엄격히 적용했다. 서브가 파이썬 표준 라이브러리나 시스템 헤더를 읽는 일이 흔해서다(읽기 전용 L0 마운트와 맞춘다).
+- 처음 보는 명령·도구, `WebFetch`·`WebSearch`는 L2. 설계서는 "허용 목록 밖 전송 → 거부"인데 허용 목록 설정이 없고 URL 한 건을 메인이 판단하게 두는 편이 쓸모 있어서 올림으로 했다.
+- 비밀 값 **내용**: 토큰·개인 키처럼 확실한 것은 거부, JWT·`password=…` 같은 모호한 것은 시험 값일 수 있어 L2.
+- 셸 분석은 "명령 위치의 단어"를 본다(`grep curl README`는 명령이 아니다). 해석이 불확실한 문자열(치환·괄호 등)에서는 강한 신호(`git push`·`curl`·환경 변수 대입·`.git/`)만 정규식으로 찾는다. 감싸기(`sudo`·`env`·`xargs`·`find -exec`·`bash -c`·`cmd /c`·`powershell -Command/-EncodedCommand`)는 벗기고 안쪽을 본다. 허용은 안쪽까지 확실할 때만이다.
+- 파일 도구의 L2 대상은 worktree 상대 경로(허용 범위는 glob), 셸은 공백을 정리한 명령 전체(완전 일치)다. 여러 파일을 건드리는 호출(`apply_patch`·`MultiEdit`)은 파일마다 허용을 받는다(`worst`가 `needs`를 합친다). 처음에는 첫 파일만 올려서 한 번의 허용으로 패치 전체가 통과하는 결함이 있었고 시험으로 고쳤다.
+- acceptance와 글자가 같은 명령(공백만 정리)은 허용한다. 설계서 6장 표의 "등록된 acceptance 명령 실행 (L0 안에서)"를 L0 없이 허용하는 것이므로, **L0가 없으면 acceptance는 격리되지 않는다**(`security.md`에 한계로 적음).
+- 비밀 패턴은 `forge-ledger/ledger/secrets.py`에서 훅에 필요한 것만 옮겼다(플러그인이 단독 설치되므로 import하지 않는다). IP·이메일·홈 경로 같은 노출 검사용 패턴은 도구 입력 검사에 쓰지 않았다.
+
+**실행**
+- L2 대기: `request_permission` 후 `consume_permit`을 1초 간격으로 확인한다. 대기는 `MAIN_PERMISSION_WAIT`와 `훅 제한 시간(600) - 30`의 작은 쪽이다. 시간 초과 요청은 `DaemonQueue.expire_request`(이 단계에서 추가)로 `DENIED`(`decided_by=daemon`)로 닫는다. 스키마의 `status` CHECK에 `EXPIRED`가 없어서 `DENIED`를 썼다.
+- L3: 결정 문서를 worktree의 `.hflow/decisions/<작업>-L1[-n].md`에 쓰고(기존 파일은 덮지 않는다, 비밀처럼 보이는 글자는 가림) `human(actor=DAEMON)`으로 전이한다. 기록이 실패해도 호출은 막는다.
+- 훅이 DB를 호출마다 새로 연다. 허용 경로는 DB를 열고 닫는 비용만 든다.
+- 경로: `realpath`는 실행 중인 OS와 flavor가 같을 때만 쓴다. UNC(`\\서버\공유`)는 `realpath`가 네트워크를 조회해 30초씩 멈추는 것을 시험에서 발견해 파일시스템을 건드리지 않고 어휘로만 판정한다. 끝이 점·공백인 이름, 대체 데이터 스트림(`:`), `\\?\`·`\\.\` 장치 경로, 드라이브 상대 경로, 풀리지 않는 8.3 이름은 해석할 수 없는 경로로 거부한다.
+- 프로브: `HFLOW_GUARD_PROBE=1`과 도구 이름 `__hflow_guard_probe__`가 같이 있을 때만 DB 없이 차단 신호를 낸다. 호스트가 아닌 일반 세션 환경에는 이 변수가 없다.
+
+**알려진 한계**
+- 위 문서 `security.md`의 "막지 못하는 것" 절 전체. 특히 acceptance·테스트 코드를 통한 임의 실행과 acceptance 비격리.
+- Windows에서 Git Bash 스타일 경로(`/c/...`)는 현재 드라이브 기준 절대 경로로 읽어 worktree 밖(쓰기는 거부, 읽기는 L2)이 된다. Claude Code는 Windows에서 백슬래시 경로를 주므로 실사용에는 영향이 적다.
+- Bash 문자열의 따옴표 없는 백슬래시는 셸처럼 이스케이프로 읽는다(`C:\x` → `C:x`는 드라이브 상대 경로로 거부).

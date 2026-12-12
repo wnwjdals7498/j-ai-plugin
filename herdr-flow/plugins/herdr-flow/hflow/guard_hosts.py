@@ -105,3 +105,31 @@ def check(host, python=None, env=None, settings_files=()):
     if not enforceable(host):
         return list(SUPPORT[host]['reasons'])
     return probe(host, python, env) + _settings_problems(settings_files)
+
+
+def main(argv, out=None):
+    """`hflow guard hosts` / `hflow guard check <호스트>`: 사람이 손으로 점검할 때 쓴다(데몬은 함수를 직접 부른다)."""
+    import argparse
+    out = out or sys.stdout
+    parser = argparse.ArgumentParser(prog='hflow guard', description='L1 보안 훅의 호스트별 강제 가능 여부와 배정 전 점검')
+    subs = parser.add_subparsers(dest='cmd', metavar='<명령>')
+    subs.add_parser('hosts', help='호스트별 강제 가능 여부')
+    check_parser = subs.add_parser('check', help='데몬 모드 서브를 배정해도 되는지 점검(문제가 있으면 종료 코드 1)')
+    check_parser.add_argument('host')
+    check_parser.add_argument('--settings', action='append', default=[], help='disableAllHooks를 검사할 settings 파일')
+    args = parser.parse_args(argv)
+    if args.cmd == 'hosts':
+        for host, info in SUPPORT.items():
+            print('%s\t%s' % (host, '강제 가능' if info['enforceable'] else '배정 불가'), file=out)
+            for reason in info['reasons']:
+                print('  - ' + reason, file=out)
+        return 0
+    if args.cmd == 'check':
+        problems = check(args.host, settings_files=args.settings)
+        for problem in problems:
+            print('문제: ' + problem, file=out)
+        if not problems:
+            print('%s: 배정 가능(훅이 시작되고 차단 신호를 낸다)' % args.host, file=out)
+        return 1 if problems else 0
+    parser.print_help(out)
+    return 0

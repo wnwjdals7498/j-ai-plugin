@@ -15,6 +15,7 @@ DESCRIPTION = """herdr 안에서 메인 세션 1개와 서브 세션으로 일�
   queue          작업 큐 쓰기 경로 (finish|fail|handoff|human|propose / add|accept|reject|requeue|cancel|permit|deny|snapshot|log / init|show|path)
   gate           종료 보고한 작업을 병합 관문(범위·검증·rebase·병합)에 보낸다 (메인 전용)
   worktree       작업별 외부 git worktree (add|list|remove|keep) (메인 전용)
+  guard          L1 보안 훅의 호스트별 강제 가능 여부와 데몬 모드 서브 배정 전 점검 (hosts|check <호스트>)
   install-hosts  agy·여러 Claude 계정에 스킬 링크와 세션 시작 훅을 등록하고 옛 herdr-crew 링크·훅을 해제한다
 """
 
@@ -35,6 +36,8 @@ def build_parser():
     gate.add_argument('rest', nargs=argparse.REMAINDER)
     worktree = subs.add_parser('worktree', add_help=False, help='작업별 worktree (`hflow worktree --help`)')
     worktree.add_argument('rest', nargs=argparse.REMAINDER)
+    guard = subs.add_parser('guard', add_help=False, help='L1 보안 훅 점검 (`hflow guard --help`)')
+    guard.add_argument('rest', nargs=argparse.REMAINDER)
     hosts = subs.add_parser('install-hosts', add_help=False, help='agy·여러 Claude 계정용 설치 보조 (`hflow install-hosts --help`)')
     hosts.add_argument('rest', nargs=argparse.REMAINDER)
     return parser
@@ -70,6 +73,9 @@ def main(argv=None):
     if argv[:1] == ['worktree']:
         from . import gate_cli
         return gate_cli.main_worktree(argv[1:])
+    if argv[:1] == ['guard']:
+        from . import guard_hosts
+        return guard_hosts.main(argv[1:])
     if argv[:1] == ['install-hosts']:
         from . import install_hosts
         return install_hosts.main(argv[1:])

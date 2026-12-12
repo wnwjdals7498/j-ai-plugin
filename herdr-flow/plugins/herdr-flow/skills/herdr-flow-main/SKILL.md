@@ -12,3 +12,4 @@ description: Claude Code·Codex·Antigravity CLI(agy)가 herdr 안(HERDR_ENV=1)�
 3. 사용자가 이 세션에서 직접 하라고 명시한 작업만 1절 목록 밖이라도 메인이 한다.
 4. 서브가 멈췄을 때(질문·권한 창·한도·패널 사라짐)는 `references/resume.md`를 따른다. 설치와 계정 설정은 `INSTALL.md`다.
 5. 데몬 모드(큐로 작업을 돌리는 경우, 설계서 v3.0)에서는 `references/queue.md`를 따른다. 작업 등록·제안 승인·실패 대응·일회성 허용·결정 반영은 모두 `hflow queue`로 하고, 판단마다 `queue log`로 한 줄을 남긴 뒤 종료한다. 대화형 모드에서는 쓰지 않는다. 데몬 없이 손으로 돌릴 때는 `queue add` → `queue lease` → `hflow worktree add` → 서브 → `hflow gate`(`references/queue.md` 8~10절).
+6. 데몬 모드 서브의 도구 호출은 L1 보안 훅이 가로챈다. 올라온 요청(`PERMISSION_ESCALATED`)을 판단하는 방법과 훅이 막는 것·막지 못하는 것은 `references/security.md`를 따른다. 허용은 범위와 횟수를 한정한 일회성(`queue permit --once`)만 내린다.
