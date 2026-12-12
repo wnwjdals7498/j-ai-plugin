@@ -1,0 +1,70 @@
+"""`hflow` 진입점. 하위 명령: crew, watch, install-hosts."""
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+
+from . import __version__
+
+DESCRIPTION = """herdr 안에서 메인 세션 1개와 서브 세션으로 일하는 도구.
+
+  crew           모델 선택·herdr 서브 슬롯 관리 (status|models|refresh|pick|slot|launch|release|cooldown|rundir)
+  watch          서브 감시 (DONE|QUESTION|LIMIT|PROMPT|GONE 중 하나를 첫 줄에 출력)
+  install-hosts  agy·여러 Claude 계정에 스킬 링크와 세션 시작 훅을 등록하고 옛 herdr-crew 링크·훅을 해제한다
+"""
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog='hflow', description=DESCRIPTION, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--version', action='version', version='hflow ' + __version__)
+    subs = parser.add_subparsers(dest='cmd', metavar='<명령>')
+    crew = subs.add_parser('crew', add_help=False, help='모델 선택·herdr 서브 슬롯 관리 (`hflow crew --help`)')
+    crew.add_argument('rest', nargs=argparse.REMAINDER)
+    watch = subs.add_parser('watch', help='서브 감시')
+    watch.add_argument('task_id')
+    watch.add_argument('pane')
+    watch.add_argument('agent_name', help='호환용 인자. 감시 결과에는 쓰지 않는다')
+    hosts = subs.add_parser('install-hosts', add_help=False, help='agy·여러 Claude 계정용 설치 보조 (`hflow install-hosts --help`)')
+    hosts.add_argument('rest', nargs=argparse.REMAINDER)
+    return parser
+
+
+def run_watch(args):
+    from . import herdr_backend, watcher
+    run_dir = os.environ.get('RUN') or str(herdr_backend.rundir())
+    interval = watcher.float_env('WATCH_INTERVAL', 60)
+    grace = watcher.float_env('HFLOW_WATCH_GRACE', 20)
+    kind, text = watcher.watch(args.task_id, args.pane, run_dir, herdr_backend.Herdr(), interval, grace)
+    print(kind, flush=True)
+    if text:
+        print(text, flush=True)
+    return 0
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # crew·install-hosts는 자기 인자 해석기(--help 포함)에 그대로 넘긴다.
+    if argv[:1] == ['crew']:
+        from . import crew_cli
+        return crew_cli.main_cli(argv[1:])
+    if argv[:1] == ['install-hosts']:
+        from . import install_hosts
+        return install_hosts.main(argv[1:])
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.cmd is None:
+        parser.print_help()
+        return 0
+    try:
+        return run_watch(args)
+    except ValueError as exc:
+        print('ERROR: ' + str(exc), file=sys.stderr)
+        return 2
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        print('ERROR: ' + str(exc), file=sys.stderr)
+        return 5
