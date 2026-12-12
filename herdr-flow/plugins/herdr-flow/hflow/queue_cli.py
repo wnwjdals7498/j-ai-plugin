@@ -290,7 +290,7 @@ def run(queue, args, role, env):
     raise QueueError('UNKNOWN_COMMAND', cmd)
 
 
-def main(argv=None, env=None, cwd=None, out=None, err=None):
+def main(argv=None, env=None, cwd=None, out=None, err=None, clock=None):
     env = os.environ if env is None else env
     out = out or sys.stdout
     err = err or sys.stderr
@@ -311,7 +311,7 @@ def main(argv=None, env=None, cwd=None, out=None, err=None):
             from .queue_daemon import DaemonQueue as opener  # 리스는 데몬 동작이다. 메인이 손으로 쓸 때만 CLI에 연다
         else:
             opener = Queue
-        queue = opener.open(cwd=cwd, env=env)
+        queue = opener.open(cwd=cwd, env=env, clock=clock)
         try:
             data, text = run(queue, args, role, env)
         finally:

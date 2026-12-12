@@ -117,68 +117,19 @@ def run(args, herdr=None):
                 agent = pane.get('agent') or 'shell'
                 print(f"sub {backend.pane_id(pane)} name={name} agent={agent} status={pane.get('agent_status') or '-'}")
     elif args.cmd == 'slot':
-        wid = backend.workspace(); tab, panes = backend.subs_panes(herdr, wid)
-        if tab is None:
-            data = herdr.run(['tab', 'create', '--workspace', wid, '--cwd', args.cwd, '--label', 'subs', '--no-focus', '--env', 'HERDR_CREW_ROLE=sub'])
-            result = data['result']['root_pane']['pane_id']
-        else:
-            result = None
-            for pane in panes:
-                if 'agent' in pane: continue
-                info = herdr.run(['pane', 'process-info', '--pane', backend.pane_id(pane)])
-                info = info.get('result', info)
-                info = info.get('process_info', info)
-                processes = info.get('foreground_processes', [])
-                if processes and all(backend.process_name(p.get('name', '') if isinstance(p, dict) else p) in backend.SHELLS for p in processes):
-                    result = backend.pane_id(pane); break
-            if result is None and len(panes) < 4 and panes:
-                layout = herdr.run(['pane', 'layout', '--pane', backend.pane_id(panes[0])])
-                layout = layout.get('result', layout)
-                rectangles = backend.items(layout.get('layout', layout), 'panes')
-                candidates = [p for p in rectangles if backend.pane_id(p) in {backend.pane_id(x) for x in panes}]
-                chosen = max(candidates, key=lambda p: p['rect']['width'] * p['rect']['height'])
-                rect = chosen['rect']
-                data = herdr.run(['pane', 'split', backend.pane_id(chosen), '--direction', backend.split_direction(rect['width'], rect['height']), '--cwd', args.cwd, '--no-focus', '--env', 'HERDR_CREW_ROLE=sub'])
-                result = data['result']['pane']['pane_id']
-            if result is None:
-                emit({'error': 'NO_SLOT', 'panes': panes} if args.json else 'NO_SLOT ' + json.dumps(panes, ensure_ascii=False), args.json); return 4
+        try:
+            result = backend.allocate_slot(herdr, args.cwd)
+        except backend.NoSlot as exc:
+            emit({'error': 'NO_SLOT', 'panes': exc.panes} if args.json else 'NO_SLOT ' + json.dumps(exc.panes, ensure_ascii=False), args.json); return 4
         emit({'pane': result} if args.json else result, args.json)
     elif args.cmd == 'launch':
-        agent = args.agent
-        if agent not in tiers['agents']: raise ValueError('unknown agent')
-        config = tiers['agents'][agent]
-        if agent == 'opencode' and args.model not in config.get('interactive_models', []): raise ValueError('model is not interactive')
-        name = args.name or backend.generate_name(backend.workspace(), args.pane, agent); backend.validate_name(name)
-        if args.timeout < 0: raise ValueError('invalid timeout')
-        commands = []
-        def execute(cmd):
-            commands.append('herdr ' + shlex.join(cmd))
-            if not args.json: print(commands[-1], flush=True)
-            return herdr.run(cmd)
-        if agent.startswith('claude-'):
-            execute(['pane', 'run', args.pane, backend.shell_command(backend.pane_shell(herdr, args.pane), config, args.model)])
-            deadline = time.monotonic() + args.timeout / 1000
-            while True:
-                try: execute(['agent', 'get', args.pane]); break
-                except RuntimeError:
-                    if time.monotonic() >= deadline: raise
-                    time.sleep(min(1, max(0, deadline - time.monotonic())))
-            execute(['agent', 'rename', args.pane, name])
-            waited = execute(['agent', 'wait', name, '--until', 'idle', '--until', 'blocked', '--timeout', '60000'])
-            if isinstance(waited, dict) and waited.get('result', {}).get('agent', {}).get('agent_status') == 'blocked':
-                emit({'blocked': name, 'pane': args.pane} if args.json else f'BLOCKED {name} {args.pane}', args.json)
-                return 4
-        else:
-            cmd = ['agent', 'start', name, '--kind', config['kind'], '--pane', args.pane]
-            if agent == 'agy': cmd += ['--', '--model', args.model]
-            if agent == 'codex': cmd += ['--', '-m', args.model, '-c', 'model_reasoning_effort=' + (args.effort or config.get('effort', 'high'))]
-            try:
-                execute(cmd)
-            except backend.HerdrError as exc:
-                if exc.code != 'agent_not_ready':
-                    raise
-                emit({'blocked': name, 'pane': args.pane} if args.json else f'BLOCKED {name} {args.pane}', args.json)
-                return 4
+        def show(command):
+            if not args.json: print(command, flush=True)
+        state, name, commands = backend.launch_agent(herdr, tiers, args.agent, args.model, args.pane, args.name, args.effort,
+                                                     args.timeout, on_command=show, clock=time.monotonic, sleep=time.sleep)
+        if state == 'BLOCKED':
+            emit({'blocked': name, 'pane': args.pane} if args.json else f'BLOCKED {name} {args.pane}', args.json)
+            return 4
         emit({'ready': name, 'pane': args.pane, 'commands': commands} if args.json else f'READY {name} {args.pane}', args.json)
     elif args.cmd == 'release':
         _, panes = backend.subs_panes(herdr, backend.workspace())

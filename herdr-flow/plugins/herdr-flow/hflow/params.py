@@ -37,6 +37,18 @@ DEFAULTS = {
     'MERGE_LOCK_TIMEOUT': 600,   # 병합 잠금을 기다리는 시간(초). 넘으면 보류
     'MERGE_ROUNDS': 3,           # 통합 브랜치가 그새 움직였을 때 rebase를 다시 하는 최대 횟수
     'GIT_TIMEOUT': 120,          # git 명령 한 번의 제한 시간(초)
+    # 5단계(제어 데몬)가 더한 값
+    'DAEMON_TICK': 2,            # 데몬 루프 한 바퀴의 간격(초)
+    'REPORT_GRACE': 30,          # 서브가 종료 보고를 낸 뒤 스스로 끝나기를 기다리는 시간(초). 넘으면 강제 종료
+    'GATE_RETRY': 60,            # 보류(DEFERRED)된 병합 관문을 다시 시도하는 간격(초)
+    'GATE_DEFER_NOTIFY': 3,      # 같은 작업이 이 횟수만큼 연달아 보류되면 메인을 부른다(GATE_STUCK)
+    'MAIN_MAX_RETRY': 3,         # 메인 호출이 이 횟수만큼 연달아 실패하면 묶음을 처리한 것으로 넘긴다
+    'MAIN_RUN_LIMIT': 1800,      # 메인 세션 한 번의 최대 실행 시간(초)
+    'DECISIONS_TAIL': 20,        # 메인 입력에 넣는 decisions.log 줄 수
+    'GUARD_CHECK_TTL': 300,      # L1 훅 배정 전 점검 결과를 재사용하는 시간(초)
+    'LIMIT_COOLDOWN': 3600,      # 서브가 사용량 한도를 만났을 때 그 에이전트를 쉬게 하는 시간(초)
+    'PLAN_SECTION_CHARS': 12000, # `hflow start`가 요구 문서를 나누는 구역 하나의 최대 글자 수
+    'GATE_WORKERS': 2,           # 병합 관문을 동시에 돌리는 스레드 수(데몬 `run`)
 }
 
 # 문자열 설정. 빈 값은 "정하지 않음"(코드가 기본 규칙을 쓴다).
@@ -44,7 +56,11 @@ STRING_DEFAULTS = {
     'INTEGRATION_BRANCH': '',   # 병합 대상 브랜치. 비면 main, 없으면 master
     'WORKTREE_ROOT': '',        # 작업별 worktree를 두는 저장소 밖 폴더. 비면 `<저장소>.hflow-wt`(저장소 옆)
     'OUTPUTS_DIR': 'outputs',   # RESEARCH·PLAN 산출물 폴더(저장소 최상위 기준)
+    'BACKEND': '',              # 세션 실행 백엔드. 비면 HERDR_ENV=1일 때 herdr, 아니면 headless
+    'HEADLESS_COMMAND': '',     # headless 백엔드가 실행할 명령(시험·특수 설치용). 비면 에이전트 설정의 claude 명령
+    'STALE_CATALOG': 'block',   # 카탈로그가 168시간 넘게 갱신되지 않았을 때: block(배정을 기다림) | allow(그대로 씀)
 }
+STRING_CHOICES = {'BACKEND': ('', 'herdr', 'headless'), 'STALE_CATALOG': ('block', 'allow')}
 
 # 스키마 CHECK가 30·60자로 고정이라 이 값은 낮출 수만 있다.
 HARD_CEILING = {'SUMMARY_MAX': 30, 'REASON_MAX': 60}
@@ -65,6 +81,8 @@ def _clean_string(name, value):
     if not isinstance(value, str):
         raise ParamsError('%s는 문자열이어야 한다: %r' % (name, value))
     text = value.strip()
+    if name in STRING_CHOICES and text not in STRING_CHOICES[name]:
+        raise ParamsError('%s는 %s 중 하나여야 한다: %r' % (name, ', '.join(repr(c) for c in STRING_CHOICES[name]), value))
     if name == 'OUTPUTS_DIR':
         if text.startswith(('/', '\\')):
             raise ParamsError('OUTPUTS_DIR는 저장소 안의 상대 경로여야 한다: %r' % value)

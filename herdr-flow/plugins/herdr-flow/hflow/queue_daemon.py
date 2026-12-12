@@ -186,6 +186,42 @@ class DaemonQueue(Queue):
             self.conn.execute('UPDATE tasks SET human_decision = ?, updated_at = ? WHERE task_id = ?', (text, self.now(), task_id))
             self._emit(DAEMON, 'HUMAN_DECISION_RECEIVED', task_id, {'decision': text})
 
+    # ---- 세션 기록(sessions)·열린 허용 요청 -----------------------------------------
+
+    def session_start(self, session_id, role, task_id=None):
+        """세션 시작을 sessions에 기록한다(role은 main|sub). session_started 이벤트를 남긴다."""
+        if role not in ('main', 'sub'):
+            raise ValidationError('BAD_ROLE', 'role은 main|sub 중 하나여야 한다: %s' % role)
+        with self.txn():
+            self.conn.execute('INSERT INTO sessions(session_id, role, task_id, started_at) VALUES (?,?,?,?)',
+                              (session_id, role, task_id, self.now()))
+
+    def session_usage(self, session_id, *, peak_ctx_pct=None, input_tokens=None, output_tokens=None):
+        """컨텍스트 측정(6단계)이 최고 사용률·토큰 수를 갱신한다. 최고 사용률은 낮아지지 않는다."""
+        with self.txn():
+            self.conn.execute(
+                'UPDATE sessions SET peak_ctx_pct = CASE WHEN ? IS NULL THEN peak_ctx_pct WHEN peak_ctx_pct IS NULL OR ? > peak_ctx_pct THEN ? ELSE peak_ctx_pct END, '
+                'input_tokens = COALESCE(?, input_tokens), output_tokens = COALESCE(?, output_tokens) WHERE session_id = ?',
+                (peak_ctx_pct, peak_ctx_pct, peak_ctx_pct, input_tokens, output_tokens, session_id))
+
+    def session_end(self, session_id, end_reason):
+        with self.txn():
+            self.conn.execute('UPDATE sessions SET ended_at = ?, end_reason = ? WHERE session_id = ? AND ended_at IS NULL',
+                              (self.now(), str(end_reason)[:60], session_id))
+
+    def sessions(self, task_id=None, open_only=False):
+        sql, args = 'SELECT * FROM sessions WHERE 1 = 1', []
+        if task_id:
+            sql += ' AND task_id = ?'
+            args.append(task_id)
+        if open_only:
+            sql += ' AND ended_at IS NULL'
+        return [dict(r) for r in self.conn.execute(sql + ' ORDER BY started_at, session_id', args)]
+
+    def open_permissions(self):
+        """아직 결정되지 않은 허용 요청(L2 대기 중)."""
+        return [dict(r) for r in self.conn.execute("SELECT * FROM permission_requests WHERE status = 'OPEN' ORDER BY req_id")]
+
     # ---- L1 훅: 권한 요청과 일회성 허용 --------------------------------------
 
     def request_permission(self, task_id, *, action, target, reason=None):

@@ -365,7 +365,7 @@ RAW_DENY = (
     (re.compile(r'(?i)\b(?:unset|export|setx|set|declare|typeset|readonly|remove-item|ri|del)\b[^\n;&|]*?'
                 r'\b(?:HERDR_CREW_ROLE|HERDR_ENV|HFLOW_[A-Z0-9_]+)\b'), '세션 환경 변수 해제·변경', 'env_tamper'),
     (re.compile(r'(?i)SetEnvironmentVariable\s*\(\s*[\'"]?(?:HERDR_CREW_ROLE|HERDR_ENV|HFLOW_)'), '세션 환경 변수 변경', 'env_tamper'),
-    (re.compile(r'(?i)(?<![\w.-])hflow(?:\.cmd|\.exe|\.py)?\s+(?:gate|worktree|crew|install-hosts|watch)\b'), '메인 전용 hflow 명령', 'main_only'),
+    (re.compile(r'(?i)(?<![\w.-])hflow(?:\.cmd|\.exe|\.py)?\s+(?:gate|worktree|crew|install-hosts|watch|daemon|start|decide|status)\b'), '메인 전용 hflow 명령', 'main_only'),
     (re.compile(r'(?i)(?<![\w.-])hflow(?:\.cmd|\.exe|\.py)?\s+queue\s+(?:add|lease|accept|reject|requeue|cancel|permit|deny|snapshot|log)\b'),
      '메인 전용 hflow queue 명령', 'main_only'),
 )
