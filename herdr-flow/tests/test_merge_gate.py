@@ -258,7 +258,8 @@ class ScopeTest(GateCase):
         self.assertEqual(self.git('show', 'main:src/app.py'), 'print("v2")')
 
     def test_collecting_uncommitted_work_ignores_hooks_installed_in_the_repo(self):
-        hook = self.repo / '.git' / 'hooks' / 'pre-commit'
+        # prepare-commit-msg는 --no-verify로도 돈다: 수집 커밋이 훅 폴더 자체를 끄는지 본다(pre-commit은 병합 전 검사에서 돌린다)
+        hook = self.repo / '.git' / 'hooks' / 'prepare-commit-msg'
         hook.write_text('#!/bin/sh\nexit 1\n', encoding='utf-8', newline='\n')
         os.chmod(str(hook), 0o755)
         tid, path = self.started()

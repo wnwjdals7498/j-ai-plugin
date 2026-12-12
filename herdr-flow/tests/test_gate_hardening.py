@@ -12,6 +12,48 @@ from hflow.queue_ops import MAIN, sub_actor
 WORKER = 'w-1'
 
 
+class RepositoryCheckTest(GateCase):
+    """M8: 관문은 서브의 커밋과 자기 수집 커밋을 `--no-verify`로 만들 수 있으므로, 병합 전에 저장소의 pre-commit 검사를 돌린다."""
+    HOOK = '#!/bin/sh\nif git diff --cached | grep -q "^+.*FORBIDDEN-MARK"; then echo "blocked by repo check"; exit 1; fi\n'
+
+    def install(self, folder, hooks_path=None):
+        target = self.repo / folder
+        target.mkdir(parents=True, exist_ok=True)
+        hook = target / 'pre-commit'
+        hook.write_text(self.HOOK, encoding='utf-8', newline='\n')
+        hook.chmod(0o755)
+        if hooks_path:
+            self.git('config', 'core.hooksPath', hooks_path)
+
+    def worktrees(self):
+        return self.git('worktree', 'list', '--porcelain').count('hflow-check-')
+
+    def test_a_change_the_repository_check_rejects_is_not_merged(self):
+        tid, path = self.started()
+        self.work(tid, path, {'src/feature.py': 'key = "FORBIDDEN-MARK"\n'})
+        self.install('.git/hooks')  # 서브의 커밋이 훅을 거치지 않은 상황
+        old = self.tip()
+        result = self.gate().run(tid)
+        self.assertEqual((result.outcome, result.error_code), ('FAILED', 'ACCEPTANCE_FAILED'), result.details)
+        self.assertIn('blocked by repo check', '\n'.join(result.details))
+        self.assertEqual(self.tip(), old)
+        self.assertEqual(self.worktrees(), 0)
+
+    def test_a_clean_change_passes_the_check_from_a_relative_hooks_path(self):
+        tid, path = self.started()
+        self.work(tid, path, {'src/feature.py': 'f = 1\n'})
+        self.install('.myhooks', hooks_path='.myhooks')
+        self.assertEqual(self.gate().run(tid).outcome, 'DONE')
+        self.assertEqual(self.worktrees(), 0)
+
+    def test_the_check_runs_after_a_rebase_on_only_the_tasks_change(self):
+        tid, path = self.started()
+        self.work(tid, path, {'src/feature.py': 'f = 1\n'})
+        self.commit('src/other.py', 'FORBIDDEN-MARK\n', 'already on the branch')
+        self.install('.git/hooks')
+        self.assertEqual(self.gate().run(tid).outcome, 'DONE')
+
+
 class PinnedCommitTest(GateCase):
     def assertNotMerged(self, result, code, old):
         self.assertEqual((result.outcome, result.error_code), ('FAILED', code), result.details)

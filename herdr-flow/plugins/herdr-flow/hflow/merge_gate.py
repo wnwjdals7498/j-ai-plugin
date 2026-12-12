@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 from collections import namedtuple
 
@@ -360,12 +361,39 @@ class MergeGate:
                 self._verify_pinned(task, run, path, tip, head, 'rebase 뒤 재검증')
             # 병합할 해시 자체를 한 번 더 검사한다(rebase 결과 포함)
             self._reject_out_of_scope(task, run, gitutil.history_paths(path, tip, head) | gitutil.diff_paths(path, tip, head))
+            self._repository_check(task, run, path, tip, head)
             if self._fast_forward(task, run, integ, tip, head):
                 actual = sorted(gitutil.diff_paths(path, tip, head))
                 run.say('통합 브랜치 %s를 %s에서 %s로 fast-forward했다' % (integ, tip[:10], head[:10]))
                 return head, tip, actual
             run.say('통합 브랜치가 그새 움직였다. rebase부터 다시 한다(%d/%d)' % (number, rounds))
         self._fail(task, run, 'MERGE_CONFLICT', '통합 브랜치가 계속 바뀜', {'rounds': rounds})
+
+    def _repository_check(self, task, run, path, tip, head):
+        """저장소의 pre-commit 검사를 병합할 변경(tip..head)에 돌린다.
+
+        서브의 커밋과 관문의 수집 커밋은 훅을 거치지 않을 수 있고 fast-forward는 훅을 타지 않는다. 임시 worktree를 tip에 두고
+        head를 스테이지에 올려, 커밋할 때와 같은 모양으로 훅을 부른다. 훅 스크립트는 사용자 폴더에 설치된 것을 쓴다(상대
+        `core.hooksPath`여도 후보 변경의 것이 아니다). 훅이 없으면 아무것도 하지 않는다.
+        """
+        hook = gitutil.run(self.wt.main, 'rev-parse', '--git-path', 'hooks/pre-commit', check=False).stdout.strip()
+        hook = Path(self.wt.main) / hook if hook else None
+        if hook is None or not hook.is_file():
+            return
+        with tempfile.TemporaryDirectory(prefix='hflow-check-') as tmp:
+            tree = Path(tmp) / 'tree'
+            self._git(path, 'worktree', 'add', '-q', '--detach', str(tree), tip, gate=True)
+            try:
+                self._git(tree, 'read-tree', '-m', '-u', tip, head, gate=True)
+                result = gitutil.run(tree, 'hook', 'run', 'pre-commit', check=False, timeout=self.p['ACCEPTANCE_TIMEOUT'],
+                                     config=('core.hooksPath=' + hook.parent.resolve().as_posix(),))
+            finally:
+                self._git(path, 'worktree', 'remove', '--force', str(tree), gate=True, check=False)
+        if result.returncode:
+            tail = ((result.stdout or '') + (result.stderr or ''))[-LOG_TAIL:]
+            run.say('저장소 pre-commit 검사 실패(종료 코드 %s). 출력 끝부분:\n%s' % (result.returncode, tail))
+            self._fail(task, run, 'ACCEPTANCE_FAILED', '저장소 pre-commit 검사 실패', {'returncode': result.returncode})
+        run.say('저장소 pre-commit 검사 통과')
 
     def _rebase(self, task, run, path, tip):
         result = self._git(path, 'rebase', tip, gate=True, check=False)
