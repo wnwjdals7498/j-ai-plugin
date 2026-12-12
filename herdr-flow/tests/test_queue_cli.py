@@ -104,11 +104,11 @@ class MainCommandTest(CliCase):
         self.assertEqual(self.run_cli('log', 'T-001 취소: 불필요', '--task', tid)[0], 0)
         self.assertIn('T-001 취소: 불필요', self.run_cli('snapshot', '--decisions', '5')[1])
 
-    def test_cancel_notes_cascade_is_the_daemons_job(self):
+    def test_cancel_without_cascade_tells_how_to_cascade(self):
         a = self.add_task('a/**')
         self.add_task('b/**', '--deps', a)
         code, out, _ = self.run_cli('cancel', a)
-        self.assertIn('데몬이 연쇄 취소', out)
+        self.assertIn('--cascade', out)
 
     def test_permit_and_deny(self):
         tid = self.add_task()

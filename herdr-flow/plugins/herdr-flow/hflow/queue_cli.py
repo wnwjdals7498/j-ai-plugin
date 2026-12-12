@@ -79,9 +79,10 @@ def build_parser():
     p.add_argument('--size', choices=queue_ops.SIZES)
     p.add_argument('--decision', help='사람의 결정 요약·경로(NEEDS_HUMAN을 되살릴 때 필요)')
 
-    p = sub('cancel', '작업 취소(메인). 후속 작업의 연쇄 취소는 데몬이 한다')
+    p = sub('cancel', '작업 취소(메인). --cascade면 후속 PENDING도 함께 취소')
     p.add_argument('task_id')
     p.add_argument('--reason')
+    p.add_argument('--cascade', action='store_true', help='후속 PENDING 작업도 취소(설계서 4.5)')
 
     p = sub('permit', '권한 요청 일회성 허용(메인)')
     p.add_argument('req_id')
@@ -237,11 +238,15 @@ def run(queue, args, role, env):
                              acceptance=args.acceptance, size=args.size, decision=args.decision, actor=actor)
         return task, _task_text(task)
     if cmd == 'cancel':
-        task = queue.cancel(args.task_id, reason=args.reason, actor=actor)
-        note = ''
+        task = queue.cancel(args.task_id, reason=args.reason, cascade=args.cascade, actor=actor)
+        notes = []
+        if task['cascaded']:
+            notes.append('후속 연쇄 취소 %d건: %s' % (len(task['cascaded']), ', '.join(task['cascaded'])))
+        if task['skipped']:
+            notes.append('취소하지 못한 후속: ' + ', '.join('%s(%s)' % (d['task_id'], d['status']) for d in task['skipped']))
         if task['dependents']:
-            note = '(후속 %d건은 데몬이 연쇄 취소한다. 그때까지 BLOCKED(선행 실패))' % len(task['dependents'])
-        return task, _task_text(task, note)
+            notes.append('후속 %d건이 PENDING으로 남아 BLOCKED(선행 실패)다. 함께 취소하려면 --cascade' % len(task['dependents']))
+        return task, _task_text(task, '(%s)' % '; '.join(notes) if notes else '')
     if cmd == 'permit':
         grant = queue.permit(args.req_id, scope=scope_list(args.scope), once=args.once, actor=actor)
         return grant, '%s 허용(1회, %s까지) 범위=%s' % (grant['req_id'], grant['expires_at'], ', '.join(grant['scope']))

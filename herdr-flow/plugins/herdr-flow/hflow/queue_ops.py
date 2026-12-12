@@ -693,14 +693,30 @@ class Queue:
             self._emit(actor, 'requeue', task_id, {'from': task['status'], 'edited': sorted(k for k in ('spec_path', 'target_scope', 'size_budget', 'acceptance', 'human_decision') if k in fields)})
             return result
 
-    def cancel(self, task_id, *, reason=None, actor=MAIN):
-        """한 건만 취소한다. 후속 작업의 연쇄 취소는 데몬이 `cancel_cascade`로 한다."""
+    def cancel(self, task_id, *, reason=None, cascade=False, actor=MAIN):
+        """작업을 취소한다. `cascade`면 후속 PENDING도 함께 취소한다(설계서 4.5·8.2).
+
+        연쇄는 한 트랜잭션이라 하나라도 거부되면 전부 되돌아간다. 취소할 수 없는 후속(진행 중 등)은 건드리지 않고
+        `skipped`로 알린다. 데몬은 `DaemonQueue.cancel_cascade`로도 같은 일을 한다.
+        """
         extra = {}
         if reason:
             extra['reason'] = self._text(reason, 'reason', self.params['DECISION_MAX'])
-        result = self.move(task_id, 'CANCELLED', actor, None, extra)
-        result['dependents'] = [d for d in self.dependents(task_id) if d['status'] == 'PENDING']
-        return result
+        with self.txn():
+            result = self.move(task_id, 'CANCELLED', actor, None, extra)
+            cascaded, skipped = [], []
+            if cascade:
+                for dep in self.dependents(task_id):
+                    if dep['status'] == 'PENDING':
+                        self.move(dep['task_id'], 'CANCELLED', actor, None,
+                                  {'cascade_from': task_id, 'reason': extra.get('reason') or '선행 작업 취소'})
+                        cascaded.append(dep['task_id'])
+                    else:
+                        skipped.append(dep)
+            result['cascaded'] = cascaded
+            result['skipped'] = skipped
+            result['dependents'] = [d for d in self.dependents(task_id) if d['status'] == 'PENDING']
+            return result
 
     # ---- 일회성 허용 요청(메인) ---------------------------------------------
 

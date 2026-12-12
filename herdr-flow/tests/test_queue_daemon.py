@@ -327,11 +327,10 @@ class CliSurfaceTest(unittest.TestCase):
         for name in ('lease', 'done', 'reclaim', 'settle', 'cascade', 'claim', 'extend'):
             self.assertNotIn(name, names)
 
-    def test_cli_cancel_has_no_cascade_flag_and_fail_has_no_daemon_codes(self):
+    def test_cli_fail_has_no_daemon_codes(self):
         parser = queue_cli.build_parser()
-        for argv in (['cancel', 'T-001', '--cascade'], ['fail', 'T-001', '--code', 'TIMEOUT', '--summary', 'x']):
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                parser.parse_args(argv)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(['fail', 'T-001', '--code', 'TIMEOUT', '--summary', 'x'])
 
 
 if __name__ == '__main__':
