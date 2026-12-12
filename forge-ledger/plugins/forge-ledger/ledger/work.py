@@ -11,7 +11,17 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Optional, Union, cast
 
-from ledger.adapters import ItemChange, ItemRef, ProjectInfo, StateKind, WorkTracker
+from ledger.adapters import (
+    ActiveItem,
+    Blocker,
+    Comment,
+    DocWatch,
+    ItemChange,
+    ItemRef,
+    ProjectInfo,
+    StateKind,
+    WorkTracker,
+)
 from ledger.errors import ServiceError, WorkError as WorkError
 from ledger.flows import Repo
 from ledger.migrate import parse_comment_time
@@ -29,7 +39,13 @@ _END_MODES: dict[str, tuple[str, tuple[str, ...]]] = {
     "skip": ("Skipped", ("reason",)),
 }
 _STATUS_LABELS = frozenset(label for _, label in STATUS_MAP.values() if label)
-_RECORD_RE = re.compile(r"\[(착수 취소|착수|인계|검증|종료)\] (.*)")
+# `[진행]`은 `doc put --work`가 남기는 문서 수정 하트비트다. 점유를 늘리지만 `[인계]`를 가리지 않는다.
+_RECORD_RE = re.compile(r"\[(착수 취소|착수|인계|진행|검증|종료)\] (.*)")
+# `doc freeze`가 남기는 `[문서] <urlId>@<revision> id=<uuid> sha256=<12자>`. 점유·종료 판정과 무관해 따로 읽는다.
+_DOC_PIN_RE = re.compile(r"\[문서\] ([A-Za-z0-9]{10,15})@([1-9][0-9]*) id=\S+ sha256=([0-9a-f]{12})")
+# `next`가 관계 API를 부르는 최대 후보 수. 항목마다 서버를 1회 부르므로 위에서부터 이 수만큼만 확인한다.
+RELATION_LOOKUPS = 3
+_PRIORITY_RANK = {"urgent": 0, "high": 1, "medium": 2, "low": 3}
 _VERIFY_HEAD_RE = re.compile(r"head=([0-9a-f]+) ")
 # `[착수 취소]`와 `[종료]` 첫 줄 끝에 붙는, 대상 착수 댓글의 id
 _REF_RE = re.compile(r" ref=(\S+)$")
@@ -39,7 +55,7 @@ _REF_RE = re.compile(r" ref=(\S+)$")
 class _Record:
     """작업 댓글 하나. `at`은 서버가 정한 작성 시각이라 컴퓨터마다 시계가 달라도 순서가 같다."""
 
-    kind: str  # 착수 | 착수 취소 | 인계 | 검증 | 종료
+    kind: str  # 착수 | 착수 취소 | 인계 | 진행 | 검증 | 종료
     detail: str  # 첫 줄에서 `[종류] ` 뒤의 글
     at: datetime
     comment_id: str
@@ -67,8 +83,12 @@ class _Record:
 
 def _records(t: WorkTracker, item: ItemRef) -> list[_Record]:
     """작업 댓글을 작성 시각순으로. 서버가 돌려주는 순서는 믿지 않는다."""
+    return _records_of(t.list_comments(item))
+
+
+def _records_of(comments: list[Comment]) -> list[_Record]:
     records = []
-    for comment in t.list_comments(item):
+    for comment in comments:
         parsed = _RECORD_RE.fullmatch(next((line.strip() for line in comment.lines if line.strip()), ""))
         if parsed:
             records.append(
@@ -81,6 +101,98 @@ def _records(t: WorkTracker, item: ItemRef) -> list[_Record]:
                 )
             )
     return sorted(records, key=lambda r: (r.at, r.comment_id))
+
+
+@dataclass(frozen=True)
+class DocPin:
+    """작업에 고정된 문서 판. `sha12`는 정규화 본문 sha256의 앞 12자다."""
+
+    url_id: str
+    revision: int
+    sha12: str
+
+
+def _pins(comments: list[Comment]) -> list[DocPin]:
+    """`[문서]` 댓글에서 문서마다 가장 최근에 고정한 판. 서버가 돌려주는 순서는 믿지 않는다."""
+    found: dict[str, tuple[tuple[datetime, str], DocPin]] = {}
+    for comment in comments:
+        parsed = _DOC_PIN_RE.fullmatch(next((line.strip() for line in comment.lines if line.strip()), ""))
+        if parsed is None:
+            continue
+        order = (parse_comment_time(comment.created_at), comment.id)
+        pin = DocPin(parsed.group(1), int(parsed.group(2)), parsed.group(3))
+        if pin.url_id not in found or order >= found[pin.url_id][0]:
+            found[pin.url_id] = (order, pin)
+    return [pin for _, pin in found.values()]
+
+
+def _changed_docs(docs: DocWatch, pins: list[DocPin]) -> tuple[dict[str, int], list[str]]:
+    """고정 판보다 본문이 달라진 최신 문서 {urlId: 최신 revision}과 확인 실패 문서.
+
+    최신 revision이 더 크고 본문 sha256도 다를 때만 바뀐 것이다. 제목 변경 등으로 revision만 오르면 본문이 같으므로
+    "내용 변경 없음"으로 통과한다.
+    """
+    changed: dict[str, int] = {}
+    failed: list[str] = []
+    for pin in pins:
+        try:
+            revision, sha = docs.latest(pin.url_id)
+        except ServiceError:
+            failed.append(pin.url_id)
+            continue
+        if revision > pin.revision and not sha.startswith(pin.sha12):
+            changed[pin.url_id] = revision
+    return changed, failed
+
+
+def _doc_warnings(docs: Optional[DocWatch], pins: list[DocPin]) -> tuple[list[str], frozenset[str]]:
+    """D8: 고정한 문서 본문이 바뀌었으면 알린다. 막지는 않는다. 두 번째 값은 조회하지 못한 문서다."""
+    if docs is None or not pins:
+        return [], frozenset()
+    changed, failed = _changed_docs(docs, pins)
+    by_id = {pin.url_id: pin for pin in pins}
+    lines = [
+        f"경고: 고정 문서 변경됨: {url_id}@{by_id[url_id].revision} → 최신 @{revision}"
+        for url_id, revision in changed.items()
+    ]
+    lines.extend(f"경고: 고정 문서를 확인하지 못함: {url_id}" for url_id in failed)
+    return lines, frozenset(failed)
+
+
+def _stamp_warnings(
+    docs: Optional[DocWatch], pins: list[DocPin], head: str, code: str, skip: frozenset[str] = frozenset()
+) -> list[str]:
+    """10단계 `doc stamp`가 빠진 고정 문서를 알린다. 막지는 않는다. `skip`은 이미 조회에 실패한 문서다."""
+    if docs is None or not pins or not head:
+        return []
+    lines = []
+    for pin in pins:
+        if pin.url_id in skip:
+            continue
+        try:
+            stamped = docs.has_stamp(pin.url_id, head, code)
+        except ServiceError:
+            lines.append(f"경고: 문서 반영 기록을 확인하지 못함: {pin.url_id}")
+            continue
+        if not stamped:
+            lines.append(
+                f"경고: 문서 반영 기록 없음: {pin.url_id} — ledger doc stamp {pin.url_id} --commit {head[:7]} --work {code}"
+            )
+    return lines
+
+
+def _with_warnings(message: str, warnings: list[str]) -> str:
+    return "\n".join([message, *warnings])
+
+
+def _unfinished(blockers: tuple[Blocker, ...]) -> list[Blocker]:
+    return [b for b in blockers if b.state not in ("completed", "canceled")]
+
+
+def _relation_blockers(t: WorkTracker, item: ItemRef) -> tuple[Blocker, ...]:
+    """관계 API 선행. 옛 트래커 객체에 없으면 빈 튜플이다."""
+    fetch = getattr(t, "relation_blockers", None)
+    return cast(tuple[Blocker, ...], fetch(item)) if fetch is not None else ()
 
 
 def _canceled(records: list[_Record]) -> set[str]:
@@ -135,7 +247,9 @@ def _require_free(item: ItemRef, records: list[_Record], me: str, now: datetime,
         return
     owner = ", ".join(assignees)
     active = _active(records)
-    if not active:
+    # 하트비트(`[진행]`·`[인계]`·`[검증]`)는 유효한 `[착수]`가 있을 때만 점유를 늘린다. `[종료]` 뒤에 남은
+    # 하트비트만으로는 점유 중이 아니다.
+    if not any(record.kind == "착수" for record in active):
         if any(record.kind == "종료" for record in records) or take:
             return
         raise WorkError(f"점유 중: {owner} 작업 기록 없음 (--take로 넘겨받을 수 있음)")
@@ -162,6 +276,22 @@ def _earlier_start(records: list[_Record], mine_id: str, host: str) -> Optional[
     return None
 
 
+def _blocker_warnings(t: WorkTracker, item: ItemRef) -> list[str]:
+    """착수한 작업의 선행(본문 `차단:` 줄 + 관계 API)이 끝나지 않았으면 알린다. 막지는 않는다."""
+    fetch = getattr(t, "item_blockers", None)
+    if fetch is None:
+        return []
+    try:
+        blockers = fetch(item)
+    except ServiceError:
+        return ["경고: 선행 작업을 확인하지 못함"]
+    pending = _unfinished(blockers or ())
+    if not pending:
+        return []
+    names = ", ".join(f"{b.ref}({b.state or '상태 불명'})" for b in pending)
+    return [f"경고: 선행 작업이 끝나지 않음: {names}"]
+
+
 def start(t: WorkTracker, code: str, host: str, now: datetime, take: bool = False) -> str:
     """착수를 기록하고 담당자를 나로, 상태를 started로 바꾼다.
 
@@ -182,20 +312,44 @@ def start(t: WorkTracker, code: str, host: str, now: datetime, take: bool = Fals
         raise WorkError(f"착수 취소: {rival.host}의 착수({_minutes(rival.at, now)}분 전)가 먼저이거나 같은 시각임")
     wanted = STATUS_MAP["In Progress"][1]
     t.apply_change(item, ItemChange(state, (wanted,) if wanted else (), tuple(sorted(_STATUS_LABELS)), (me,)))
-    return f"착수: {code} ({host})"
+    return _with_warnings(f"착수: {code} ({host})", _blocker_warnings(t, item))
 
 
 # --- 인계·검증·종료 ---
 
 
-def note(t: WorkTracker, code: str, did: str, next_: str, now: datetime) -> str:
-    """인계 메모를 남긴다. 기록 시각은 댓글의 작성 시각이라 `now`는 본문에 넣지 않는다."""
+@dataclass(frozen=True)
+class GitState:
+    """인계 시점의 작업 브랜치 상태. `pushed`는 로컬 HEAD가 원격에 올라갔는가이고, 확인하지 못했으면 `None`이다."""
+
+    branch: str
+    head: str
+    pushed: Optional[bool]
+
+
+def note(t: WorkTracker, code: str, did: str, next_: str, now: datetime, git: Optional[GitState] = None) -> str:
+    """인계 메모를 남긴다. 기록 시각은 댓글의 작성 시각이라 `now`는 본문에 넣지 않는다.
+
+    `git`이 있으면 둘째 줄에 `branch=<브랜치> head=<7자> pushed=<yes|no|unknown>`을 적는다. 첫 줄은 그대로라 옛
+    플러그인도 같은 인계로 읽는다. push하지 않았거나 확인하지 못했으면 경고한다.
+    """
     values = {"did": _line("did", did), "next": _line("next", next_)}
     for name, value in values.items():
         if len(value) > NOTE_MAX_CHARS:
             raise WorkError(f"{name}은(는) {NOTE_MAX_CHARS}자 이하여야 함: {len(value)}자")
+    lines = [f"[인계] did: {values['did']} / next: {values['next']}"]
+    if git is not None:
+        short = _line("head", git.head)[:7]
+        pushed = "unknown" if git.pushed is None else "yes" if git.pushed else "no"
+        lines.append(f"branch={_line('branch', git.branch)} head={short} pushed={pushed}")
     item = t.find_item(code)
-    _post(t, item, f"[인계] did: {values['did']} / next: {values['next']}")
+    _post(t, item, *lines)
+    if git is not None and git.pushed is None:
+        warning = "경고: push 여부를 확인하지 못함. 다른 컴퓨터가 이어받으려면 push했는지 확인하세요"
+        return _with_warnings(f"인계 기록: {code}", [warning])
+    if git is not None and not git.pushed:
+        warning = f"경고: 미푸시 인계: 로컬 {git.head[:7]}이(가) 원격 추적 브랜치에 없음. 다른 컴퓨터가 이어받으려면 push하세요"
+        return _with_warnings(f"인계 기록: {code}", [warning])
     return f"인계 기록: {code}"
 
 
@@ -207,15 +361,22 @@ def verify(
     head: str,
     now: datetime,
     limits: Optional[str] = None,
+    docs: Optional[DocWatch] = None,
 ) -> str:
-    """검증 결과를 남긴다. `limits`(검증이 확인하지 못한 범위)는 둘째 줄이 된다."""
+    """검증 결과를 남긴다. `limits`(검증이 확인하지 못한 범위)는 둘째 줄이 된다.
+
+    `docs`가 있으면 작업에 고정된 문서의 본문이 바뀌었는지 확인해 경고한다.
+    """
     short = _line("head", head)[:7]
     lines = [f"[검증] head={short} exit={exit_code} cmd={_line('cmd', cmd)}"]
     if limits:
         lines.append(f"한계: {_line('limits', limits)}")
     item = t.find_item(code)
     _post(t, item, *lines)
-    return f"검증 기록: {code} head={short} exit={exit_code}"
+    message = f"검증 기록: {code} head={short} exit={exit_code}"
+    if docs is None:
+        return message
+    return _with_warnings(message, _doc_warnings(docs, _pins(t.list_comments(item)))[0])
 
 
 def _is_verified(records: list[_Record], head: str) -> bool:
@@ -286,6 +447,7 @@ def end(
     reason: Optional[str] = None,
     *,
     host: Optional[str] = None,
+    docs: Optional[DocWatch] = None,
 ) -> str:
     """작업을 끝낸다. `done`은 현재 HEAD의 검증 기록이 없으면 `unverified`(사유)가 필요하다.
 
@@ -296,6 +458,8 @@ def end(
     아무것도 바꾸지 않고 성공하며, 방식이 다르면 거부한다.
     그 밖에 이미 목표 상태면 댓글만 쓴다. 내 착수 뒤에 다른 컴퓨터가 착수했으면 거부한다.
     `host`를 주지 않으면 이 컴퓨터의 짧은 이름이다.
+
+    `docs`가 있으면 성공한 뒤 고정 문서의 본문 변경(D8)과, `done`일 때 10단계 `doc stamp` 누락을 경고한다.
     """
     if mode not in _END_MODES:
         raise WorkError(f"알 수 없는 종료 방식: {mode}")
@@ -312,7 +476,8 @@ def end(
     require_clean(f"[종료] {detail}")  # 기록하지 못할 내용이면 상태도 바꾸지 않는다.
 
     item = t.find_item(code)
-    records = _records(t, item)
+    comments = t.list_comments(item)
+    records = _records_of(comments)
     me = t.current_user_id()
     mine = _current_start(records, me, host)
     _require_not_superseded(records, me, host, mine, detail)
@@ -338,7 +503,14 @@ def end(
         _post(t, item, line)
     except ServiceError as exc:
         raise WorkError(f"상태는 바꿨지만 [종료] 댓글을 남기지 못함. end를 다시 실행하세요: {exc}") from exc
-    return f"종료: {code} ({mode})"
+    message = f"종료: {code} ({mode})"
+    if docs is None:
+        return message
+    pins = _pins(comments)
+    warnings, failed = _doc_warnings(docs, pins)
+    if mode == "done":
+        warnings.extend(_stamp_warnings(docs, pins, head, code, failed))
+    return _with_warnings(message, warnings)
 
 
 def fact_add(repo: Repo, text: str, ref: str, today: date) -> str:
@@ -346,35 +518,72 @@ def fact_add(repo: Repo, text: str, ref: str, today: date) -> str:
     return RepoLedgerStore(repo.root).add_fact(text, ref, today)
 
 
+def _priority_suffix(item: ActiveItem) -> str:
+    return f" · 우선순위: {item.priority}" if item.priority in _PRIORITY_RANK else ""
+
+
 def render_next(
-    t: WorkTracker, project: ProjectInfo, repo: Union[RecordStore, Repo], now: datetime, *, limit: int = 1500
+    t: WorkTracker,
+    project: ProjectInfo,
+    repo: Union[RecordStore, Repo],
+    now: datetime,
+    *,
+    limit: int = 1500,
+    docs: Optional[DocWatch] = None,
 ) -> str:
-    """점유와 착수 가능 항목, 최근 결정과 사실을 제한된 길이로 표시한다."""
+    """점유와 착수 가능 항목, 최근 결정과 사실을 제한된 길이로 표시한다.
+
+    착수 가능 항목은 우선순위(urgent → low → none) 순이다. 선행은 본문 `차단:` 줄로 먼저 거르고, 남은 위쪽
+    `RELATION_LOOKUPS`건만 관계 API로 다시 확인한다(항목마다 서버를 1회 부른다). 점유 중인 항목에 고정된 문서가
+    있으면 `docs`로 본문 변경(D8)을 알린다.
+    """
     sections: list[list[str]] = [[], [], [], []]
-    for item in t.list_active_items(project):
+    active_items = t.list_active_items(project)
+    for item in active_items:
+        if item.kind != "started":
+            continue
         ref = item.ref
         title = f"{ref.code} {ref.title}"
-        if item.kind == "started":
-            records = _records(t, ref)
-            active = _active(records)
-            latest_by_host = [
-                _latest_start([r for r in _starts(records) if (r.host, r.actor) == pair])
-                for pair in {(r.host, r.actor) for r in _starts(records)}
-            ]
-            latest = _latest_start([r for r in latest_by_host if r is not None and r in active])
-            notes = [r for r in active if r.kind == "인계" and (latest is None or r.at >= latest.at)]
-            owner = ", ".join(ref.assignee_ids) or "없음"
-            handoff = notes[-1].detail if notes else "없음"
-            sections[0].append(f"- {title} · 담당: {owner} · 인계: {handoff}")
-        elif item.kind == "unstarted":
-            blocked = (
-                "blocked" in item.labels
-                if item.blockers is None
-                else not item.blockers or any(b.state not in ("completed", "canceled") for b in item.blockers)
+        comments = t.list_comments(ref)
+        records = _records_of(comments)
+        active = _active(records)
+        latest_by_host = [
+            _latest_start([r for r in _starts(records) if (r.host, r.actor) == pair])
+            for pair in {(r.host, r.actor) for r in _starts(records)}
+        ]
+        latest = _latest_start([r for r in latest_by_host if r is not None and r in active])
+        notes = [r for r in active if r.kind == "인계" and (latest is None or r.at >= latest.at)]
+        owner = ", ".join(ref.assignee_ids) or "없음"
+        handoff = notes[-1].detail if notes else "없음"
+        line = f"- {title}{_priority_suffix(item)} · 담당: {owner} · 인계: {handoff}"
+        pins = _pins(comments)
+        if pins:
+            changed, failed = _changed_docs(docs, pins) if docs is not None else ({}, [])
+            shown = ", ".join(
+                f"{pin.url_id}@{pin.revision}"
+                + (f"(변경됨 → @{changed[pin.url_id]})" if pin.url_id in changed else "")
+                + ("(확인 실패)" if pin.url_id in failed else "")
+                for pin in pins
             )
-            if "paused" in item.labels or blocked or item.has_children:
+            line += f" · 문서: {shown}"
+        sections[0].append(line)
+    unstarted = [item for item in active_items if item.kind == "unstarted"]
+    unstarted.sort(key=lambda item: _PRIORITY_RANK.get(item.priority, len(_PRIORITY_RANK)))
+    looked_up = 0
+    for item in unstarted:
+        ref = item.ref
+        blocked = (
+            "blocked" in item.labels
+            if item.blockers is None
+            else not item.blockers or any(b.state not in ("completed", "canceled") for b in item.blockers)
+        )
+        if "paused" in item.labels or blocked or item.has_children:
+            continue
+        if looked_up < RELATION_LOOKUPS:
+            looked_up += 1
+            if _unfinished(_relation_blockers(t, ref)):
                 continue
-            sections[1].append(f"- {title}")
+        sections[1].append(f"- {ref.code} {ref.title}{_priority_suffix(item)}")
     store: RecordStore = RepoLedgerStore(repo.root) if isinstance(repo, Repo) else repo
     decisions = store.recent_decisions(3)
     facts = store.recent_facts(3)

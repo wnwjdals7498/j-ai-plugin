@@ -151,6 +151,7 @@ class ActiveItem:
     labels: tuple[str, ...]
     has_children: bool
     blockers: Optional[tuple[Blocker, ...]]
+    priority: str = "none"  # urgent | high | medium | low | none
 
 
 @dataclass(frozen=True)
@@ -261,6 +262,28 @@ class WorkTracker(Protocol):
     def add_comment(self, item: ItemRef, lines: Sequence[str]) -> str: ...
     def resolve_state(self, project_id: str, kind: StateKind) -> StateRef: ...
     def apply_change(self, item: ItemRef, change: ItemChange) -> None: ...
+    def relation_blockers(self, item: ItemRef) -> tuple[Blocker, ...]:
+        """관계 API가 알려 주는 선행 작업. 한 항목마다 서버를 1회 부르므로 단일 작업에만 쓴다.
+
+        관계를 지원하지 않거나 조회에 실패하면 빈 튜플이다(본문의 `차단:` 줄만으로 판정한다).
+        """
+        ...
+
+    def item_blockers(self, item: ItemRef) -> Optional[tuple[Blocker, ...]]:
+        """본문의 `차단:` 줄과 관계 API의 선행을 합친 한 항목의 선행. 둘 다 정보가 없으면 `None`이다."""
+        ...
+
+
+class DocWatch(Protocol):
+    """작업에 고정된 문서의 현재 버전을 읽는 규격(읽기 전용). 실패하면 `ServiceError`다."""
+
+    def latest(self, doc_id: str) -> tuple[int, str]:
+        """문서의 최신 (revision, 정규화 sha256 전체)."""
+        ...
+
+    def has_stamp(self, doc_id: str, commit: str, work_code: str) -> bool:
+        """문서에 이 커밋·작업의 `[반영]` 기록이 있는가."""
+        ...
 
 
 def is_valid_commit_ref(sha: str) -> bool:

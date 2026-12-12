@@ -730,6 +730,17 @@ class MakeOutlineTest(unittest.TestCase):
             with self.assertRaises(OutlineError):
                 make_outline(settings, {**env, "FORGE_LEDGER_OUTLINE_PLAINTEXT_HOSTS": "198.51.100.1"})
 
+    def test_doc_watch_follows_the_docs_setting_and_the_same_plaintext_guard(self) -> None:
+        from ledger.factory import OutlineDocWatch, make_doc_watch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {"FORGE_LEDGER_OUTLINE_URL": _PUBLIC_HTTP, "FORGE_LEDGER_OUTLINE_TOKEN": TOKEN}
+            settings, env = self._settings(Path(tmp), "", base)
+            with self.assertRaises(OutlineError):  # 평문 주소는 허용 목록 없이는 거부된다
+                make_doc_watch(settings, env)
+            watch = make_doc_watch(settings, {**env, "FORGE_LEDGER_OUTLINE_PLAINTEXT_HOSTS": "203.0.113.9"})
+            self.assertIsInstance(watch, OutlineDocWatch)
+
     def test_profile_connection_supplies_address_token_and_allow_list(self) -> None:
         profile = ProfileSettingsTest._PROFILE.replace(
             "https://outline.example.com", "http://wiki.internal.example.com:3000"
