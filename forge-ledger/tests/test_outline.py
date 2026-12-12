@@ -3,9 +3,12 @@ from __future__ import annotations
 import io
 import tempfile
 import unittest
+import urllib.error
+from types import SimpleNamespace
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any, Optional
+from unittest.mock import patch
 
 from ledger.cli import main
 from ledger.config import load_config_text, load_settings_config_text, render_config
@@ -19,6 +22,7 @@ from ledger.errors import (
     redact_connection_error,
 )
 from ledger.miniyaml import MiniYamlError
+from ledger.factory import make_outline
 from ledger.outline import OutlineClient, normalize_text, text_sha256
 from ledger.outline_documents import TOP_KINDS, TOP_TITLES, OutlineDocuments, marker
 from ledger.profiles import Connection, load_profiles
@@ -83,14 +87,67 @@ class PlaintextGuardTest(unittest.TestCase):
         with self.assertRaises(OutlineError):
             OutlineClient("https://example.com", " ", opener=FakeOpener(FakeOutline()))
 
-    def test_redirect_is_not_followed(self) -> None:
-        fake = FakeOutline(redirect=True)
-        server = FakeOutlineServer(fake)
-        self.addCleanup(server.close)
-        client = OutlineClient(server.base_url, TOKEN, sleep=lambda s: None)
-        with self.assertRaises(OutlineError):
+    def test_redirects_are_never_followed(self) -> None:
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                target = FakeOutline()
+                target_server = FakeOutlineServer(target)
+                self.addCleanup(target_server.close)
+                source = FakeOutline(redirect=status, redirect_to=target_server.base_url + "/api/auth.info")
+                source_server = FakeOutlineServer(source)
+                self.addCleanup(source_server.close)
+                client = OutlineClient(source_server.base_url, TOKEN, sleep=lambda s: None)
+                with self.assertRaises(OutlineError) as ctx:
+                    client.auth_info()
+                self.assertNotIsInstance(ctx.exception, OutlineUnavailable)
+                self.assertIn(f"HTTP {status}", str(ctx.exception))
+                self.assertEqual(len(source.requests), 1)
+                self.assertEqual(target.requests, [])  # 대상 서버에는 요청이 한 번도 가지 않았다
+
+    def test_address_shape_is_validated(self) -> None:
+        bad = (
+            "http://@127.0.0.1:3000",
+            "http://:@127.0.0.1:3000",
+            "https://@wiki.example.com",
+            "http://127.0.0.1:3000?a=b",
+            "http://127.0.0.1:3000#x",
+            "http://127.0.0.1:abc",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1@203.0.113.9",
+            "http://127.0.0.1 .example.com",
+        )
+        for url in bad:
+            with self.subTest(url=url), self.assertRaises(OutlineError):
+                OutlineClient(url, TOKEN, allow_plaintext_hosts=["203.0.113.9"], opener=FakeOpener(FakeOutline()))
+
+    def test_ipv6_and_case_normalization_in_allow_list(self) -> None:
+        opener = FakeOpener(FakeOutline())
+        for entry in ("[2001:db8::1]", "2001:db8::1", "[2001:0db8::1]:3000", "[2001:db8::1]:3000"):
+            OutlineClient("http://[2001:db8::1]:3000", TOKEN, allow_plaintext_hosts=[entry], opener=opener)
+        OutlineClient("http://[2001:0DB8::1]:3000", TOKEN, allow_plaintext_hosts=["[2001:db8::1]"], opener=opener)
+        OutlineClient("http://WIKI.Example.COM:3000", TOKEN, allow_plaintext_hosts=["wiki.example.com"], opener=opener)
+        OutlineClient("http://[0:0:0:0:0:0:0:1]:3000", TOKEN, opener=opener)  # 루프백은 표기와 상관없이 허용
+        for entry in ("[2001:db8::2]", "[2001:db8::1]:3001", "wiki.example.com"):
+            with self.subTest(entry=entry), self.assertRaises(OutlineError):
+                OutlineClient("http://[2001:db8::1]:3000", TOKEN, allow_plaintext_hosts=[entry], opener=opener)
+
+    def test_token_with_control_or_non_ascii_characters_is_refused_without_echo(self) -> None:
+        for token in (TOKEN + "\nX-Inject: 1", TOKEN + "한글", TOKEN + " x", TOKEN + "\x7f"):
+            with self.subTest(token=repr(token)), self.assertRaises(OutlineError) as ctx:
+                OutlineClient("https://wiki.example.com", token, opener=FakeOpener(FakeOutline()))
+            self.assertNotIn("ol_api_", str(ctx.exception))
+
+    def test_value_error_from_the_transport_hides_the_token(self) -> None:
+        class Broken:
+            def open(self, req: Any, timeout: float = 0.0) -> Any:
+                raise ValueError(f"Invalid header value {TOKEN!r}")
+
+        client = OutlineClient("https://wiki.example.com", TOKEN, opener=Broken())
+        with self.assertRaises(OutlineError) as ctx:
             client.auth_info()
-        self.assertEqual(len(fake.requests), 1)
+        self.assertNotIn(TOKEN, str(ctx.exception))
+        self.assertNotIn("ol_api_", str(ctx.exception))
 
 
 class ClientTest(unittest.TestCase):
@@ -138,6 +195,51 @@ class ClientTest(unittest.TestCase):
             _client(fake2).create_document(COLLECTION_ID, "제목", "본문")
         self.assertEqual(len(fake2.calls("documents.create")), 1)
         self.assertEqual(fake2.docs, {})
+
+    def test_write_connection_errors_are_not_retried(self) -> None:
+        class Down:
+            def __init__(self, error: Exception) -> None:
+                self.error, self.opened = error, 0
+
+            def open(self, req: Any, timeout: float = 0.0) -> Any:
+                self.opened += 1
+                raise self.error
+
+        for error in (urllib.error.URLError("refused"), TimeoutError("slow")):
+            with self.subTest(error=type(error).__name__):
+                sleeps: list[float] = []
+                down = Down(error)
+                client = OutlineClient("https://wiki.example.com", TOKEN, opener=down, sleep=sleeps.append)
+                with self.assertRaises(OutlineUnavailable):
+                    client.create_document(COLLECTION_ID, "제목", "본문")
+                self.assertEqual((down.opened, sleeps), (1, []))
+                with self.assertRaises(OutlineUnavailable):
+                    client.create_comment("id", "본문")
+                self.assertEqual((down.opened, sleeps), (2, []))
+                with self.assertRaises(OutlineUnavailable):  # 읽기는 재시도한다
+                    client.auth_info()
+                self.assertEqual((down.opened, sleeps), (6, [1.0, 2.0, 4.0]))
+
+    def test_comment_creation_uses_the_create_limiter(self) -> None:
+        class Counting:
+            acquired = 0
+
+            def acquire(self) -> None:
+                self.acquired += 1
+
+        fake = FakeOutline()
+        doc = fake.add_doc("문서", "본문")
+        client = _client(fake)
+        counter = Counting()
+        client._create_limiter = counter
+        client.create_comment(doc["id"], "텍스트")
+        client.auth_info()
+        self.assertEqual(counter.acquired, 1)
+
+    def test_collection_without_id_is_an_error(self) -> None:
+        fake = FakeOutline(collections_override=[{"name": COLLECTION_NAME}])
+        with self.assertRaises(OutlineError):
+            _client(fake).find_collection(COLLECTION_NAME)
 
     def test_lists_every_page(self) -> None:
         fake = FakeOutline()
@@ -266,15 +368,55 @@ class PutTest(unittest.TestCase):
             self.docs.put(self.raw["urlId"], "덮어쓰기", self.raw["revision"] - 1, self.sha)
         self.assertEqual(self.raw["text"], "첫 본문\n\n둘째 문단")
 
-    def test_overwrite_after_save_is_reported(self) -> None:
+    def test_overwrite_after_save_is_a_conflict_exit_3(self) -> None:
         def clobber(doc: dict[str, Any]) -> None:
             doc["text"] = "다른 편집기의 내용"
             doc["revision"] += 1
 
         self.fake.on_reread = clobber
-        with self.assertRaises(OutlineError) as ctx:
+        with self.assertRaises(OutlineConflict) as ctx:
             self.docs.put(self.raw["urlId"], "내 본문", self.raw["revision"], self.sha)
-        self.assertIn("다시 읽은 본문", str(ctx.exception))
+        self.assertIn("저장 직후", str(ctx.exception))
+
+    def test_overwrite_with_same_revision_is_a_conflict(self) -> None:
+        def clobber(doc: dict[str, Any]) -> None:
+            doc["text"] = "리비전은 그대로인 다른 내용"
+
+        self.fake.on_reread = clobber
+        with self.assertRaises(OutlineConflict):
+            self.docs.put(self.raw["urlId"], "첫 본문\n\n셋째 문단", self.raw["revision"], self.sha)
+
+    def test_whitespace_only_overwrite_is_a_conflict(self) -> None:
+        code = "if a:\n    run()\n"
+        self.fake.docs[self.raw["id"]]["text"] = code
+        sha = text_sha256(code)
+
+        def flatten(doc: dict[str, Any]) -> None:
+            doc["text"] = "if a:\nrun()\n"  # 들여쓰기만 깨뜨림
+            doc["revision"] += 1
+
+        self.fake.on_reread = flatten
+        with self.assertRaises(OutlineConflict):
+            self.docs.put(self.raw["urlId"], code, self.raw["revision"], sha)
+
+    def test_reformat_plus_title_bump_is_not_a_conflict(self) -> None:
+        def reformat(doc: dict[str, Any]) -> None:
+            doc["text"] = doc["text"].replace("* ", "- ")
+
+        def bump(doc: dict[str, Any]) -> None:
+            doc["revision"] += 1  # 본문은 saved와 같고 제목 변경 등으로 revision만 오름
+
+        self.fake.on_update = reformat
+        self.fake.on_reread = bump
+        result = self.docs.put(self.raw["urlId"], "* 첫 본문\n* 둘째 문단", self.raw["revision"], self.sha)
+        self.assertEqual(len(result.warnings), 1)
+        self.assertIn("서식", result.warnings[0])
+
+    def test_general_document_cannot_gain_a_top_marker(self) -> None:
+        for kind in TOP_KINDS:
+            with self.subTest(kind=kind), self.assertRaises(FlowError):
+                self.docs.put(self.raw["urlId"], f"내용\n\n{marker(kind)}", self.raw["revision"], self.sha)
+        self.assertEqual(self.fake.calls("documents.update"), [])
 
     def test_server_reformatting_is_a_warning_not_an_error(self) -> None:
         def reformat(doc: dict[str, Any]) -> None:
@@ -299,6 +441,15 @@ class PutTest(unittest.TestCase):
         sha = text_sha256("가" * 100)
         result = self.docs.put(self.raw["urlId"], "가" * 50, self.raw["revision"], sha)
         self.assertEqual(len(result.warnings), 1)
+
+    def test_exact_twenty_percent_shrink_warns(self) -> None:
+        self.fake.docs[self.raw["id"]]["text"] = "가" * 100
+        result = self.docs.put(self.raw["urlId"], "가" * 80, self.raw["revision"], text_sha256("가" * 100))
+        self.assertEqual(len(result.warnings), 1)
+        self.fake.docs[self.raw["id"]]["text"] = "가" * 100
+        sha = text_sha256("가" * 100)
+        revision = self.fake.docs[self.raw["id"]]["revision"]
+        self.assertEqual(self.docs.put(self.raw["urlId"], "가" * 81, revision, sha).warnings, ())
 
     def test_secret_body_is_rejected_before_network(self) -> None:
         with self.assertRaises(SecretFound):
@@ -383,6 +534,26 @@ class StampFreezeTest(unittest.TestCase):
         raw = self.fake.add_doc("다른 문서", "그대로")
         quiet.freeze(tracker, raw["urlId"], "FL-13", text_sha256("그대로"))  # type: ignore[arg-type]
         self.assertIn(15, self.waits)  # 기본 지연은 15초
+
+    def test_freeze_follows_a_title_only_revision_bump(self) -> None:
+        tracker = FakeTracker()
+
+        def bump(_: float) -> None:
+            self.raw["revision"] += 1  # 본문은 그대로
+
+        docs = OutlineDocuments(_client(self.fake), COLLECTION_NAME, sleep=bump)
+        doc, written = docs.freeze(tracker, self.raw["urlId"], "FL-12", self.sha, verify_delay=15)  # type: ignore[arg-type]
+        self.assertTrue(written)
+        self.assertEqual(doc.revision, self.raw["revision"])
+        self.assertIn(f"@{self.raw['revision']} ", tracker.posted[0][1][0])
+
+    def test_freeze_reread_uses_the_document_id(self) -> None:
+        tracker = FakeTracker()
+        docs = OutlineDocuments(_client(self.fake), COLLECTION_NAME, sleep=lambda s: None)
+        docs.freeze(tracker, f"slug-{self.raw['urlId']}", "FL-12", self.sha, verify_delay=1)  # type: ignore[arg-type]
+        refs = [r.body["id"] for r in self.fake.calls("documents.info")]
+        self.assertEqual(refs[0], f"slug-{self.raw['urlId']}")
+        self.assertEqual(refs[1], self.raw["id"])
 
     def test_heartbeat_line(self) -> None:
         tracker = FakeTracker()
@@ -508,7 +679,74 @@ class ProfileSettingsTest(unittest.TestCase):
             self.assertEqual(resolve_settings(root, env).docs_conn.kind, "outline")
 
 
+class MakeOutlineTest(unittest.TestCase):
+    def _settings(self, root: Path, profile: str, extra: Optional[dict[str, str]] = None) -> Any:
+        repo = root / "repo"
+        (repo / ".ledger").mkdir(parents=True)
+        (repo / ".ledger" / "ledger.yml").write_text(
+            ConfigTest._BASE + "docs: outline\noutline:\n  collection: c\n", encoding="utf-8"
+        )
+        if profile:
+            env = ProfileSettingsTest()._env(root, profile.replace("{root}", repo.as_posix()))
+        else:
+            env = {**home_env(root), "FORGE_LEDGER_PROFILES_FILE": str(root / "absent.yml")}
+        env["FORGE_LEDGER_STATE_DIR"] = str(root / "state")
+        env.update(extra or {})
+        return resolve_settings(repo, env), env
+
+    def test_environment_host_list_allows_plaintext(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {"FORGE_LEDGER_OUTLINE_URL": _PUBLIC_HTTP, "FORGE_LEDGER_OUTLINE_TOKEN": TOKEN}
+            settings, env = self._settings(Path(tmp), "", base)
+            with self.assertRaises(OutlineError):
+                make_outline(settings, env)
+            make_outline(settings, {**env, "FORGE_LEDGER_OUTLINE_PLAINTEXT_HOSTS": "198.51.100.1, 203.0.113.9"})
+            with self.assertRaises(OutlineError):
+                make_outline(settings, {**env, "FORGE_LEDGER_OUTLINE_PLAINTEXT_HOSTS": "198.51.100.1"})
+
+    def test_profile_connection_supplies_address_token_and_allow_list(self) -> None:
+        profile = ProfileSettingsTest._PROFILE.replace(
+            "https://outline.example.com", "http://wiki.internal.example.com:3000"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, env = self._settings(Path(tmp), profile)
+            with self.assertRaises(OutlineError) as ctx:  # 프로필의 token_env 변수가 비어 있음
+                make_outline(settings, env)
+            self.assertIn("FORGE_LEDGER_OUTLINE", str(ctx.exception))
+            docs = make_outline(settings, {**env, "TEAM_OUTLINE_TOKEN": TOKEN})
+            self.assertIsInstance(docs, OutlineDocuments)
+            # 허용 목록에 없는 호스트로 바뀌면 거부
+            other = profile.replace("        - wiki.internal.example.com:3000", "        - other.example.com:3000")
+            settings2, env2 = self._settings(Path(tmp) / "second", other.replace("kind: outline", "kind: outline"))
+            env2 = {
+                **env2,
+                "TEAM_OUTLINE_TOKEN": TOKEN,
+                "FORGE_LEDGER_OUTLINE_URL": "http://wiki.internal.example.com:3000",
+            }
+            with self.assertRaises(OutlineError):
+                make_outline(settings2, env2)
+
+    def test_https_needs_no_allow_list(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"FORGE_LEDGER_OUTLINE_URL": "https://wiki.example.com", "FORGE_LEDGER_OUTLINE_TOKEN": TOKEN}
+            settings, base = self._settings(Path(tmp), "", env)
+            make_outline(settings, base)
+
+
 class RedactionTest(unittest.TestCase):
+    def test_hub_errors_redact_the_docs_connection(self) -> None:
+        from ledger.hubcli import _redact_hub_error
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = ProfileSettingsTest._PROFILE.replace(
+                "https://outline.example.com", "https://secret-wiki.example.org"
+            )
+            env = ProfileSettingsTest()._env(Path(tmp), profile)
+            env["TEAM_OUTLINE_TOKEN"] = "abc" + "-key-value"
+            message = _redact_hub_error("secret-wiki.example.org 응답 abc-key-value", env)
+            self.assertNotIn("secret-wiki", message)
+            self.assertNotIn("abc-key-value", message)
+
     def test_outline_values_are_redacted(self) -> None:
         fake_key = "abc" + "-key-value"
         env = {"FORGE_LEDGER_OUTLINE_URL": "https://secret-wiki.example.org", "FORGE_LEDGER_OUTLINE_TOKEN": fake_key}
@@ -614,6 +852,83 @@ class CliTest(unittest.TestCase):
         self.assertIn("이미 기록됨", out)
         self.assertEqual(raw["revision"], 2)
         self.assertEqual(len(self.fake.calls("comments.create")), 1)
+
+    def _tracker_patch(self, tracker: FakeTracker) -> Any:
+        return patch("ledger.cli.make_tracker", return_value=SimpleNamespace(tracker=tracker))
+
+    def test_freeze_via_cli_records_once_and_rejects_changed_body(self) -> None:
+        raw = self.fake.add_doc("문서", "본문")
+        sha = text_sha256("본문")
+        tracker = FakeTracker()
+        with self._tracker_patch(tracker):
+            args = ("doc", "freeze", raw["urlId"], "--work", "FL-7", "--verify-delay", "0")
+            self.assertEqual(self.run_cli(*args, "--expect-sha", sha[:12])[0], 0)
+            code, out, _ = self.run_cli(*args, "--expect-sha", sha)
+            self.assertEqual(code, 0)
+            self.assertIn("이미 고정됨", out)
+            self.assertEqual(len(tracker.posted), 1)
+            self.assertEqual(
+                tracker.posted[0][1], (f"[문서] {raw['urlId']}@{raw['revision']} id={raw['id']} sha256={sha[:12]}",)
+            )
+            code, _, err = self.run_cli(*args, "--expect-sha", "f" * 12)
+            self.assertEqual(code, 3)
+            self.assertEqual(len(tracker.posted), 1)
+            self.assertNotIn(self.server.base_url, err)
+            self.assertEqual(
+                self.run_cli(
+                    "doc", "freeze", raw["urlId"], "--work", "FL-7", "--verify-delay", "-1", "--expect-sha", sha
+                )[0],
+                1,
+            )
+
+    def test_put_with_work_leaves_a_progress_record(self) -> None:
+        raw = self.fake.add_doc("문서", "첫 본문\n\n둘째 문단")
+        sha = text_sha256(raw["text"])
+        target = self.tmp / "b.md"
+        target.write_text("첫 본문\n\n셋째 문단", encoding="utf-8")
+        tracker = FakeTracker()
+        with self._tracker_patch(tracker):
+            code, out, err = self.run_cli(
+                "doc", "put", raw["urlId"], "--from", str(target), "--revision", str(raw["revision"]),
+                "--expect-sha", sha, "--work", "FL-9",
+            )  # fmt: skip
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(len(tracker.posted), 1)
+        code_, lines = tracker.posted[0]
+        self.assertEqual(code_, "FL-9")
+        self.assertRegex(lines[0], rf"^\[진행\] \S+ 문서 수정 {raw['urlId']}@{raw['revision']}$")
+
+    def test_put_conflict_does_not_touch_the_tracker(self) -> None:
+        raw = self.fake.add_doc("문서", "본문")
+        target = self.tmp / "b.md"
+        target.write_text("x", encoding="utf-8")
+        tracker = FakeTracker()
+        with self._tracker_patch(tracker):
+            code, _, _ = self.run_cli(
+                "doc", "put", raw["urlId"], "--from", str(target), "--revision", "1", "--expect-sha", text_sha256("본문"),
+                "--work", "FL-9",
+            )  # fmt: skip
+        self.assertEqual(code, 3)
+        self.assertEqual(tracker.posted, [])
+
+    def test_stamp_output_is_normalized(self) -> None:
+        raw = self.fake.add_doc("문서", "본문")
+        code, out, _ = self.run_cli("doc", "stamp", raw["urlId"], "--commit", " ABCDEF1234 ", "--work", "FL-3")
+        self.assertEqual(code, 0)
+        self.assertIn(" abcdef1 ", out)
+
+    def test_original_config_errors_are_shown(self) -> None:
+        ledger = self.repo / ".ledger" / "ledger.yml"
+        ledger.write_text(ConfigTest._BASE + "docs: outline\n", encoding="utf-8")
+        code, _, err = self.run_cli("doc", "list")
+        self.assertEqual(code, 1)
+        self.assertIn("outline.collection", err)
+        ledger.write_text(ConfigTest._BASE + "docs: wiki\n", encoding="utf-8")
+        code, _, err = self.run_cli("doc", "list")
+        self.assertEqual(code, 1)
+        self.assertIn("알 수 없는 값", err)
+        self.assertNotIn("docs: outline 설정이 필요함", err)
+        self.assertEqual(self.fake.requests, [])
 
     def test_docs_must_be_enabled(self) -> None:
         (self.repo / ".ledger" / "ledger.yml").write_text(ConfigTest._BASE, encoding="utf-8")

@@ -38,7 +38,9 @@ class FakeOutline:
     on_update: Optional[Callable[[dict[str, Any]], None]] = None
     on_reread: Optional[Callable[[dict[str, Any]], None]] = None  # 업데이트 뒤 첫 documents.info 직전에 한 번
     _after_update: bool = False
-    redirect: bool = False
+    redirect: int = 0  # 0이 아니면 모든 요청에 이 상태의 리디렉션을 돌려준다
+    redirect_to: str = ""
+    collections_override: Optional[list[Any]] = None
     _seq: int = 0
     _tick: int = 0
 
@@ -78,7 +80,7 @@ class FakeOutline:
     ) -> tuple[int, dict[str, Any], dict[str, str]]:
         self.requests.append(Recorded(method, body, headers))
         if self.redirect:
-            return 302, {}, {"Location": "http://203.0.113.9/elsewhere"}
+            return self.redirect, {}, {"Location": self.redirect_to or "http://203.0.113.9/elsewhere"}
         if headers.get("Authorization") != f"Bearer {self.token}":
             return 401, {"ok": False, "error": "authentication_required"}, {}
         if self.queue:
@@ -102,7 +104,8 @@ class FakeOutline:
         return 200, {"ok": True, "data": {"user": {"id": "u1"}}}, {}
 
     def _collections_list(self, body: dict[str, Any]) -> tuple[int, dict[str, Any], dict[str, str]]:
-        return self._page([{"id": COLLECTION_ID, "name": COLLECTION_NAME}], body)
+        items = self.collections_override or [{"id": COLLECTION_ID, "name": COLLECTION_NAME}]
+        return self._page(items, body)
 
     def _documents_list(self, body: dict[str, Any]) -> tuple[int, dict[str, Any], dict[str, str]]:
         return self._page([dict(d) for d in self.docs.values() if d["collectionId"] == body.get("collectionId")], body)
@@ -175,7 +178,7 @@ class FakeOpener:
         body = json.loads(req.data.decode("utf-8")) if isinstance(req.data, bytes) else {}
         status, reply, extra = self.fake.handle(method, body, {k.title(): v for k, v in req.header_items()})
         payload = json.dumps(reply).encode("utf-8")
-        if status >= 400 or status in (301, 302):
+        if status >= 300:
             headers: Any = _Headers(extra)
             raise urllib.error.HTTPError(req.full_url, status, "err", headers, io.BytesIO(payload))
         return _Response(payload)
