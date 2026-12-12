@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections import namedtuple
@@ -16,7 +15,8 @@ from .guard_types import Access, Context, Verdict, allow, deny, escalate, worst 
 
 Call = namedtuple('Call', 'tool input')
 
-BASH_TOOLS = frozenset(('bash', 'shell', 'exec_command', 'local_shell', 'shell_command', 'container.exec'))
+# 명령 문자열을 받아 실행하는 도구는 모두 셸 규칙을 탄다(`monitor`는 Claude Code의 백그라운드 명령 도구)
+BASH_TOOLS = frozenset(('bash', 'shell', 'exec_command', 'local_shell', 'shell_command', 'container.exec', 'monitor'))
 PS_TOOLS = frozenset(('powershell',))
 READ_TOOLS = frozenset(('read', 'notebookread'))
 WRITE_TOOLS = {'write': 'write', 'edit': 'edit', 'multiedit': 'edit', 'notebookedit': 'edit'}
@@ -26,14 +26,7 @@ HARMLESS_TOOLS = frozenset(('todowrite', 'skill', 'toolsearch', 'taskcreate', 't
 PATCH_TOOLS = frozenset(('apply_patch', 'applypatch'))
 PATCH_FILE = re.compile(r'^[ \t]*\*\*\* (Add|Update|Delete) File: (.+?)\s*$', re.M)
 PATCH_MOVE = re.compile(r'^[ \t]*\*\*\* Move to: (.+?)\s*$', re.M)
-TARGET_MAX = 180
-
-
-def _fit(text):
-    """L2 허용 범위 한 줄(200자 제한)에 들어가는 대상 문자열. 길면 앞부분 + 해시로 줄인다."""
-    if len(text) <= TARGET_MAX:
-        return text
-    return text[:120] + '#' + hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()[:16]
+TARGET_MAX = 4000   # L2에 올리는 대상의 글자 수 상한. 자르지 않는다: 넘으면 올리지 않고 막는다(메인이 다 보지 못한 것은 허용할 수 없다)
 
 
 def _content_texts(tool_input):
@@ -60,7 +53,7 @@ def _secret_verdict(texts):
         return deny('쓰려는 내용에 비밀 값(%s)이 있다' % ', '.join(sorted(set(strong))), 'secret_content')
     if weak:
         return escalate('쓰려는 내용에 비밀 값처럼 보이는 것(%s)이 있다' % ', '.join(sorted(set(weak))), 'secret_weak',
-                        [('content', _fit(','.join(sorted(set(weak)))))])
+                        [('content', ','.join(sorted(set(weak))))])
     return None
 
 
@@ -93,6 +86,8 @@ def _quote(text):
 
 def _decide_shell(tool, tool_input, ctx, access):
     command = _shell_command(tool_input)
+    if command is None and 'ws' in tool_input:
+        return deny('외부 연결(websocket)을 여는 호출', 'network')
     if not isinstance(command, str) or not command.strip():
         return deny('셸 명령이 비어 있거나 문자열이 아니다', 'bad_input', human=False)
     verdicts = []
@@ -105,17 +100,8 @@ def _decide_shell(tool, tool_input, ctx, access):
     result = worst(verdicts)
     if result.kind == 'escalate':
         # 경로·범위 사유로 올라온 escalate도 셸에서는 명령 문자열 전체를 한 번 허용받는다.
-        result = escalate(result.reason, result.rule, [('command', _command_target(command))])
+        result = escalate(result.reason, result.rule, [('command', command.strip())])
     return result
-
-
-def _command_target(command):
-    """L2 허용 대상: 명령 원문(앞뒤 공백만 뺌). 여러 줄은 첫 줄과 해시로 적어 원문이 같을 때만 맞게 한다."""
-    text = command.strip()
-    if '\n' not in text and '\r' not in text:
-        return _fit(text)
-    first = text.splitlines()[0][:100]
-    return '%s…#%s' % (first, hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()[:16])
 
 
 def _decide_patch(tool_input, access):
@@ -134,7 +120,7 @@ def _decide_patch(tool_input, access):
     found = PATCH_FILE.findall(command)
     moves = PATCH_MOVE.findall(command)
     if not found:
-        out.append(escalate('패치에서 대상 파일을 찾지 못했다', 'unparsed_patch', [('command', _fit(guard_shell.normalize(command)[:200]))]))
+        out.append(escalate('패치에서 대상 파일을 찾지 못했다', 'unparsed_patch', [('command', command.strip())]))
     for kind, path in found:
         out.append(access.classify(path.strip(), 'delete' if kind == 'Delete' else ('write' if kind == 'Add' else 'edit')))
     for path in moves:
@@ -147,6 +133,14 @@ def _decide_patch(tool_input, access):
 
 def decide(call, ctx):
     """도구 호출 하나를 판정한다. 어떤 입력이든 Verdict를 돌려주고(예외는 호출한 쪽이 막는다) 모르면 허용하지 않는다."""
+    verdict = _decide_call(call, ctx)
+    if verdict.kind == 'escalate' and any(len(target) > TARGET_MAX for _action, target in verdict.needs):
+        return deny('메인에게 전부 보여 줄 수 없는 길이(%d자 초과)라 올리지 않는다. 파일로 나누거나 명령을 짧게 해서 다시 한다' % TARGET_MAX,
+                    'too_long_for_review', human=False)
+    return verdict
+
+
+def _decide_call(call, ctx):
     tool, tool_input = call.tool, call.input
     if not isinstance(tool, str) or not tool:
         return deny('도구 이름이 없다', 'bad_input', human=False)
@@ -176,17 +170,21 @@ def decide(call, ctx):
             if pattern.replace('\\', '/').startswith('/') or re.match(r'^[A-Za-z]:', pattern):
                 out.append(access.classify(pattern, 'read', glob=True))
             elif '..' in pattern:
-                out.append(escalate('검색 패턴이 상위 폴더를 가리킬 수 있다', 'read_outside', [('read', _fit(pattern))]))
+                out.append(escalate('검색 패턴이 상위 폴더를 가리킬 수 있다', 'read_outside', [('read', pattern)]))
         if low == 'grep':  # Grep은 파일 내용을 읽는다(Glob은 이름만 낸다)
             if isinstance(pattern, str) and protected_kind(parts_lower(pattern)) == 'secret':
                 out.append(deny('비밀 파일을 검색한다: %s' % pattern[:100], 'secret'))
             elif out[0].kind == 'allow' and not access.search_safe(base):
                 out.append(escalate('작업 폴더 밖 폴더 또는 비밀 파일이 있는 폴더를 검색한다', 'search_secret',
-                                    [('read', _fit(str(base).replace('\\', '/')))]))
+                                    [('read', str(base).replace('\\', '/'))]))
         return worst(out)
     if low in NET_TOOLS:
         target = tool_input.get('url') or tool_input.get('query') or ''
-        return escalate('외부 네트워크 요청(%s)' % tool, 'network_tool', [('network', _fit(str(target)))])
+        return escalate('외부 네트워크 요청(%s)' % tool, 'network_tool', [('network', str(target))])
     if low in HARMLESS_TOOLS:
         return allow('작업 기록용 도구', 'harmless_tool')
-    return escalate('처음 보는 도구(%s)' % tool, 'unknown_tool', [('tool:' + tool[:60], _fit(json.dumps(tool_input, ensure_ascii=False, sort_keys=True)))])
+    if isinstance(_shell_command(tool_input), str) and _shell_command(tool_input).strip():
+        screened = _decide_shell(low, tool_input, ctx, access)   # 이름을 모르는 명령 실행 도구도 거부 목록은 먼저 본다
+        if screened.kind == 'deny':
+            return screened
+    return escalate('처음 보는 도구(%s)' % tool, 'unknown_tool', [('tool:' + tool[:60], json.dumps(tool_input, ensure_ascii=False, sort_keys=True))])

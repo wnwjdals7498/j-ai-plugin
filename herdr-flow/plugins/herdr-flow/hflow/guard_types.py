@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import glob as glob_mod
 import os
+import time
 from collections import namedtuple
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
@@ -11,6 +12,7 @@ from . import guard_paths as gp, scope as scope_mod
 
 ALLOW, ESCALATE, DENY = 'allow', 'escalate', 'deny'
 SEVERITY = {ALLOW: 0, ESCALATE: 1, DENY: 2}
+GLOB_SECONDS = 2.0   # 와일드카드 하나를 푸는 데 쓰는 시간 상한(훅 제한 시간을 넘기면 호출이 막히지 않는다)
 
 # kind: allow | escalate | deny. human: deny가 L3(NEEDS_HUMAN)로 이어지는가(아니면 그냥 막는다).
 # needs: escalate일 때 L2에 올릴 (action, target) 목록. rule: 시험·기록용 규칙 이름.
@@ -80,7 +82,7 @@ class Access:
         self.flavor = ctx.flavor
         self.mod = gp.mod_for(ctx.flavor)
         self.scope = tuple(ctx.scope)
-        self.deleted = 0  # 한 셸 호출이 지우는 파일 수(토막 합계)
+        self.deleted = set()  # 한 셸 호출이 지우는 파일(토막 합계, 같은 파일은 한 번)
 
     def base(self):
         return self.ctx.cwd or self.ctx.worktree
@@ -169,29 +171,45 @@ class Access:
         return True
 
     def glob_matches(self, raw):
-        """작업 폴더 안 와일드카드 일치 경로 목록(상한 `max_glob`). 풀 수 없거나 밖이면 None."""
+        """작업 폴더 안 와일드카드 일치 경로. 풀 수 없거나, 밖이거나, `**`이거나, 시간·개수 상한을 넘기면 None(부르는 쪽이 올린다).
+
+        `**`는 겹칠수록 경우의 수가 곱으로 늘어 풀지 않는다.
+        """
         r = self.resolve(raw, glob=True)
-        if r.invalid or not r.inside:
+        if r.invalid or not r.inside or '**' in raw:
             return None
         text = raw if self.mod.isabs(raw) else self.mod.join(self.base(), raw)
-        return glob_mod.glob(text, recursive=True)[:self.ctx.max_glob]
+        deadline = time.monotonic() + GLOB_SECONDS
+        found = []
+        seen = set()
+        for path in glob_mod.iglob(text):
+            if path not in seen:
+                seen.add(path)
+                found.append(path)
+            if len(found) >= self.ctx.max_glob or time.monotonic() > deadline:
+                break
+        return found
 
-    def count(self, targets, recursive):
-        """삭제 대상의 파일 수(디렉터리는 recursive일 때 안의 파일까지). 상한 `max_glob`에서 멈춘다."""
-        total = 0
+    def files_under(self, targets, recursive):
+        """삭제 대상에 걸리는 파일 경로 집합(디렉터리는 recursive일 때 안의 파일까지). 상한 `max_glob`에서 멈춘다."""
+        found = set()
+
+        def add(path):
+            found.add(os.path.normcase(os.path.abspath(path)))
+            return len(found) >= self.ctx.max_glob
+
         for raw in targets:
             r = self.resolve(raw)
             if r.invalid or not r.inside:
                 continue  # 밖의 경로는 파일시스템을 건드리지 않는다(UNC 등은 오래 멈출 수 있다)
             text = raw if self.mod.isabs(raw) else self.mod.join(self.base(), raw)
             if os.path.isdir(text) and not os.path.islink(text):
-                if recursive:
-                    for _root, _dirs, files in os.walk(text):
-                        total += len(files)
-                        if total >= self.ctx.max_glob:
-                            return total
-                else:
-                    total += 1
+                if not recursive:
+                    add(text)
+                    continue
+                for root, _dirs, files in os.walk(text):
+                    if any(add(os.path.join(root, name)) for name in files):
+                        return found
             elif os.path.lexists(text):
-                total += 1
-        return total
+                add(text)
+        return found

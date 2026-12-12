@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import re
 from collections import namedtuple
 
@@ -326,21 +327,54 @@ def _is_hflow(rest):
     return False, []
 
 
-def _pattern_index(words, dialect):
-    """검색 명령의 패턴 단어 위치(없으면 None). 패턴에 `.git`이 있어도 접근이 아니다."""
-    if not words or _canonical(words[0].text, dialect) != 'grep':
-        return None
-    for i, word in enumerate(words[1:], 1):
-        low = word.text.lower()
+def _grep_args(args, dialect):
+    """검색 명령 인자를 (패턴 단어 위치 목록, 읽는 파일 값 목록)으로 가른다. 붙여 쓴 `-e.`·`-ie`·`-f.env`·`--file=x`도 본다."""
+    patterns, files = [], []
+    explicit = False
+    i = 0
+    while i < len(args):
+        word = args[i]
+        text, low = word.text, word.text.lower()
+        value_next = False
+        kind = None
         if dialect == 'powershell' and low == '-pattern':
-            return i + 1
-        if word.text in ('-e', '--regexp'):
-            return i + 1
-        if word.text in ('-f', '--file'):
-            return None
-        if not _is_option(word):
-            return i
-    return None
+            kind, value_next = 'e', True
+        elif text.startswith('--'):
+            name, eq, value = text.partition('=')
+            if name in ('--regexp', '--file'):
+                kind = 'e' if name == '--regexp' else 'f'
+                value_next = not eq
+                if eq and kind == 'f':
+                    files.append(Word(value, word.quoted, word.glob))
+        elif dialect != 'powershell' and _is_option(word):
+            for k, letter in enumerate(text[1:], 1):
+                if letter in 'ef':
+                    kind, attached = letter, text[k + 1:]
+                    value_next = not attached
+                    if attached and kind == 'f':
+                        files.append(Word(attached, word.quoted, word.glob))
+                    break
+                if letter in 'mABCdD':   # 값을 붙여 받는 다른 옵션: 뒤의 글자는 값이다
+                    break
+        if kind:
+            explicit = True
+            if value_next and i + 1 < len(args):
+                (patterns if kind == 'e' else files).append(i + 1 if kind == 'e' else args[i + 1])
+                i += 1
+        i += 1
+    if not explicit:
+        for index, word in enumerate(args):
+            if not _is_option(word):
+                patterns.append(index)
+                break
+    return patterns, files
+
+
+def _pattern_indexes(words, dialect):
+    """검색 명령의 패턴 단어 위치들. 패턴에 `.git`이 있어도 접근이 아니다."""
+    if not words or _canonical(words[0].text, dialect) != 'grep':
+        return set()
+    return {index + 1 for index in _grep_args(words[1:], dialect)[0]}
 
 
 def deny_scan(words, dialect):
@@ -380,9 +414,9 @@ def deny_scan(words, dialect):
         if text.lower().startswith('env:') and PROTECTED_ENV.search(text):
             return deny('세션 환경 변수(HERDR_CREW_ROLE·HFLOW_*) 변경·해제', 'env_tamper')
     if not safe_output:
-        skip = _pattern_index(words, dialect)
+        skip = _pattern_indexes(words, dialect)
         for index, text in enumerate(texts):
-            if index == skip:
+            if index in skip:
                 continue
             comps = [c.lower() for c in re.split(r'[\\/]+', text) if c]
             if gp.QUEUE_DIR in comps:
@@ -452,9 +486,9 @@ def _check_reader(cmd, args, access, dialect):
             lead.append(word)
         words = lead or [Word('.', False, False)]
     elif cmd == 'grep':
-        # 첫 비옵션 단어는 패턴이다(-e/-f로 따로 줬으면 모두 경로 후보).
-        if not any(a.text in ('-e', '--regexp', '-f', '--file') for a in args):
-            words = words[1:]
+        patterns, files = _grep_args(args, dialect)
+        skip = {id(args[i]) for i in patterns}
+        words = [w for w in words if id(w) not in skip] + [w for w in files if all(w is not x for x in words)]
     elif cmd == 'uniq' and len(words) > 1:
         return escalate('uniq의 두 번째 인자는 출력 파일이다', 'unsafe_option')
     out = [_cls(access, w.text, 'read', glob=w.glob) for w in words]
@@ -482,6 +516,17 @@ def _recursive(flags, dialect):
     return False
 
 
+def _whole_tree(pattern):
+    """`a/b/**`·`a/**/*`처럼 앞부분 아래 전부를 뜻하면 그 앞부분, 아니면 None."""
+    parts = pattern.replace('\\', '/').split('/')
+    for index, part in enumerate(parts):
+        if any(c in part for c in gp.GLOB_CHARS):
+            if all(rest in ('*', '**', '') for rest in parts[index:]):
+                return '/'.join(parts[:index]) or '.'
+            return None
+    return None
+
+
 def _check_rm(args, access, dialect):
     flags, paths = _split_flags(args)
     for word in flags:
@@ -504,14 +549,18 @@ def _check_rm(args, access, dialect):
             found = access.glob_matches(word.text)
             if found is None:
                 verdicts.append(_cls(access, word.text, 'delete', glob=True))
+                whole = _whole_tree(word.text)
+                if whole is not None:   # 폴더 아래 전부를 뜻하는 패턴은 풀지 않고도 파일 수를 셀 수 있다
+                    access.deleted |= access.files_under([whole], True)
                 continue
             targets.extend(found)
         else:
             targets.append(word.text)
+    targets = list(dict.fromkeys(targets))
     for target in targets[:access.ctx.max_glob]:
         verdicts.append(_cls(access, target, 'delete'))
-    access.deleted += access.count(targets, recursive)
-    total = access.deleted
+    access.deleted |= access.files_under(targets, recursive)
+    total = len(access.deleted)
     if total >= access.ctx.bulk_threshold:
         verdicts.append(deny('파일 %d개 이상 삭제(기준 %d개)' % (total, access.ctx.bulk_threshold), 'bulk_delete'))
     result = worst(verdicts)
@@ -757,6 +806,28 @@ def analyze_segment(words, dialect, access, depth):
     return escalate('허용 목록에 없는 명령(%s)' % rest[0].text, 'unknown_command')
 
 
+INLINE_CODE = re.compile(r'(?i)(?<![\w.-])(?:python[\d.]*|py|node|ruby|perl|php|deno|bun|bash|sh|zsh|pwsh|powershell|cmd)'
+                         r'(?:\.exe)?["\']?\s+(?:\S+\s+)*?(?:-c|-e|-r|--eval|-command|/c)(?=\s)')
+
+
+def acceptance_denial(command, ctx):
+    """acceptance 명령이 거부 목록에 걸리면 deny 판정, 아니면 None. 큐 등록·제안 승인과 L1 자동 허용 앞에서 부른다.
+
+    서브·메인이 적은 문자열이 그대로 실행되므로 두 셸 문법으로 모두 본다. 인터프리터에 코드를 직접 넘기는 명령은 문자열 안의
+    강한 신호(`git push`·`curl` 등)도 찾는다. 저장소 안 스크립트가 무엇을 하는지는 알 수 없다(`security.md`의 한계).
+    """
+    plain = dataclasses.replace(ctx, acceptance=None)
+    for dialect in ('bash', 'powershell'):
+        verdict = analyze_text(command, dialect, Access(plain))
+        if verdict.kind == 'deny':
+            return verdict
+        if INLINE_CODE.search(command):
+            found = raw_scan(command, dialect)
+            if found:
+                return found
+    return None
+
+
 def normalize(text):
     return ' '.join(str(text).split())
 
@@ -774,9 +845,9 @@ def analyze_text(text, dialect, access, depth=0):
     ctx = access.ctx
     # 원문이 같아야 한다(앞뒤 공백만 무시). 공백·줄바꿈을 정리해 비교하면 한 줄 명령이 두 명령으로 바뀐 것도 같아진다.
     if ctx.acceptance and text.strip() == ctx.acceptance.strip() and access.cwd_inside():
-        return allow('등록된 acceptance 명령', 'acceptance')
+        return acceptance_denial(text, ctx) or allow('등록된 acceptance 명령', 'acceptance')
     if depth == 0:
-        access.deleted = 0
+        access.deleted = set()
     lookalike = []
     if dialect == 'powershell':
         plain = text.translate(PS_LOOKALIKE)

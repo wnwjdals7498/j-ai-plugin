@@ -51,10 +51,10 @@ class VerdictShapeTest(GuardCase):
         v = self.decide('Bash', command='  pytest   -q  ')
         self.assertEqual(v.needs, (('command', 'pytest   -q'),))  # 원문 그대로(앞뒤 공백만 뺀다)
 
-    def test_long_command_target_fits_scope_limit_and_is_stable(self):
+    def test_long_command_target_is_the_whole_text_and_is_stable(self):
         long = 'pytest ' + 'x' * 400
         v1, v2 = self.decide('Bash', command=long), self.decide('Bash', command=long)
-        self.assertLessEqual(len(v1.needs[0][1]), 200)
+        self.assertEqual(v1.needs[0][1], long)
         self.assertEqual(v1.needs, v2.needs)
         self.assertNotEqual(v1.needs, self.decide('Bash', command=long + 'y').needs)
 

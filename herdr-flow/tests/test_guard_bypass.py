@@ -145,7 +145,7 @@ class AcceptanceExactTest(BypassCase):
         one = self.verdict('pytest a b').needs
         two = self.verdict('pytest a\nb').needs
         self.assertNotEqual(one, two)
-        self.assertNotIn('\n', two[0][1])
+        self.assertEqual(two[0][1], 'pytest a\nb')   # 원문 그대로 올린다(자르거나 해시로 줄이지 않는다)
         self.assertNotEqual(self.verdict('pytest  a b').needs, one)
 
 
