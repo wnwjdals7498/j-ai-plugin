@@ -17,6 +17,7 @@ from . import gitutil
 from .queue_ops import ARTIFACTS_DIR, FLOW_PREFIX, TASK_ID, QueueError
 
 ARTIFACT_COLUMNS = ('spec_path', 'decision_doc', 'handoff_note', 'detail_log')
+LOCAL_DIR = '.hflow'   # worktree 안의 작업 문서 폴더. 안의 .gitignore(`*`)가 git에서 숨겨 `git add -A`로 커밋되지 않는다
 NAME = re.compile(r'^(T-\d+)(?:\.kept-(\d+))?$')
 
 
@@ -139,7 +140,7 @@ class Worktrees:
         self._run('worktree', 'add', '-q', '-b', branch, str(path), base)
         copied = self._seed(task, path)
         info = self._info(task, str(path), branch, integration, reused=False, base=base)
-        info.update(replaced=replaced, **copied)
+        info.update(replaced=replaced, spec_copied=copied['spec_copied'], note_restored=copied['note_restored'])
         self.q.note_event(task_id, 'worktree_added', {'path': str(path), 'branch': branch, 'base': base, 'replaced': replaced})
         return info
 
@@ -161,12 +162,22 @@ class Worktrees:
         return number
 
     def _seed(self, task, path):
-        """명세가 커밋되지 않은 채 원본 폴더에만 있으면 새 worktree로 복사한다. 인계 재개는 보존해 둔 노트를 되돌려 놓는다."""
-        result = {'spec_copied': False, 'note_restored': False}
+        """작업 문서 폴더(`.hflow/`, git이 무시)를 만들고 명세를 넣는다.
+
+        명세가 커밋돼 있으면 worktree에 이미 있으니 그대로 쓰고, 원본 폴더에만 있으면 `.hflow/spec/<원래 경로>`로 복사한다
+        (원래 경로에 두면 서브가 `git add -A`로 커밋해 범위 위반이 된다). 인계 재개는 보존해 둔 노트를 되돌려 놓는다.
+        """
+        local = path / LOCAL_DIR
+        local.mkdir(exist_ok=True)
+        if not (local / '.gitignore').exists():
+            (local / '.gitignore').write_text('*\n', encoding='utf-8')
+        result = {'spec_copied': False, 'note_restored': False, 'spec_file': None}
         spec = task['spec_path']
-        if spec and not (path / spec).exists() and (self.main / spec).is_file():
-            _copy(self.main / spec, path / spec)
-            result['spec_copied'] = True
+        if spec and (path / spec).is_file():
+            result['spec_file'] = str(path / spec)
+        elif spec and (self.main / spec).is_file():
+            _copy(self.main / spec, local / 'spec' / spec)
+            result.update(spec_copied=True, spec_file=str(local / 'spec' / spec))
         note = task['handoff_note']
         if note and task['error_code'] == 'CONTEXT_HANDOFF' and not (path / note).exists():
             saved = self._saved(task['task_id']) / note
@@ -177,7 +188,9 @@ class Worktrees:
 
     def _info(self, task, path, branch, integration, reused, base=None):
         task_id = task['task_id']
-        return {'task_id': task_id, 'path': str(path), 'branch': branch, 'integration': integration, 'reused': reused,
+        spec = task['spec_path']
+        spec_file = [p for p in (Path(path) / spec, Path(path) / LOCAL_DIR / 'spec' / spec) if p.is_file()] if spec else []
+        return {'spec_file': str(spec_file[0]) if spec_file else None, 'local_dir': str(Path(path) / LOCAL_DIR),'task_id': task_id, 'path': str(path), 'branch': branch, 'integration': integration, 'reused': reused,
                 'base': base or gitutil.merge_base(path, 'HEAD', 'refs/heads/' + integration),
                 'env': {'HFLOW_TASK': task_id, 'HFLOW_WORKER': task['worker_id'] or '', 'HFLOW_ROOT': str(path)}}
 
@@ -200,6 +213,8 @@ class Worktrees:
             if not rel or rel.startswith(FLOW_PREFIX):
                 continue
             source = Path(path) / rel
+            if column == 'spec_path' and not source.is_file():
+                source = Path(path) / LOCAL_DIR / 'spec' / rel        # 원본 폴더에서 복사해 둔 명세
             real = _real(source)
             if not (real == base or real.startswith(base + os.sep)):
                 result['skipped'].append({'path': rel, 'why': '작업 폴더 밖을 가리키는 링크'})

@@ -77,17 +77,28 @@ class AddTest(RepoCase):
         self.git('branch', '-m', 'main', 'master')
         self.assertEqual(Worktrees(self.open_queue(HFLOW_INTEGRATION_BRANCH='')).integration(), 'master')
 
-    def test_uncommitted_spec_is_copied_and_committed_spec_is_not_overwritten(self):
-        a = self.new_task()                       # 명세가 원본 폴더에만 있다
-        b = self.new_task(scope='docs/**', commit_spec=True)  # 명세가 커밋돼 있다
+    def test_uncommitted_spec_is_copied_into_the_ignored_notes_folder(self):
+        a = self.new_task()                                                  # 명세가 원본 폴더에만 있다
+        b = self.new_task(scope='docs/**', commit_spec=True)                 # 명세가 커밋돼 있다
         for tid in (a, b):
             self.lease(tid)
         info_a = Worktrees(self.q).add(a)
         info_b = Worktrees(self.q).add(b)
+        spec_a, spec_b = self.q.task(a)['spec_path'], self.q.task(b)['spec_path']
         self.assertTrue(info_a['spec_copied'])
-        self.assertEqual((Path(info_a['path']) / self.q.task(a)['spec_path']).read_text(encoding='utf-8'), '명세 1\n')
+        self.assertEqual(Path(info_a['spec_file']), Path(info_a['path']) / '.hflow' / 'spec' / spec_a)
+        self.assertEqual(Path(info_a['spec_file']).read_text(encoding='utf-8'), '명세 1\n')
+        self.assertFalse((Path(info_a['path']) / spec_a).exists())            # 원래 경로에는 두지 않는다
         self.assertFalse(info_b['spec_copied'])
-        self.assertTrue((Path(info_b['path']) / self.q.task(b)['spec_path']).is_file())
+        self.assertEqual(Path(info_b['spec_file']), Path(info_b['path']) / spec_b)
+
+    def test_notes_folder_is_invisible_to_git_add_all(self):
+        tid, path = self.started()
+        self.write('.hflow/decisions/%s.md' % tid, '결정\n', cwd=path)
+        self.assertEqual(self.git('status', '--porcelain', cwd=path), '')
+        self.git('add', '-A', cwd=path)
+        self.assertEqual(self.git('diff', '--cached', '--name-only', cwd=path), '')
+        self.assertEqual((path / '.hflow' / '.gitignore').read_text(encoding='utf-8'), '*\n')
 
     def test_add_records_an_event(self):
         tid, path = self.started()
