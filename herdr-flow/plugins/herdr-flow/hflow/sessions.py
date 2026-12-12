@@ -1,0 +1,321 @@
+"""세션 실행 백엔드: 데몬이 서브·메인 세션을 띄우고 지켜보고 끝내는 인터페이스 하나와 구현 둘.
+
+- `HerdrBackend`: herdr 패널에서 실행한다(`HERDR_ENV=1`이면 기본). 패널에서 진행이 보인다. 1단계 `herdr_backend`를 쓴다.
+- `HeadlessBackend`: `claude -p --output-format stream-json`을 자식 프로세스로 실행한다. 출력 줄이 곧 활동이다.
+
+데몬은 핸들의 네 가지만 안다: `activity()`(출력이 있으면 바뀌는 값), `exited()`(종료 코드 또는 None), `kill()`, `close()`.
+시험은 같은 인터페이스의 가짜 백엔드를 쓴다(실제 LLM·herdr를 띄우지 않는다).
+"""
+from __future__ import annotations
+
+import collections
+import hashlib
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import threading
+
+from . import herdr_backend, models, watcher
+
+TAIL_LINES = 200
+OUTPUT_LOG = 'output.log'
+
+
+class SessionStartError(RuntimeError):
+    """세션을 띄우지 못했다(패널이 없다·승인 창에서 멈췄다·실행 파일이 없다)."""
+
+
+class SessionSpec:
+    """세션 하나를 띄우는 데 필요한 값. `env`는 프로세스 전체 환경, `env_extra`는 데몬이 더한 것만(herdr 패널용)."""
+
+    def __init__(self, *, session_id, role, task_id, cwd, env, env_extra, prompt, prompt_file, agent, model, config,
+                 tiers, extra_args=(), label=None, log_dir=None):
+        self.session_id = session_id
+        self.role = role            # sub | main | perm
+        self.task_id = task_id
+        self.cwd = str(cwd)
+        self.env = env
+        self.env_extra = env_extra
+        self.prompt = prompt
+        self.prompt_file = str(prompt_file)
+        self.agent = agent
+        self.model = model
+        self.config = config
+        self.tiers = tiers
+        self.extra_args = list(extra_args)
+        self.label = label or task_id or session_id
+        self.log_dir = Path(log_dir) if log_dir else None
+
+
+class SessionHandle:
+    ref = ''
+
+    def activity(self):
+        raise NotImplementedError
+
+    def exited(self):
+        raise NotImplementedError
+
+    def kill(self):
+        raise NotImplementedError
+
+    def close(self):
+        pass
+
+    def limit_hit(self):
+        return False
+
+    def tail(self):
+        return ''
+
+
+class SessionBackend:
+    name = ''
+
+    def start(self, spec):
+        raise NotImplementedError
+
+    def terminate(self, ref):
+        """이전 데몬이 남긴 세션(핸들 참조 `ref`)을 끝낸다. 이미 없으면 조용히 넘어간다."""
+
+
+# ---- headless ---------------------------------------------------------------------------
+
+def _plugin_root():
+    return Path(__file__).resolve().parent.parent
+
+
+class HeadlessHandle(SessionHandle):
+    def __init__(self, proc, spec):
+        self.proc = proc
+        self.ref = 'pid:%d' % proc.pid
+        self._lines = collections.deque(maxlen=TAIL_LINES)
+        self._count = 0
+        self._lock = threading.Lock()
+        self._log = None
+        if spec.log_dir:
+            spec.log_dir.mkdir(parents=True, exist_ok=True)
+            self._log = open(str(spec.log_dir / OUTPUT_LOG), 'a', encoding='utf-8', newline='\n')
+        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._reader.start()
+
+    def _read(self):
+        try:
+            for raw in iter(self.proc.stdout.readline, b''):
+                line = raw.decode('utf-8', errors='replace').rstrip('\r\n')
+                with self._lock:
+                    self._count += 1
+                    self._lines.append(line)
+                if self._log:
+                    self._log.write(line + '\n')
+                    self._log.flush()
+        except (OSError, ValueError):
+            pass
+
+    def activity(self):
+        with self._lock:
+            return self._count
+
+    def exited(self):
+        code = self.proc.poll()
+        if code is None:
+            return None
+        self._reader.join(timeout=2)
+        return code
+
+    def kill(self):
+        from .merge_gate import _kill_tree
+        if self.proc.poll() is None:
+            _kill_tree(self.proc)
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def close(self):
+        self._reader.join(timeout=2)
+        for stream in (self.proc.stdout, self.proc.stdin):
+            try:
+                if stream:
+                    stream.close()
+            except OSError:
+                pass
+        if self._log:
+            self._log.close()
+            self._log = None
+
+    def tail(self):
+        with self._lock:
+            return '\n'.join(list(self._lines)[-20:])
+
+    def limit_hit(self):
+        """프로세스가 실패로 끝났고 마지막 출력이 사용량 한도 문구일 때만 한도로 본다(작업 내용의 "rate limit" 글자는 무시)."""
+        code = self.proc.poll()
+        return code not in (None, 0) and bool(watcher.LIMIT_RE.search(self.tail()))
+
+
+class HeadlessBackend(SessionBackend):
+    name = 'headless'
+
+    def __init__(self, command=None, plugin_root=None):
+        self.command = command          # 문자열(`HEADLESS_COMMAND`). 비면 에이전트 설정의 claude 명령
+        self.plugin_root = Path(plugin_root) if plugin_root else _plugin_root()
+
+    def argv(self, spec):
+        """실행할 (argv, 환경 변경). 훅이 로드되도록 `--plugin-dir`을 준다(`--bare`는 훅을 끄므로 쓰지 않는다)."""
+        env_changes, argv = models.launch_spec(spec.config) if spec.config else ({}, ['claude'])
+        if self.command:
+            argv = shlex.split(self.command, posix=(os.name != 'nt'))
+        argv = list(argv) + ['-p', '--output-format', 'stream-json', '--verbose', '--model', spec.model,
+                             '--plugin-dir', str(self.plugin_root)] + list(spec.extra_args)
+        return argv, env_changes
+
+    def start(self, spec):
+        argv, env_changes = self.argv(spec)
+        env = dict(spec.env)
+        for key, value in env_changes.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+        kwargs = {}
+        if os.name == 'nt':
+            kwargs['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+        else:
+            kwargs['start_new_session'] = True
+        try:
+            proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    cwd=spec.cwd, env=env, **kwargs)
+        except OSError as exc:
+            raise SessionStartError('실행하지 못했다(%s): %s' % (argv[0], exc))
+        handle = HeadlessHandle(proc, spec)
+        try:
+            proc.stdin.write(spec.prompt.encode('utf-8'))
+            proc.stdin.close()
+        except OSError:
+            pass  # 프로세스가 입력을 받기 전에 죽었다. 종료 코드로 데몬이 안다
+        return handle
+
+    def terminate(self, ref):
+        if not ref.startswith('pid:'):
+            return
+        try:
+            pid = int(ref[4:])
+        except ValueError:
+            return
+        try:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, timeout=30)
+            else:
+                import signal
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+# ---- herdr ------------------------------------------------------------------------------
+
+class HerdrHandle(SessionHandle):
+    def __init__(self, herdr, pane, name, marker, spec):
+        self.herdr = herdr
+        self.pane = pane
+        self.name = name
+        self.ref = 'pane:%s' % pane
+        self._marker = marker
+        self._screen = ''
+        self._token = 0
+        self._digest = ''
+        self._gone = False
+        self._still = 0
+        self._label = spec.label
+
+    def _read(self):
+        code, screen = self.herdr.run_text(['pane', 'read', self.pane, '--source', 'recent-unwrapped', '--lines', '40'])
+        if code != 0 and watcher.pane_gone(self.herdr, self.pane):
+            self._gone = True
+            return
+        if code == 0:
+            self._screen = screen
+
+    def activity(self):
+        self._read()
+        digest = hashlib.sha1(self._screen.encode('utf-8', 'replace')).hexdigest()
+        if digest != self._digest:
+            self._digest = digest
+            self._token += 1
+            self._still = 0
+        else:
+            self._still += 1
+        return self._token
+
+    def exited(self):
+        if self._gone:
+            return 1
+        if watcher.has_marker(self._screen, self._marker):
+            return 0
+        return None
+
+    def kill(self):
+        self.close()
+
+    def close(self):
+        try:
+            self.herdr.run(['pane', 'close', self.pane])
+        except (RuntimeError, OSError):
+            pass
+        self._gone = True
+
+    def tail(self):
+        return watcher.tail(self._screen)
+
+    def limit_hit(self):
+        return self._still >= 2 and bool(watcher.LIMIT_RE.search(self._screen))
+
+
+class HerdrBackend(SessionBackend):
+    name = 'herdr'
+
+    def __init__(self, herdr=None):
+        self.herdr = herdr or herdr_backend.Herdr()
+
+    def start(self, spec):
+        try:
+            pane = herdr_backend.allocate_slot(self.herdr, spec.cwd, ['HERDR_CREW_ROLE=sub'] if spec.role == 'sub' else [])
+        except herdr_backend.NoSlot:
+            raise SessionStartError('subs 탭에 빈 패널이 없다(NO_SLOT)')
+        except (RuntimeError, OSError) as exc:
+            raise SessionStartError('패널을 만들지 못했다: %s' % exc)
+        name = None
+        try:
+            state, name, _commands = herdr_backend.launch_agent(
+                self.herdr, spec.tiers, spec.agent, spec.model, pane, extra_env=spec.env_extra, extra_args=spec.extra_args,
+                cwd=spec.cwd)
+            if state != 'READY':
+                raise SessionStartError('서브가 승인·폴더 신뢰 창에서 멈췄다(BLOCKED %s %s)' % (name, pane))
+            self.herdr.run(['agent', 'prompt', name, '다음 파일의 지시를 그대로 수행해: ' + spec.prompt_file])
+        except SessionStartError:
+            self._close(pane)
+            raise
+        except (RuntimeError, OSError, ValueError) as exc:
+            self._close(pane)
+            raise SessionStartError('herdr 기동 실패: %s' % exc)
+        return HerdrHandle(self.herdr, pane, name, watcher.marker_re('DONE', spec.label), spec)
+
+    def _close(self, pane):
+        try:
+            self.herdr.run(['pane', 'close', pane])
+        except (RuntimeError, OSError):
+            pass
+
+    def terminate(self, ref):
+        if ref.startswith('pane:'):
+            self._close(ref[5:])
+
+
+def choose_backend(name, env, command=None, herdr=None):
+    """`BACKEND` 설정과 환경으로 백엔드를 정한다. 비면 HERDR_ENV=1일 때 herdr, 아니면 headless."""
+    chosen = name or ('herdr' if env.get('HERDR_ENV') == '1' else 'headless')
+    if chosen == 'herdr':
+        return HerdrBackend(herdr)
+    return HeadlessBackend(command)
