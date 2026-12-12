@@ -7,11 +7,12 @@ from typing import Any
 from ledger.miniyaml import MiniYamlError, loads
 from ledger.newlines import write_like_existing
 
-_TOP_KEYS = {"method_version", "plane", "screens", "hub", "tracker", "forge"}
+_TOP_KEYS = {"method_version", "plane", "screens", "hub", "tracker", "forge", "docs", "outline"}
 _SETTINGS_TOP_KEYS = _TOP_KEYS | {"linear"}
 _PLANE_KEYS = {"workspace", "projects"}
 _PROJECT_KEYS = {"key", "title", "default"}
 _SCREENS_KEYS = {"tool", "team", "files"}
+_OUTLINE_KEYS = {"collection", "links_since_commit"}
 
 
 class _UnknownKey(MiniYamlError):
@@ -48,6 +49,9 @@ class LedgerConfig:
     tracker: str = "plane"
     forge: str = "gitea"
     forge_explicit: bool = False
+    docs: str = "plane"
+    outline_collection: str = ""
+    links_since_commit: str = ""
 
     def default_project(self) -> PlaneProject:
         """Return the project marked `default: true`, or raise LookupError."""
@@ -169,6 +173,20 @@ def _load_config_text(text: str, *, future: bool) -> LedgerConfig:
         if value != supported and not ((future or key == "forge") and value == future_kind):
             raise MiniYamlError(f"알 수 없는 값: {key}: {value}")
 
+    docs = _optional_str(raw, "docs", "plane", "docs")
+    if docs not in ("plane", "outline"):
+        raise MiniYamlError(f"알 수 없는 값: docs: {docs}")
+    raw_outline = raw.get("outline", {})
+    if not isinstance(raw_outline, dict):
+        raise MiniYamlError("expected mapping for outline")
+    _check_allowed_keys(raw_outline, _OUTLINE_KEYS, "outline")
+    outline_collection = _optional_str(raw_outline, "collection", "", "outline.collection")
+    links_since_commit = _optional_str(raw_outline, "links_since_commit", "", "outline.links_since_commit")
+    if docs == "outline" and not outline_collection.strip():
+        raise MiniYamlError("missing required key: outline.collection")
+    if docs != "outline" and raw_outline:
+        raise MiniYamlError("outline block requires docs: outline")
+
     return LedgerConfig(
         method_version=mv,
         workspace=workspace,
@@ -180,6 +198,9 @@ def _load_config_text(text: str, *, future: bool) -> LedgerConfig:
         tracker=tracker,
         forge=forge,
         forge_explicit="forge" in raw,
+        docs=docs,
+        outline_collection=outline_collection,
+        links_since_commit=links_since_commit,
     )
 
 
@@ -217,6 +238,7 @@ def render_config(cfg: LedgerConfig) -> str:
         "# 비밀값과 접속 주소는 넣지 않는다",
         _with_comment(f"method_version: {cfg.method_version}", "작성방식 규격 버전"),
         *([f"forge: {cfg.forge}"] if cfg.forge_explicit or cfg.forge != "gitea" else []),
+        *([f"docs: {cfg.docs}"] if cfg.docs != "plane" else []),
         "plane:",
         _with_comment(f"  workspace: {_yaml_scalar(cfg.workspace)}", "워크스페이스 이름"),
         _with_comment("  projects:", "이 저장소에 붙은 Plane 프로젝트(D5)"),
@@ -242,6 +264,13 @@ def render_config(cfg: LedgerConfig) -> str:
             _with_comment(f"hub: {_yaml_scalar(cfg.hub)}", "허브 이름. 주소는 PMT 환경 문서와 userConfig"),
         ]
     )
+    if cfg.docs == "outline":
+        lines.append("outline:")
+        lines.append(
+            _with_comment(f"  collection: {_yaml_scalar(cfg.outline_collection)}", "저장소당 컬렉션 1개(이름)")
+        )
+        if cfg.links_since_commit:
+            lines.append(f"  links_since_commit: {_yaml_scalar(cfg.links_since_commit)}")
     return "\n".join(lines) + "\n"
 
 

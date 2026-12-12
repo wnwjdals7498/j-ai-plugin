@@ -55,6 +55,32 @@ sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.p
 
 메모리 저장소를 등록하려면 위 예시처럼 프로필 파일의 `repos` 항목을 직접 작성하세요. GitLab 연결은 [GitLab 안내](gitlab.md)를 따르세요. Linear 연결이 필요한 명령은 아직 지원하지 않으며 종료 코드 5를 반환합니다. 설정 오류는 종료 코드 1을 반환합니다.
 
+## Outline 문서 연결
+
+문서를 Outline에 두려면 프로필의 `docs` 연결과 저장소의 `.ledger/ledger.yml`을 함께 설정합니다. `docs`를 적지 않으면 `plane`이며 기존 동작과 같습니다.
+
+```yaml
+profiles:
+  team:
+    storage: repo-ledger
+    worklog: plane
+    tracker:
+      kind: plane
+    forge:
+      kind: gitea
+    docs:
+      kind: outline
+      url: "https://<OUTLINE_HOST>"
+      token_env: TEAM_OUTLINE_TOKEN
+      allow_plaintext_hosts: []
+```
+
+- 주소와 키는 표준 환경 변수 `FORGE_LEDGER_OUTLINE_URL`, `FORGE_LEDGER_OUTLINE_TOKEN`으로도 줄 수 있습니다. 파일에 키 값을 쓰지 마세요.
+- `http://` 주소는 호스트가 `allow_plaintext_hosts`(또는 환경 변수 `FORGE_LEDGER_OUTLINE_PLAINTEXT_HOSTS`, 쉼표 구분)에 있을 때만 키를 보냅니다. 목록에 없으면 요청 전에 거부합니다. 같은 컴퓨터(루프백)는 항상 허용합니다. VPN 안의 주소만 목록에 넣으세요.
+- 키는 `ol_api_` 접두어로 발급하고 범위를 좁힙니다. 필요한 경로는 `auth.info`, `collections.list`, `documents.info`·`list`·`create`·`update`, `comments.create`·`list`입니다. `documents.delete`는 주지 않습니다.
+- 저장소의 `.ledger/ledger.yml`에는 `docs: outline`과 `outline:` 아래 `collection:`(컬렉션 이름 또는 id)을 적습니다. 저장소당 컬렉션은 1개입니다. 모든 컴퓨터의 플러그인을 올린 다음에 이 키를 추가하세요(옛 플러그인은 모르는 키를 거부합니다). 프로필 `docs.kind`와 `ledger.yml`의 `docs`가 다르면 충돌 오류입니다.
+- 저장소 항목(`repos`)에는 `docs: outline`과 `docs_collection:`을 적을 수 있습니다.
+
 ## 기록과 일지
 
 `repo-ledger`는 저장소의 `.ledger/`에 결정과 사실을 기록합니다. `agent-memory`는 파일 대신 저장 안내를 출력합니다. 종료 코드 0은 안내를 만들었다는 뜻이며 메모리에 저장되었다는 뜻이 아닙니다. 안내에 따라 메모리 도구로 저장하고 결과를 사용자에게 보고하세요. 아래 Stop 훅 동작은 세션 프로젝트 폴더가 있을 때 적용되는 프로필 정책입니다.

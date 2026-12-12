@@ -174,6 +174,9 @@ class RepoSettings:
     state_dir: Path
     has_repo_entry: bool
     forge_explicit: bool = False
+    docs: str = "plane"
+    docs_conn: Connection = Connection("plane")
+    docs_collection: str = ""
 
 
 def _config_exists(path: Path) -> bool:
@@ -258,6 +261,14 @@ def resolve_settings(
     if tracker_conn.kind != tracker:
         tracker_conn = Connection(kind=tracker)
     forge_conn = profile.forge_conn if profile.forge_conn.kind == forge else Connection(kind=forge)
+    docs = profile.docs_conn.kind
+    docs_collection = selection.entry.docs_collection if selection.entry is not None else ""
+    if config is not None:
+        if selection.name != "default" and config.docs != docs:
+            raise ValueError("repository config conflicts with profile")
+        docs = config.docs
+        docs_collection = config.outline_collection or docs_collection
+    docs_conn = profile.docs_conn if profile.docs_conn.kind == docs else Connection(kind=docs)
     search = (
         render_search_hint(profile.instructions, repo.name)
         if profile.storage == "agent-memory" or profile.worklog == "agent-memory"
@@ -289,6 +300,9 @@ def resolve_settings(
             if profile.storage == "agent-memory"
             else selection.name != "default"
         ),
+        docs=docs,
+        docs_conn=docs_conn,
+        docs_collection=docs_collection,
     )
 
 
