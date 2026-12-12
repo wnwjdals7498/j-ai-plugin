@@ -21,7 +21,7 @@ Host 관리자 컴퓨터에서는 pmt-server@j-ai-plugins를 설치하고 별도
 
 ## model-handoff (Claude Code)
 
-계획한 태스크를 Codex·Antigravity·개인 Claude 계정에 우선순위대로 병렬로 넘깁니다. 실행자가 사용량 한도에 걸리면 해제 시각까지 대기로 표시하고 다음 순위로 전환합니다. Python 3.9 이상, 표준 라이브러리만 사용합니다.
+계획한 태스크를 Codex·Antigravity·개인 Claude 계정에 우선순위대로 병렬로 넘깁니다. 실행자가 사용량 한도에 걸리면 해제 시각까지 대기로 표시하고 다음 순위로 전환합니다. Python 3.9 이상, 표준 라이브러리만 사용합니다. 데몬 모드는 컨텍스트 사용률을 실측해 60/80/90%에서 기록·인계·강제 종료하고, 선택 기능으로 병합 관문의 `acceptance`를 도커·포드 컨테이너에 가둘 수 있습니다(기본 꺼짐. 서브 세션의 컨테이너 실행은 만들지 않았고 이유는 `references/security.md`에 있습니다).
 
 ```bash
 claude plugin install model-handoff@j-ai-plugins

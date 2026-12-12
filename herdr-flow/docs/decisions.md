@@ -214,3 +214,37 @@
 - **옛 herdr-crew 해제는 `--legacy-only`에서만** 한다(`--keep-legacy` 제거).
 - **관문은 저장소 `pre-commit`을 병합할 변경에 돌린다.** 사용자 폴더에 설치된 훅 스크립트를 쓴다. `commit-msg` 등 다른 훅은 돌리지 않는다. 훅이 환경 문제로 실패해도 병합하지 않는다.
 - **로드 점검은 SessionStart 표지로 한다.** 모델을 부르지 않고 확인할 수 있는 신호이고, PreToolUse는 같은 `hooks.json`·같은 방식이다.
+
+## 6단계(컨텍스트 측정·집행, 선택형 컨테이너)에서 정한 것
+
+**컨텍스트 측정** (`hflow/context.py`, `daemon._measure`)
+- 사용률 = 마지막 요청의 `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` / 모델 한도. 누적 합이 아니라 마지막 한 턴이다(요청마다 앞선 대화 전체가 다시 들어가므로 그 값이 곧 지금 컨텍스트 크기). 서브에이전트(사이드체인) 턴과 `result`의 누적 `usage`는 세지 않는다. 한도는 설정값이다(`CONTEXT_LIMIT` 기본 200000, 모델별 `CONTEXT_LIMITS`). 모델 이름에서 한도를 추측하지 않는다(1M 모델은 사용자가 적는다).
+- 출처: headless는 stream-json `assistant` 줄, herdr의 claude 패널은 transcript JSONL 마지막 줄이다. transcript 경로는 L1 훅이 받는 `transcript_path`를 훅이 세션 폴더에 적어 데몬이 읽는다(데몬이 `~/.claude*`를 뒤져 추측하지 않는다). 그래서 herdr 서브는 첫 도구 호출 뒤부터 측정된다. 메인도 같다(메인에도 훅이 걸려 있다).
+- **측정할 수 없는 세션은 집행하지 않고 드러낸다**: 호스트가 claude가 아니면(원리상) 또는 `CONTEXT_FIRST_READ`초 안에 실측값이 없으면 `context_unmeasured` 이벤트를 한 번 남기고, `hflow status`의 세션 줄에 사유가 보인다. 값을 지어내지 않는다(`peak_ctx_pct`는 NULL 그대로).
+- 임계값 판정은 **현재 값**으로 하고(압축으로 줄면 다시 내려간다) `peak_ctx_pct`는 낮아지지 않는다. 단계는 세션마다 올라가기만 한다(soft→hard→kill, 한 번에 건너뛸 수 있다).
+
+**80% 인계 지시는 훅 응답으로 넣는다**
+- 설계서의 "다음 턴 입력 또는 훅 응답" 중 훅 응답을 골랐다. 공식 문서 확인: PreToolUse 훅 출력 `hookSpecificOutput.additionalContext`는 "도구 결과 옆에" 시스템 알림으로 들어가고 `permissionDecision`과 함께 쓸 수 있다. herdr·headless 모두 같은 claude 훅이라 백엔드별 코드가 없다(`herdr agent prompt`로 다음 턴 입력을 넣는 방식은 쓰지 않았다: 패널이 턴 중일 때 입력이 섞이고, headless는 stdin을 이미 닫았다).
+- 데몬이 `notice.json`을 쓰고 훅이 다음 도구 호출부터 최대 3번 붙인다(`NOTICE_REPEAT`). 문서가 "명령조 시스템 문구는 모델이 따르지 않고 사용자에게 보일 수 있다"고 경고해서 안내문은 사실 진술(데몬이 측정한 사용률, 작업 지시문의 인계 규약)로 쓰고, 지시문(`sub_prompt`)에 "`[herdr-flow 컨텍스트 안내]`가 붙으면 이것이 인계 규약이 발동한 상황"이라고 미리 적는다.
+- 한계: 도구를 한 번도 안 쓰고 오래 생각하는 세션에는 안내가 닿지 않는다. 백스톱은 90% 강제 종료다.
+- 데몬은 보고하지 않은 서브(`IN_PROGRESS`, 같은 `worker`, `report_kind` 없음)에만 지시·강제 종료를 한다. 이미 `finish`·`handoff`를 낸 세션은 90%여도 건드리지 않는다(병합 관문이 곧 처리한다).
+- 인계 흐름은 5단계 구현을 그대로 쓴다(`CONTEXT_HANDOFF` → `settle_retryable` → 같은 worktree 재사용 → 지시문의 이어서 하는 작업 절). 6단계에서 더한 것은 앞 세션이 아직 끝나는 중이면 같은 작업의 새 세션을 띄우지 않는 보호(`_assign`)다. 이것이 없으면 인계 직후 같은 worktree에 두 세션이 겹친다.
+- 90% 강제 종료: `fail_task(CONTEXT_KILLED)`(분류는 재시도, 시도 횟수를 쓴다) + 즉시 `Worktrees.keep`(`<작업>.kept-N`). 재시도는 새 worktree이고 지시문에 "컨텍스트 90%에서 끊겼다, 작게 읽어라"를 넣는다.
+
+**메인 60%와 `queue ack`**
+- 메인은 상한이 하나(`MAIN_LIMIT`)다. 닿으면 훅이 마무리 안내를 붙인다. "일부만 처리"를 데몬이 알 방법이 없어서 메인 전용 `queue ack <event_id>`를 더했다(`main_ack` 이벤트, 상태 불변). 한도에 닿은 뒤 정상 종료한 메인은 ack한 마지막 이벤트까지만 처리한 것으로 보고 나머지는 새 메인에 넘긴다(`main_partial`). 하나도 ack하지 않았으면 묶음의 첫 이벤트까지만 넘어간다(같은 묶음이 무한히 되풀이되지 않게 하는 안전장치). 한도에 닿지 않고 끝난 메인은 5단계처럼 묶음 전체를 소비한다.
+
+**컨테이너(L0)** (`hflow/container.py`)
+- **범위: 병합 관문의 `acceptance`만 가둔다.** `merge_gate`의 `runner` 주입점에 `ContainerRunner`를 꽂는다(데몬과 `hflow gate` 둘 다). 기본 꺼짐(`CONTAINER` 비움).
+- **서브·메인 세션의 컨테이너화는 만들지 않았다.** 공식 문서(개발 컨테이너·인증)로 확인한 이유: ① 인증 정보를 컨테이너에 넣어야 하는데 개발 컨테이너 문서가 "컨테이너 안에서 접근 가능한 모든 것의 유출을 막지 못한다"고 경고한다 ② 모델 API 통신 때문에 네트워크 기본 차단이 불가능하고 송신 방화벽은 `NET_ADMIN`·iptables로 직접 만들어야 한다 ③ 서브의 `hflow queue`가 쓰는 큐 DB를 마운트해야 해서 역할 검사 우회가 생긴다 ④ Windows에서 worktree `.git` 링크가 호스트 경로다. 그래서 L0 도입으로 codex·agy 정책(배정 불가)을 바꾸지도 않았다.
+- 저장소 본체는 마운트하지 않는다(설계서의 "나머지 읽기 전용"보다 엄격). git 읽기를 위해 POSIX에서만 `.git`을 같은 경로에 읽기 전용으로 붙인다.
+- 네트워크 허용 목록은 구현하지 않았다. 런타임만으로는 호스트 단위 강제가 안 된다. `none` 또는 사용자가 만든 네트워크 이름만 받는다.
+- **엄격 모드가 기본**이다: 켰는데 못 쓰면 비격리로 내려가지 않고 관문을 `SANDBOX_UNAVAILABLE`로 보류한다(`SandboxRefused` → `_defer`). 작업 탓이 아니므로 실패로 세지 않고, 3번 연달아면 `GATE_STUCK`으로 메인·사용자가 안다. 런타임 확인은 `GUARD_CHECK_TTL`초 재사용 뒤 다시 한다. `CONTAINER_STRICT=no`는 호스트 실행을 허용하되 이벤트·`status`로 드러낸다.
+- `docker run`의 종료 코드 125(런타임 자신의 실패)는 `ACCEPTANCE_FAILED`가 아니라 보류다(진짜 테스트가 125로 끝나는 경우는 이것으로 보류될 수 있다).
+- 이미지는 내려받지 않는다(`--pull never`). 이 PC에는 도커·포드가 없어 실제 컨테이너 시험은 하지 못했다(스모크 시험은 런타임과 `HFLOW_TEST_CONTAINER_IMAGE`가 있으면 돈다).
+- 상태 파일(`daemon-state.json`)에 `sandbox`를 남기고 `hflow status`가 `격리:` 줄로 보인다(꺼짐도 "acceptance는 호스트에서 실행된다"로 드러낸다).
+
+**스스로 정한 그 밖의 것**
+- `sessions.output_tokens`에는 마지막 요청의 출력 토큰을 적는다(누적이 아니다).
+- `graphify`는 이 환경에 없어 `graphify update .`를 실행하지 못했다(2~5단계와 같다).
+

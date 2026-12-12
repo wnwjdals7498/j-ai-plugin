@@ -25,7 +25,7 @@ description: HERDR_CREW_ROLE=sub인 herdr 서브 세션이 메인에게서 지�
 - 로그·인계 노트·결정 문서는 `.hflow/` 아래에 쓴다(`.hflow/logs/<id>.md`, `.hflow/handoff/<id>.md`, `.hflow/decisions/<id>.md`). git이 이 폴더를 무시해서 `git add -A`로 커밋되지 않는다. 명세가 커밋돼 있지 않으면 `.hflow/spec/<명세 경로>`에 복사돼 있다.
 - 끝나면 `Q finish <id> --summary "30자 이내" --outputs <파일...> --log .hflow/logs/<id>.md`. **이것은 종료 보고일 뿐 `DONE`이 아니다.** 판정(범위 검사·acceptance·rebase·병합)은 병합 관문이 한다.
 - 실패하면 `Q fail <id> --code <TOOL_ERROR|SPEC_AMBIGUOUS|PERMISSION_DENIED|ACCEPTANCE_FAILED> [--retryable] --summary "..."`.
-- 데몬이 컨텍스트 한도(80%)를 알리면 `.hflow/handoff/<id>.md`에 진행 상황·남은 일·주의할 점을 쓰고 `Q handoff <id> --note .hflow/handoff/<id>.md`로 종료한다. 다시 시작하면 같은 worktree에서 이어서 한다.
+- 데몬이 컨텍스트 사용률을 실측한다(네가 재지 않는다). 80%에 닿으면 도구 결과 옆에 `[herdr-flow 컨텍스트 안내]`로 시작하는 알림이 붙는다. 그러면 하던 단계를 마무리하고 `.hflow/handoff/<id>.md`에 진행 상황·남은 일·주의할 점을 쓰고 `Q handoff <id> --note .hflow/handoff/<id>.md`로 종료한다. 다시 시작하면 같은 worktree에서 이어서 한다. 90%에서는 데몬이 세션을 강제 종료하고 재시도는 새 worktree에서 처음부터 시작한다.
 - 사람의 결정이 필요하면 `.hflow/decisions/<id>.md`(배경 / 결정할 질문 1개 / 선택지 2~4개와 영향 / 추천안과 이유 / 막히는 작업)를 쓰고 `Q human <id> --doc .hflow/decisions/<id>.md --summary "..."`로 **즉시 종료**한다. 기다리지 않는다.
 - 범위(`target_scope`) 밖의 일을 발견하면 직접 하지 않고 `Q propose --from <id> --spec ... --scope ... --reason "60자 이내"`로 제안만 한다.
 - 데몬 모드에서는 모든 도구 호출이 L1 보안 훅을 거친다(`herdr-flow-main`의 `references/security.md`). 파일 도구는 바로 판정된다. 셸은 `acceptance` 원문, 지시문에 적힌 `hflow` 명령, 경로 없는 작은 읽기 명령(`ls cat grep git status/diff/log` 등)만 바로 실행되고 `cd`·`git commit`·`rm`·`pytest` 등은 메인의 일회성 허용을 기다린다(최대 5분, 시간 초과는 거부). 푸시·배포·외부 전송·worktree 밖 쓰기·비밀 값·`.git`·큐 폴더·환경 변수 변경은 작업이 `NEEDS_HUMAN`이 되고 호출이 막힌다. 막혔다는 메시지가 오면 우회하지 말고 하던 일을 멈춘다. 종료 보고(`finish`·`fail` 등) 뒤에는 도구를 쓸 수 없다.

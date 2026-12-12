@@ -65,6 +65,7 @@ Q permit  REQ-088 --once --scope "docs/**"
 Q deny    REQ-088 --reason "..."
 Q snapshot [--decisions 20] [--all] [--json]
 Q log     "T-042는 범위를 줄여 재등록" [--task T-042]
+Q ack     123                      # 이벤트 123까지 처리했다고 데몬에 알린다(컨텍스트 한도로 일찍 끝나는 메인용, daemon.md 7절)
 Q show    T-042 [--json]
 ```
 
@@ -73,6 +74,7 @@ Q show    T-042 [--json]
 - `permit`은 `--once --scope`가 둘 다 있어야 한다(범위·횟수를 한정한 일회성 허용만). 15분 안에 쓰지 않으면 만료된다. 확신이 없으면 허용하지 말고 `human`으로 사람에게 넘긴다. 요청의 `target`(파일은 상대 경로, 작업 폴더 밖 읽기는 절대 경로, 셸은 명령 원문 전체)과 L1 훅의 규칙은 `security.md`다.
 - `cancel`은 기본으로 그 작업 하나만 취소하고, 후속은 `PENDING`으로 남아 `BLOCKED(선행 실패)`다. `--cascade`를 주면 후속 `PENDING`을 한 트랜잭션으로 함께 취소하고(각각 이벤트 기록), 취소할 수 없는 후속(진행 중 등)은 건드리지 않고 알려 준다. 서브는 `cancel`을 쓸 수 없다.
 - 판단을 내릴 때마다 `log`로 한 줄을 남기고 종료한다(다음 메인 세션의 입력이다).
+- `ack <event_id>`는 `main_ack` 이벤트만 남긴다(상태를 바꾸지 않는다). 데몬은 메인이 컨텍스트 한도(60%)에 닿은 뒤 끝났을 때만 이것을 읽어 처리 커서를 부분 전진시킨다. 서브는 쓸 수 없다.
 
 ## 5. 종료 코드
 
@@ -92,7 +94,7 @@ Q show    T-042 [--json]
 |---|---|---|
 | `TIMEOUT` | 재시도 | 데몬 |
 | `CONTEXT_HANDOFF` | 재시도(`handoff_count`+1, `attempt` 그대로) | `handoff` |
-| `CONTEXT_KILLED` | 재시도 | 데몬 |
+| `CONTEXT_KILLED` | 재시도(컨텍스트 90%에서 강제 종료, worktree는 `.kept-N`으로 보존) | 데몬 |
 | `TOOL_ERROR` | 재시도 | 서브·데몬 |
 | `MERGE_CONFLICT` | 재시도 | 데몬 |
 | `ACCEPTANCE_FAILED` | 재시도, 연속 2번째면 치명 | 서브·데몬 |

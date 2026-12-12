@@ -65,7 +65,7 @@
 - 내린 판단마다 `queue log "<한 줄>" [--task T-id]`를 남긴다. 다음 메인이 이것을 입력으로 받는다.
 - 파일은 보고서 폴더와 저장소의 `.hflow-input/`(새 명세·결정 문서)에만 쓴다. 다른 편집은 거부된다.
 - 사용자에게 알릴 내용은 지시문이 알려 준 보고서 파일에 마크다운으로 쓴다. 여러 건은 한 보고로 묶는다. 사용자는 `hflow decide`·`hflow status`로 읽는다.
-- 사용률이 `MAIN_LIMIT`(60%)을 넘으면 지금 이벤트를 마무리하고 끝낸다. 처리 못 한 이벤트는 데몬이 새 메인에 다시 넘긴다.
+- 데몬이 컨텍스트 사용률을 실측한다(네가 재지 않는다). `MAIN_LIMIT`(60%)을 넘으면 도구 결과 옆에 `[herdr-flow 컨텍스트 안내]`가 붙는다. 그러면 지금 이벤트만 마무리하고 끝낸다. 이벤트 하나를 끝낼 때마다 `queue ack <event_id>`를 불러 두면, ack하지 않은 이벤트는 데몬이 새 메인에 다시 넘긴다(하나도 ack하지 않으면 첫 이벤트까지만 넘어가서 멈추지 않는다).
 - 끝났다는 표지로 화면에 `CREW-DONE <세션 id>` 한 줄을 출력한다(지시문이 알려 준다).
 
 **이벤트별 처리**
@@ -79,7 +79,7 @@
 | `NEEDS_HUMAN` | 결정 문서를 읽고 **여러 건을 하나의 보고**로 묶는다(질문·선택지·추천안·막히는 작업). 대신 결정하지 않는다. |
 | `HUMAN_DECISION_RECEIVED` | 사용자 결정이 작업의 `human_decision`에 들어 있다. 필요하면 명세·범위를 고치고 `queue requeue <task>`로 되살린다. |
 | `PERMISSION_ESCALATED` | `security.md` 4절. 범위와 횟수를 한정한 일회성 허용만, 확신이 없으면 `deny`. 이 이벤트는 **기다리지 않고 따로** 불린다(서브가 최대 `MAIN_PERMISSION_WAIT`초 동기로 기다린다). 빨리 끝낸다. |
-| `GATE_STUCK` | 병합 관문이 작업 탓이 아닌 이유로 계속 보류된다. 원인(`gate_deferred` 이벤트의 `reason`: `INTEGRATION_DIRTY`·`INTEGRATION_BUSY`·`LOCK_BUSY`…)을 사용자에게 알리고 조치를 요청한다. |
+| `GATE_STUCK` | 병합 관문이 작업 탓이 아닌 이유로 계속 보류된다. 원인(`gate_deferred` 이벤트의 `reason`: `INTEGRATION_DIRTY`·`INTEGRATION_BUSY`·`LOCK_BUSY`·`SANDBOX_UNAVAILABLE`(컨테이너 격리를 켰는데 쓸 수 없음)…)을 사용자에게 알리고 조치를 요청한다. 격리 설정은 사용자의 몫이다(네가 `CONTAINER_STRICT`를 바꾸지 않는다). |
 | `QUEUE_DRAINED` | 실행 가능·진행 중인 작업이 없다. 최종 보고서: 완료·취소·미해결(`NEEDS_HUMAN`·`FAILED_FATAL`) 항목과 다음에 사용자가 할 일. |
 
 ## 4. 지시문 틀
@@ -110,8 +110,46 @@
 | `HEADLESS_COMMAND` | (비움) | headless가 실행할 명령. JSON 배열 권장(시험·특수 설치용) |
 | `STALE_CATALOG` | `block` | 카탈로그가 168시간 넘게 갱신 안 됐을 때 `block`(배정을 기다림) 또는 `allow` |
 
+6단계 추가분(컨텍스트 측정·컨테이너):
+
+| 이름 | 기본 | 뜻 |
+|---|---|---|
+| `CONTEXT_LIMIT` | 200000 | 모델 컨텍스트 한도(토큰). 사용률의 분모. 1M 컨텍스트 모델은 `CONTEXT_LIMITS`로 따로 정한다 |
+| `CONTEXT_LIMITS` | (비움) | 모델별 한도. JSON 객체 `{"모델 이름 조각": 토큰 수}`. 모델 이름에 조각이 들어 있는 첫 항목이 `CONTEXT_LIMIT`보다 우선 |
+| `CONTEXT_FIRST_READ` | 120 | 세션을 띄운 뒤 이 시간(초) 안에 토큰 실측값이 없으면 "측정 불가"로 기록한다 |
+| `CONTAINER` | (비움 = 꺼짐) | `auto`·`docker`·`podman`이면 병합 관문의 `acceptance`를 컨테이너에서 돌린다(선택 기능, `security.md` "L0 컨테이너") |
+| `CONTAINER_STRICT` | `yes` | `yes`: 켰는데 런타임을 쓸 수 없으면 관문을 보류한다(`SANDBOX_UNAVAILABLE`, 비격리로 내려가지 않는다). `no`: 호스트에서 돌리고 기록·`status`에 표시 |
+| `CONTAINER_IMAGE` | (비움) | 미리 받아 둔 이미지. 이미지는 내려받지 않는다(`--pull never`) |
+| `CONTAINER_NETWORK` | `none` | `none`은 네트워크 차단. 다른 값은 사용자가 만든 네트워크 이름(호스트 단위 허용 목록은 강제하지 못한다) |
+| `CONTAINER_CPUS` | 2 | CPU 제한(코어 수) |
+| `CONTAINER_MEMORY` | 2g | 메모리 제한(스왑 포함) |
+| `CONTAINER_PIDS` | 512 | 프로세스 수 제한 |
+
 ## 6. 알려진 한계
 
 - 메인은 `dontAsk` 모드에서 읽기, `hflow`, 보고서·`.hflow-input/` 편집만 쓴다(`security.md`). herdr 패널 메인에도 같은 인자를 주지만, 폴더 신뢰·권한 창에서 멈추면 데몬은 `BLOCKED`로 보고 기동 실패로 처리한다(자동 승인하지 않는다).
-- 컨텍스트 사용률(60/80/90%) 측정과 인계 지시 주입, 컨테이너(L0)는 6단계다. 지금은 `IDLE_TIMEOUT`·`MAIN_RUN_LIMIT`·리스 만료로만 멈춤을 잡는다.
+- 컨텍스트 측정은 claude 세션만 된다(아래 7절). 측정할 수 없는 세션은 60/80/90%가 집행되지 않고 `IDLE_TIMEOUT`·`MAIN_RUN_LIMIT`·리스 만료로만 멈춤을 잡는다.
+- 컨테이너(L0)는 **병합 관문의 `acceptance`만** 가둔다. 서브·메인 세션을 컨테이너에서 띄우는 기능은 만들지 않았다(이유는 `security.md`).
 - 데몬이 죽으면 살아 있던 headless 자식은 출력 파이프가 끊겨 같이 끝난다. herdr 패널은 남을 수 있고, 다음 `start`의 복구가 기록된 패널을 닫는다.
+
+## 7. 컨텍스트 측정·집행(설계서 5장)
+
+데몬이 매 바퀴 세션의 토큰 실측값으로 `사용률 = 마지막 요청의 입력 토큰(입력+캐시 생성+캐시 읽기) / 모델 한도`를 구해 `sessions.peak_ctx_pct`(최고값, 낮아지지 않음)·`input_tokens`에 적는다. LLM에게 묻지 않는다.
+
+| 백엔드 | 실측 출처 |
+|---|---|
+| headless | `claude -p --output-format stream-json`의 `assistant` 줄의 `message.usage`(서브에이전트 줄은 제외) |
+| herdr(claude 패널) | 세션 transcript(JSONL)의 마지막 `assistant` 줄. 경로는 L1 훅이 받은 `transcript_path`를 `<큐 폴더>/runs/<세션 id>/transcript.path`에 남긴 것이다(서브 첫 도구 호출 때부터 읽힌다) |
+| 그 밖의 호스트(codex·agy…) | 측정 불가. `context_unmeasured` 이벤트를 한 번 남기고 `hflow status`의 세션 줄에 `컨텍스트 측정 불가(사유)`가 보인다. 이 세션에는 60/80/90%가 집행되지 않는다 |
+
+| 사용률 | 서브 | 메인 |
+|---|---|---|
+| `SUB_SOFT_LIMIT`/`MAIN_LIMIT` 60% | `context_soft` 이벤트 기록만(세션당 작업 1개라 사실상 기록용) | 훅이 마무리 안내를 붙인다. 메인은 `queue ack`한 이벤트까지만 소비된다(`main_partial` 이벤트) |
+| `SUB_HARD_LIMIT` 80% | 훅이 **인계 안내**를 붙인다(`context_handoff_requested`). 서브가 `.hflow/handoff/<id>.md`를 쓰고 `queue handoff`로 끝내면 `CONTEXT_HANDOFF` → 같은 worktree에서 새 세션이 이어서 한다(`attempt` 그대로). 인계가 `MAX_HANDOFFS`(2)를 넘으면 `TASK_TOO_LARGE`(`FAILED_FATAL`)로 메인이 더 잘게 나눈다 | - |
+| `SUB_KILL_LIMIT` 90% | 데몬이 강제 종료(`context_killed`) → `CONTEXT_KILLED`(재시도), worktree는 `<작업>.kept-N`으로 보존, 재시도는 새 worktree에서 시작(시도 횟수를 쓴다) | - |
+
+- **안내는 훅 응답으로 넣는다**(`hookSpecificOutput.additionalContext`, 공식 문서: PreToolUse에서는 도구 결과 옆에 시스템 알림으로 들어간다). 그래서 herdr·headless에서 같다. 데몬이 세션 폴더에 `notice.json`을 쓰면 L1 훅이 다음 도구 호출부터 최대 3번 붙인다(막은 호출에는 붙이지 않는다). 도구를 한 번도 안 쓰고 오래 생각하는 세션에는 닿지 않는다 — 그 경우의 백스톱이 90% 강제 종료다.
+- 인계 지시를 받은 서브가 L1 때문에 막히지 않는다: `.hflow/` 아래 쓰기와 서브용 `queue handoff`는 자동 허용이고(시험으로 고정), 데몬은 보고하지 않은 서브에만 지시·강제 종료를 한다(이미 `finish`한 세션은 건드리지 않는다).
+- 인계·실패 보고를 낸 앞 세션이 아직 끝나는 중이면(`REPORT_GRACE` 안) 같은 작업의 새 세션을 띄우지 않는다. 같은 worktree에 둘이 겹치지 않게 한다.
+- 임계값은 출발값이다(설계서 5.4). `peak_ctx_pct` 구간별 재시도율 집계(5.3·5.4)는 만들지 않았다. `sessions` 표에서 직접 집계할 수 있다.
+
