@@ -1,0 +1,17 @@
+{
+  "name": "herdr-flow",
+  "version": "0.1.0",
+  "description": "herdr 안에서 메인 세션 1개와 서브 세션으로 일하는 규칙(모델 선택·슬롯·감시)과 장기 작업 처리 도구",
+  "author": {
+    "name": "herdr-flow"
+  },
+  "userConfig": {
+    "python_path": {
+      "type": "string",
+      "default": "python",
+      "title": "Python 3.9+ 실행 파일",
+      "description": "훅이 쓰는 Python 3.9 이상 실행 파일. 이름(python, py) 또는 절대 경로. Windows에서는 python3 별칭이 막혀 있을 수 있으므로 python 또는 절대 경로를 쓴다."
+    }
+  },
+  "displayName": "herdr-flow"
+}

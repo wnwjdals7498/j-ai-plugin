@@ -1,0 +1,20 @@
+#!/bin/sh
+# hflow 진입점(POSIX·Git Bash). 쓸 수 있는 Python 3.9+를 찾아 scripts/hflow.py를 실행한다.
+# 순서: HFLOW_PYTHON, python, python3, py -3. 후보마다 버전을 확인해 막힌 별칭(Windows python3 스텁)을 건너뛴다.
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 3
+entry="$root/scripts/hflow.py"
+probe='import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'
+
+if [ -n "${HFLOW_PYTHON:-}" ]; then
+    exec "$HFLOW_PYTHON" -B "$entry" "$@"
+fi
+for cand in python python3; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "$probe" >/dev/null 2>&1; then
+        exec "$cand" -B "$entry" "$@"
+    fi
+done
+if command -v py >/dev/null 2>&1 && py -3 -c "$probe" >/dev/null 2>&1; then
+    exec py -3 -B "$entry" "$@"
+fi
+echo "hflow needs Python 3.9 or later. Install it or set HFLOW_PYTHON." >&2
+exit 3
