@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Mapping, NoReturn, Optional
 
 from ledger import flows, oscompat, privacy, proc, trailers, work
-from ledger.adapters import WorkTracker
+from ledger.adapters import DocWatch, WorkTracker
 from ledger.check import CheckReport, run_check
 from ledger.doccli import add_doc_parser, run_doc
 from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
@@ -18,12 +18,12 @@ from ledger.locations import native_path
 from ledger.logcli import add_log_parser, run_log
 from ledger.migrate_apply import load_checked, run_apply, run_preview
 from ledger.miniyaml import MiniYamlError
-from ledger.factory import make_tracker
+from ledger.factory import make_doc_watch, make_tracker
 from ledger.documents import UnitDocSource
 from ledger.profiles import REPO_ENTRY_GUIDE, Connection
 from ledger.records import make_record_store
 from ledger.secrets import find_secrets
-from ledger.settings import guard_command, resolve_settings
+from ledger.settings import RepoSettings, guard_command, resolve_settings
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "skills" / "ledger-plan" / "templates"
 # 파일·경로를 받는 인자의 dest. 자유 문장과 날짜(`log show --from`)는 넣지 않는다.
@@ -201,14 +201,48 @@ def _sync_active_work(here: Path, code: str, *, clear: bool) -> None:
                 print("경고: 이전 활성 작업을 지우지 못해 이전 작업이 남아 있을 수 있습니다", file=sys.stderr)
 
 
-def _run_work(args: argparse.Namespace, client: WorkTracker) -> int:
+def _doc_watch(settings: RepoSettings, env: Mapping[str, str]) -> Optional[DocWatch]:
+    """고정 문서 경고용 조회기. 설정이 모자라면 경고만 건너뛴다(작업 기록은 막지 않는다)."""
+    try:
+        return make_doc_watch(settings, env)
+    except ServiceError:
+        print("경고: 문서 확인을 건너뜀 (Outline 설정을 확인하세요)", file=sys.stderr)
+        return None
+
+
+def _git_out(path: Path, *args: str) -> Optional[str]:
+    try:
+        proc = subprocess.run(  # nosec B603 B607 # 고정 git 명령(shell=False)
+            ["git", *args],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            encoding=oscompat.text_encoding(),
+            check=False,
+        )
+    except OSError:
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _git_state(path: Path) -> Optional[work.GitState]:
+    """작업 브랜치·HEAD·push 여부. git 저장소가 아니거나 커밋이 없으면 `None`이다(인계는 그대로 남긴다)."""
+    head = _git_out(path, "rev-parse", "--verify", "HEAD")
+    if not head:
+        return None
+    branch = _git_out(path, "rev-parse", "--abbrev-ref", "HEAD")
+    remotes = _git_out(path, "branch", "-r", "--contains", head)
+    return work.GitState(branch if branch and branch != "HEAD" else "(detached)", head, bool(remotes))
+
+
+def _run_work(args: argparse.Namespace, client: WorkTracker, docs: Optional[DocWatch] = None) -> int:
     now = datetime.now(timezone.utc).astimezone()
     here = Path(args.repo) if args.repo else Path.cwd()
     if args.work_command == "start":
         print(work.start(client, args.code, work.short_host(), now, take=args.take))
         _sync_active_work(here, args.code, clear=False)
     elif args.work_command == "note":
-        print(work.note(client, args.code, args.did, args.next_step, now))
+        print(work.note(client, args.code, args.did, args.next_step, now, _git_state(here)))
     elif args.work_command == "verify":
         head = _git_head(here)
         exit_code = args.exit_code
@@ -218,7 +252,7 @@ def _run_work(args: argparse.Namespace, client: WorkTracker) -> int:
             after = _git_head(here)
             if after != head:
                 raise work.WorkError(f"검증 중 HEAD 변경: {head[:7]} → {after[:7]}. 기록하지 않았습니다")
-        print(work.verify(client, args.code, args.cmd, exit_code, head, now, limits=args.limits))
+        print(work.verify(client, args.code, args.cmd, exit_code, head, now, limits=args.limits, docs=docs))
         return 1 if args.run and exit_code != 0 else 0
     else:
         head = _git_head(here) if args.mode == "done" else ""
@@ -233,6 +267,7 @@ def _run_work(args: argparse.Namespace, client: WorkTracker) -> int:
             cause=args.cause,
             fix=args.fix,
             reason=args.reason,
+            docs=docs,
         )
         print(message)
         _sync_active_work(here, args.code, clear=True)
@@ -387,11 +422,20 @@ def main(
                 if settings.storage == "repo-ledger"
                 else flows.project_from_settings(settings, tracker)
             )
-            print(work.render_next(tracker, project, make_record_store(settings), datetime.now(timezone.utc)))
+            print(
+                work.render_next(
+                    tracker,
+                    project,
+                    make_record_store(settings),
+                    datetime.now(timezone.utc),
+                    docs=_doc_watch(settings, effective_env),
+                )
+            )
             return 0
 
         if args.command == "work":
-            return _run_work(args, bundle.tracker)
+            watch = _doc_watch(settings, effective_env) if args.work_command in ("verify", "end") else None
+            return _run_work(args, bundle.tracker, watch)
 
         if args.command == "init":
             cfg = flows.init_repo(

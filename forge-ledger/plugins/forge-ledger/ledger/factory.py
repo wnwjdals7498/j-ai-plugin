@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional, Union
 
-from ledger.adapters import ForgeAdapter, PmAdapter
+from ledger.adapters import DocWatch, ForgeAdapter, PmAdapter
 from ledger.errors import OutlineError
 from ledger.flows import SecretFound
 from ledger.gitea import GiteaClient, GiteaSettings
@@ -46,8 +46,8 @@ def connection_env(conn: Connection, env: Mapping[str, str]) -> dict[str, str]:
 _PLAINTEXT_HOSTS_ENV = "FORGE_LEDGER_OUTLINE_PLAINTEXT_HOSTS"
 
 
-def make_outline(settings: RepoSettings, env: Mapping[str, str]) -> OutlineDocuments:
-    """`docs: outline` 저장소의 Outline 문서 작업기. 주소·키는 연결 프로필 또는 환경 변수에서 읽는다.
+def make_outline_client(settings: RepoSettings, env: Mapping[str, str]) -> OutlineClient:
+    """`docs: outline` 저장소의 Outline 클라이언트. 주소·키는 연결 프로필 또는 환경 변수에서 읽는다.
 
     평문 `http://` 허용 호스트는 프로필의 `allow_plaintext_hosts`와 환경 변수
     `FORGE_LEDGER_OUTLINE_PLAINTEXT_HOSTS`(쉼표로 구분)의 합집합이다. 어느 쪽에도 없으면 평문 주소는 거부된다.
@@ -60,8 +60,36 @@ def make_outline(settings: RepoSettings, env: Mapping[str, str]) -> OutlineDocum
     hosts = [h.strip() for h in env.get(_PLAINTEXT_HOSTS_ENV, "").split(",") if h.strip()]
     hosts.extend(settings.docs_conn.allow_plaintext_hosts)
     limiter = make_shared_limiter(url, token, env, per_minute=60)
-    client = OutlineClient(url, token, allow_plaintext_hosts=hosts, limiter=limiter)
-    return OutlineDocuments(client, settings.docs_collection)
+    return OutlineClient(url, token, allow_plaintext_hosts=hosts, limiter=limiter)
+
+
+def make_outline(settings: RepoSettings, env: Mapping[str, str]) -> OutlineDocuments:
+    """`docs: outline` 저장소의 Outline 문서 작업기."""
+    return OutlineDocuments(make_outline_client(settings, env), settings.docs_collection)
+
+
+class OutlineDocWatch:
+    """`work`가 고정 문서의 현재 버전과 `[반영]` 기록을 읽는 Outline 어댑터(읽기 전용)."""
+
+    def __init__(self, client: OutlineClient) -> None:
+        self._client = client
+
+    def latest(self, doc_id: str) -> tuple[int, str]:
+        doc = self._client.get_document(doc_id)
+        return doc.revision, doc.sha256
+
+    def has_stamp(self, doc_id: str, commit: str, work_code: str) -> bool:
+        # `ledger doc stamp`가 남기는 `[반영] <커밋 7자> <작업 코드> (<urlId>@<rev>)` 줄과 같은 머리말이다.
+        head = f"[반영] {commit.strip().lower()[:7]} {work_code} ("
+        doc = self._client.get_document(doc_id)
+        return any(c.text.strip().startswith(head) for c in self._client.list_comments(doc.id))
+
+
+def make_doc_watch(settings: RepoSettings, env: Mapping[str, str]) -> Optional[DocWatch]:
+    """문서 변경 경고에 쓸 문서 조회기. `docs: outline`이 아니면 `None`이다."""
+    if settings.docs != "outline":
+        return None
+    return OutlineDocWatch(make_outline_client(settings, env))
 
 
 def make_plane_client(url: str, workspace: str, token: str, env: Mapping[str, str]) -> PlaneClient:
