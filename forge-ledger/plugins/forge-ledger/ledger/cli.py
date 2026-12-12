@@ -11,6 +11,7 @@ from typing import Mapping, NoReturn, Optional
 from ledger import flows, oscompat, privacy, proc, trailers, work
 from ledger.adapters import WorkTracker
 from ledger.check import CheckReport, run_check
+from ledger.doccli import add_doc_parser, run_doc
 from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
 from ledger.hubcli import HUB_COMMANDS, add_hub_parsers, run_hub
 from ledger.locations import native_path
@@ -26,7 +27,7 @@ from ledger.settings import guard_command, resolve_settings
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "skills" / "ledger-plan" / "templates"
 # 파일·경로를 받는 인자의 dest. 자유 문장과 날짜(`log show --from`)는 넣지 않는다.
-_PATH_ARGS = ("repo", "from_file", "body_file", "file")
+_PATH_ARGS = ("repo", "from_file", "body_file", "file", "out_file")
 
 
 class _CliInputError(Exception):
@@ -108,6 +109,7 @@ def _build_parser() -> _ArgumentParser:
     fact_add.add_argument("--ref", default="", help="출처")
 
     _add_work_parsers(sub, repo_parent)
+    add_doc_parser(sub, repo_parent)
     add_hub_parsers(sub, repo_parent)
     add_log_parser(sub)
 
@@ -349,7 +351,7 @@ def main(
             strict_config=args.command == "work",
             defer_default_config_errors=args.command != "work",
         )
-        connections = [settings.tracker_conn, settings.forge_conn]
+        connections = [settings.tracker_conn, settings.forge_conn, settings.docs_conn]
         repo = settings.repo
         subcommand = getattr(args, f"{args.command}_command", "")
         if args.command == "init" and settings.storage == "agent-memory":
@@ -361,6 +363,15 @@ def main(
             raise ValueError("repository forge conflicts with profile")
         if settings.storage == "agent-memory" and args.command == "next" and not settings.has_repo_entry:
             raise flows.FlowError(REPO_ENTRY_GUIDE)
+        if args.command == "doc":
+            return run_doc(
+                args,
+                settings,
+                effective_env,
+                lambda: make_tracker(settings, effective_env, templates=_TEMPLATES_DIR, check_workspace=True).tracker,
+                out=sys.stdout,
+                err=sys.stderr,
+            )
         if args.command == "fact":
             print(make_record_store(settings).add_fact(args.text, args.ref, date.today()))
             return 0

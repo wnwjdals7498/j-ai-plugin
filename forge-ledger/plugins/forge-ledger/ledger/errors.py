@@ -13,11 +13,13 @@ def redact_connection_error(message: str, env: Mapping[str, str], connections: S
         env.get("FORGE_LEDGER_PLANE_TOKEN", ""),
         env.get("FORGE_LEDGER_GITEA_TOKEN", ""),
         env.get("FORGE_LEDGER_GITLAB_TOKEN", ""),
+        env.get("FORGE_LEDGER_OUTLINE_TOKEN", ""),
     }
     urls = {
         env.get("FORGE_LEDGER_PLANE_URL", ""),
         env.get("FORGE_LEDGER_GITEA_URL", ""),
         env.get("FORGE_LEDGER_GITLAB_URL", ""),
+        env.get("FORGE_LEDGER_OUTLINE_URL", ""),
     }
     for conn in connections:
         urls.add(conn.url)
@@ -72,6 +74,22 @@ class DuplicateError(ServiceError):
 
 class UnsupportedError(ServiceError):
     """지원하지 않는 기능."""
+
+
+class OutlineError(ServiceError):
+    """Outline API 요청 중 발생한 일반 오류."""
+
+
+class OutlineAuthError(OutlineError, AuthError):
+    """Outline 인증 또는 권한 오류."""
+
+
+class OutlineUnavailable(OutlineError, UnavailableError):
+    """Outline 연결 실패 또는 재시도 후에도 복구되지 않은 서버·속도 오류."""
+
+
+class OutlineConflict(OutlineError, ConflictError):
+    """문서가 그사이 바뀌어 덮어쓰기를 중단했다."""
 
 
 class WorklogProjectMissing(ServiceError):

@@ -71,6 +71,8 @@ class Connection:
     token_env: str = ""
     client_id: str = ""
     redirect_uri: str = ""
+    # `http://` 주소로 API 키를 보내도 되는 호스트. 비어 있으면 평문 주소는 거부된다(Outline).
+    allow_plaintext_hosts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,7 @@ class Profile:
     hooks: HookPolicy
     instructions: Instructions
     secret_check_mcp: tuple[str, ...]
+    docs_conn: Connection = Connection("plane")
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,8 @@ class RepoEntry:
     team: str = ""
     project_id: str = ""
     project_name: str = ""
+    docs: str = ""
+    docs_collection: str = ""
 
 
 @dataclass(frozen=True)
@@ -167,29 +172,48 @@ def render_search_hint(instructions: Instructions, repo: str) -> str:
     return result
 
 
-def _connection(value: Any, tracker: bool) -> Connection:
-    loc = "tracker" if tracker else "forge"
+_HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?|\[[0-9A-Fa-f:.]+\](?::[0-9]{1,5})?")
+
+
+def _plaintext_hosts(value: Any, location: str) -> tuple[str, ...]:
+    hosts = _list(value, f"{location}.allow_plaintext_hosts")
+    if not all(isinstance(item, str) and _HOST_RE.fullmatch(item.strip()) for item in hosts):
+        raise ValueError(f"invalid allow_plaintext_hosts: {location}")
+    return tuple(item.strip() for item in hosts)
+
+
+def _connection(value: Any, name: str) -> Connection:
+    """`name`은 연결 역할: `tracker`·`forge`·`docs`."""
     allowed = {"kind", "url", "token_env"}
-    if tracker:
+    if name == "tracker":
         allowed |= {"workspace", "client_id", "redirect_uri"}
-    data = _mapping(value, allowed, loc)
-    kind = _string(data, "kind", loc, True)
-    if kind not in (("plane", "linear") if tracker else ("gitea", "gitlab")):
-        raise ValueError(f"invalid kind: {loc}")
-    fields = {key: _string(data, key, loc) for key in allowed - {"kind"}}
+    if name == "docs":
+        allowed |= {"allow_plaintext_hosts"}
+    data = _mapping(value, allowed, name)
+    kind = _string(data, "kind", name, True)
+    kinds = {"tracker": ("plane", "linear"), "forge": ("gitea", "gitlab"), "docs": ("plane", "outline")}[name]
+    if kind not in kinds:
+        raise ValueError(f"invalid kind: {name}")
+    fields: dict[str, Any] = {key: _string(data, key, name) for key in allowed - {"kind", "allow_plaintext_hosts"}}
+    if name == "docs":
+        fields["allow_plaintext_hosts"] = _plaintext_hosts(data.get("allow_plaintext_hosts", []), name)
     if fields.get("url") and not fields.get("token_env"):
-        raise ValueError(f"missing token_env: {loc}")
+        raise ValueError(f"missing token_env: {name}")
     token_env = fields.get("token_env", "")
     if "token_env" in data and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token_env):
-        raise ValueError(f"invalid token_env: {loc}")
+        raise ValueError(f"invalid token_env: {name}")
     if kind == "linear" and not fields.get("workspace", "").strip():
         raise ValueError("missing workspace: tracker")
+    if fields.get("allow_plaintext_hosts") and kind != "outline":
+        raise ValueError(f"invalid allow_plaintext_hosts: {name}")
     return Connection(kind=kind, **fields)
 
 
 def _profile(value: Any) -> Profile:
     data = _mapping(
-        value, {"storage", "worklog", "tracker", "forge", "hooks", "instructions", "secret_check_mcp"}, "profiles"
+        value,
+        {"storage", "worklog", "tracker", "forge", "docs", "hooks", "instructions", "secret_check_mcp"},
+        "profiles",
     )
     storage = _string(data, "storage", "profiles", True)
     worklog = _string(data, "worklog", "profiles", True)
@@ -199,8 +223,9 @@ def _profile(value: Any) -> Profile:
         raise ValueError("아직 지원하지 않음: worklog")
     if worklog not in ("plane", "agent-memory", "off"):
         raise ValueError("invalid worklog: profiles")
-    tracker = _connection(data.get("tracker"), True)
-    forge = _connection(data.get("forge"), False)
+    tracker = _connection(data.get("tracker"), "tracker")
+    forge = _connection(data.get("forge"), "forge")
+    docs = _connection(data["docs"], "docs") if "docs" in data else Connection("plane")
     raw_hooks = _mapping(data.get("hooks", {}), {"session_summary", "auto_sync", "stop_worklog"}, "hooks")
     defaults = {"session_summary": "on", "auto_sync": "on", "stop_worklog": "on" if worklog == "plane" else "off"}
     states = {key: raw_hooks.get(key, default) for key, default in defaults.items()}
@@ -227,7 +252,9 @@ def _profile(value: Any) -> Profile:
     patterns = _list(data.get("secret_check_mcp", []), "secret_check_mcp")
     if not all(isinstance(item, str) and item.strip() for item in patterns):
         raise ValueError("invalid secret_check_mcp")
-    return Profile(storage, worklog, tracker, forge, hooks, instructions, tuple(item.strip() for item in patterns))
+    return Profile(
+        storage, worklog, tracker, forge, hooks, instructions, tuple(item.strip() for item in patterns), docs
+    )
 
 
 def _match(data: dict[str, Any], profiles: dict[str, Profile]) -> Match:
@@ -244,13 +271,21 @@ def _match(data: dict[str, Any], profiles: dict[str, Profile]) -> Match:
 
 
 def _repo(value: Any, profiles: dict[str, Profile]) -> RepoEntry:
-    data = _mapping(value, {"remote", "path", "profile", "tracker", "forge", "plane", "linear"}, "repos")
+    data = _mapping(
+        value, {"remote", "path", "profile", "tracker", "forge", "plane", "linear", "docs", "docs_collection"}, "repos"
+    )
     match = _match(data, profiles)
     profile = profiles[match.profile]
+    docs = _string(data, "docs", "repos")
+    docs_collection = _string(data, "docs_collection", "repos")
+    if docs and docs != profile.docs_conn.kind:
+        raise ValueError("inconsistent tool kind: repos")
+    if docs_collection and docs != "outline":
+        raise ValueError("invalid docs_collection: repos")
     if profile.storage == "repo-ledger":
         if any(key in data for key in ("tracker", "forge", "plane", "linear")):
             raise ValueError("invalid tool block: repos")
-        return RepoEntry(match.remote, match.path, match.profile)
+        return RepoEntry(match.remote, match.path, match.profile, docs=docs, docs_collection=docs_collection)
     tracker = _string(data, "tracker", "repos", True)
     forge = _string(data, "forge", "repos", True)
     if tracker != profile.tracker_conn.kind or forge != profile.forge_conn.kind:
@@ -276,7 +311,17 @@ def _repo(value: Any, profiles: dict[str, Profile]) -> RepoEntry:
         project_id = _string(block, "project_id", "repos.linear", True)
         project_name = _string(block, "project_name", "repos.linear", True)
     return RepoEntry(
-        match.remote, match.path, match.profile, tracker, forge, tuple(projects), team, project_id, project_name
+        match.remote,
+        match.path,
+        match.profile,
+        tracker,
+        forge,
+        tuple(projects),
+        team,
+        project_id,
+        project_name,
+        docs,
+        docs_collection,
     )
 
 

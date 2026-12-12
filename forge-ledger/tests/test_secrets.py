@@ -12,6 +12,7 @@ class TestSecrets(unittest.TestCase):
             "ipv4": "server 10.1.2.3 down",
             "ipv6": "server fd00::42 down",
             "plane_token": "plane_api_" + "a" * 32,
+            "outline_token": "ol_api_" + "A" * 38,
             "github_token": "ghp_" + "A" * 36,
             "gitlab_token": "glpat-" + "x" * 20,
             "figma_token": "figd_" + "y" * 40,

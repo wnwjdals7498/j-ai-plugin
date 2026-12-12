@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable
 
 _PLANE_REGEX = r"plane_api_[0-9a-f]{32}"
+_OUTLINE_REGEX = r"ol_api_[A-Za-z0-9_]{38}"
 _GITHUB_REGEX = r"ghp_[A-Za-z0-9]{20,}"
 _GITLAB_REGEX = r"glpat-[A-Za-z0-9_-]{20,}"
 _FIGMA_REGEX = r"figd_[A-Za-z0-9_-]{20,}"
@@ -38,6 +39,7 @@ PATTERNS: dict[str, str] = {
     "ipv4": r"\b(?:\d{1,3}\.){3}\d{1,3}\b",
     "ipv6": r"(?<![0-9A-Za-z])[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*(?![0-9A-Za-z])",
     "plane_token": _PLANE_REGEX,
+    "outline_token": _OUTLINE_REGEX,
     "github_token": _GITHUB_REGEX,
     "gitlab_token": _GITLAB_REGEX,
     "figma_token": _FIGMA_REGEX,
