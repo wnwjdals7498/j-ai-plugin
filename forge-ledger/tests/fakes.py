@@ -117,6 +117,7 @@ class FakePlaneServer:
         self.states: dict[str, list[dict[str, Any]]] = {}  # 프로젝트 id별
         self.labels: dict[str, list[dict[str, Any]]] = {}  # 프로젝트 id별
         self.comments: dict[str, list[dict[str, Any]]] = {}  # 항목 id별
+        self.relations: dict[str, dict[str, Any]] = {}  # 항목 id별 관계 응답(없으면 빈 목록 8개)
         self.me: dict[str, Any] = {"id": _FAKE_ACTOR, "email": "tester@example.com", "display_name": "테스트"}
         self._item_seq: dict[str, int] = {}
         self._tick = 0
@@ -220,6 +221,11 @@ class FakePlaneServer:
                                 }
                             self._send_json(200, page)
                             return
+                    if clean_path.endswith("/relations/") and "/work-items/" in clean_path:
+                        base: dict[str, Any] = {key: [] for key in RELATION_KEYS}
+                        base.update(owner.relations.get(parts[-2], {}))
+                        self._send_json(200, base)
+                        return
                     if clean_path.endswith("/work-items/"):
                         if owner.pages:
                             page = owner.pages.pop(0)
@@ -453,6 +459,18 @@ class FakePlaneServer:
         self.close()
 
 
+RELATION_KEYS = (
+    "blocked_by",
+    "blocking",
+    "duplicate",
+    "relates_to",
+    "start_before",
+    "start_after",
+    "finish_before",
+    "finish_after",
+)
+
+
 @dataclass
 class _FakeProject:
     id: str
@@ -463,6 +481,7 @@ class _FakeProject:
     cycles: list[dict[str, Any]] = field(default_factory=list)
     items: list[dict[str, Any]] = field(default_factory=list)
     comments: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # 항목 id별
+    relations: dict[str, dict[str, list[Any]]] = field(default_factory=dict)  # 항목 id별
     next_seq: int = 1
 
 
@@ -632,6 +651,16 @@ class FakePlane:
                     item["updated_at"] = self._next_timestamp()
                 return snapshot
         raise PlaneError(f"item not found: {item_id}")
+
+    def list_relations(self, project_id: str, item_id: str) -> dict[str, Any]:
+        self._record_and_check("list_relations", project_id, item_id)
+        self._stored_item(project_id, item_id)
+        stored = self._project_by_id(project_id).relations.get(item_id, {})
+        return {key: list(stored.get(key, [])) for key in RELATION_KEYS}
+
+    def add_relation(self, project_id: str, item_id: str, kind: str, other_id: Any) -> None:
+        """시험용: `item_id`의 `kind` 관계에 상대(문자열 id 또는 `{"id": ...}`)를 더한다."""
+        self._project_by_id(project_id).relations.setdefault(item_id, {}).setdefault(kind, []).append(other_id)
 
     def update_item_description(
         self,

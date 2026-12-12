@@ -162,6 +162,115 @@ class PlaneTrackerTest(unittest.TestCase):
         self.tracker.apply_change(ref, ItemChange(completed))
         self.assertEqual(self.updates(), [{"state": completed.id}])
 
+    def test_blocker_line_may_be_any_line_of_an_html_body(self):
+        source = self.make("완료", state="completed")
+        self.store(source).update(external_source=MIGRATION_SOURCE, external_id="pmt:a")
+        body = (
+            "<h2>목표</h2><p>선행을 끝낸 뒤 시작한다</p>"
+            "<h2>선행</h2><ul><li>차단: pmt:a</li></ul>"
+            "<p>메모<br/>차단: pmt:b, pmt:a</p><h2>완료 조건</h2><p>시험 통과</p>"
+        )
+        item = self.make("후행", description=body)
+        self.assertEqual(self.active(item).blockers, (Blocker("pmt:a", "completed"), Blocker("pmt:b", None)))
+        # 본문 중간에 문장으로 들어간 `차단:`은 줄 머리가 아니므로 선행이 아니다.
+        self.assertIsNone(self.active(self.make("문장", description="<p>이건 차단: 아님</p>")).blockers)
+
+    def test_blocker_key_can_be_a_work_code(self):
+        done = self.make("완료", state="completed")
+        open_ = self.make("진행", state="started")
+        item = self.make("후행", description=f"<h2>선행</h2><p>차단: {self.code(done)}, {self.code(open_)}, FL-99</p>")
+        self.assertEqual(
+            self.active(item).blockers,
+            (Blocker(self.code(done), "completed"), Blocker(self.code(open_), "started"), Blocker("FL-99", None)),
+        )
+
+    def test_priority_is_read_and_unknown_values_are_none(self):
+        cases = {"urgent": "urgent", "high": "high", "medium": "medium", "low": "low", "none": "none"}
+        for given, shown in cases.items():
+            item = self.make(f"p-{given}")
+            self.store(item)["priority"] = given
+            self.assertEqual(self.active(item).priority, shown)
+        for odd in (None, "", "weird"):
+            item = self.make("odd")
+            self.store(item)["priority"] = odd
+            self.assertEqual(self.active(item).priority, "none")
+        self.assertEqual(self.active(self.make("필드 없음")).priority, "none")
+
+    def test_listing_never_calls_the_relations_api(self):
+        self.make("a")
+        self.make("b", description="<p>차단: x</p>")
+        self.client.calls.clear()
+        self.tracker.list_active_items(self.project)
+        self.assertNotIn("list_relations", [c[0] for c in self.client.calls])
+
+    def _relations(self, item, *blockers, kind="blocked_by"):
+        for blocker in blockers:
+            self.client.add_relation(self.pid, item, kind, blocker)
+
+    def test_relation_blockers_read_blocked_by_with_states(self):
+        done = self.make("완료", state="completed")
+        open_ = self.make("진행", state="started")
+        item = self.make("후행", state="unstarted")
+        self._relations(item, done, open_)
+        self._relations(item, self.make("무관", state="started"), kind="blocking")  # blocked_by만 선행이다
+        ref = self.tracker.find_item(self.code(item))
+        self.assertEqual(
+            self.tracker.relation_blockers(ref),
+            (Blocker(self.code(done), "completed"), Blocker(self.code(open_), "started")),
+        )
+
+    def test_relation_blockers_accept_object_entries(self):
+        open_ = self.make("진행", state="started")
+        item = self.make("후행", state="unstarted")
+        self._relations(item, {"id": open_})
+        ref = self.tracker.find_item(self.code(item))
+        self.assertEqual(self.tracker.relation_blockers(ref), (Blocker(self.code(open_), "started"),))
+
+    def test_relation_blocker_with_unreadable_item_has_unknown_state(self):
+        item = self.make("후행", state="unstarted")
+        self._relations(item, "gone")
+        ref = self.tracker.find_item(self.code(item))
+        self.assertEqual(self.tracker.relation_blockers(ref), (Blocker("gone", None),))
+
+    def test_relation_failure_falls_back_to_body_blockers_and_is_not_retried(self):
+        done = self.make("완료", state="completed")
+        item = self.make("후행", state="unstarted", description=f"<p>차단: {self.code(done)}</p>")
+        ref = self.tracker.find_item(self.code(item))
+        self.client.fail_on["list_relations"] = ServiceError("HTTP 404")
+        self.assertEqual(self.tracker.relation_blockers(ref), ())
+        self.assertEqual(self.tracker.item_blockers(ref), (Blocker(self.code(done), "completed"),))
+        self.assertEqual(
+            [c[0] for c in self.client.calls].count("list_relations"), 1
+        )  # 한 번 실패하면 다시 부르지 않는다
+
+    def test_client_without_relations_support_is_body_only(self):
+        class Old:
+            def __init__(self, inner):
+                self.__dict__["inner"] = inner
+
+            def __getattr__(self, name):
+                if name == "list_relations":
+                    raise AttributeError(name)
+                return getattr(self.inner, name)
+
+        tracker = PlaneTracker(Old(self.client))
+        item = self.make("후행", state="unstarted")
+        ref = tracker.find_item(self.code(item))
+        self.assertEqual(tracker.relation_blockers(ref), ())
+        self.assertIsNone(tracker.item_blockers(ref))
+
+    def test_item_blockers_merge_body_and_relations(self):
+        done = self.make("완료", state="completed")
+        open_ = self.make("진행", state="started")
+        item = self.make("후행", state="unstarted", description=f"<h2>선행</h2><p>차단: {self.code(done)}</p>")
+        self._relations(item, open_, done)  # 같은 선행은 한 번만 센다
+        ref = self.tracker.find_item(self.code(item))
+        self.assertEqual(
+            self.tracker.item_blockers(ref),
+            (Blocker(self.code(done), "completed"), Blocker(self.code(open_), "started")),
+        )
+        self.assertIsNone(self.tracker.item_blockers(self.tracker.find_item(self.code(self.make("홀로")))))
+
     def test_real_fixture_work_comments(self):
         snapshot, expected = require_fixture(self, "work_comments")
         tracker, records = PlaneTracker(ReplayPlane(snapshot)), 0

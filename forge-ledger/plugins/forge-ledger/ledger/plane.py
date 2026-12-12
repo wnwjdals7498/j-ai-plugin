@@ -172,6 +172,8 @@ class PlaneLike(Protocol):
 
     def get_item(self, project_id: str, item_id: str) -> dict[str, Any]: ...
 
+    def list_relations(self, project_id: str, item_id: str) -> dict[str, Any]: ...
+
     def update_item_description(
         self,
         project_id: str,
@@ -598,6 +600,14 @@ class PlaneClient:
             "GET",
             self._projects_path(project_id, "work-items", item_id),
         )
+
+    def list_relations(self, project_id: str, item_id: str) -> dict[str, Any]:
+        """작업 항목 하나의 관계. 키는 `blocked_by`·`blocking`·`duplicate`·`relates_to`·`start_before`·
+        `start_after`·`finish_before`·`finish_after`이고, 값은 상대 작업 항목 id의 목록이다.
+
+        항목마다 1회 호출이므로 목록 조회에서 모든 항목에 부르지 않는다.
+        """
+        return self._request_dict("GET", self._projects_path(project_id, "work-items", item_id, "relations"))
 
     def update_item_description(
         self,

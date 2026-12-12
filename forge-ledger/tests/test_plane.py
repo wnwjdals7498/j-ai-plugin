@@ -919,6 +919,64 @@ class CommentTouchesItemTest(unittest.TestCase):
         fake.update_item_description(pid, item["id"], "<p>n</p>", expected_updated_at=after["updated_at"])
 
 
+class PlaneRelationsClientTest(unittest.TestCase):
+    """관계 API는 `work-items/{id}/relations/`(옛 `issues/{id}/relations/`는 404)이고 항목마다 1회 부른다."""
+
+    def setUp(self) -> None:
+        self.server = FakePlaneServer()
+        self.addCleanup(self.server.close)
+        self.client = PlaneClient(
+            PlaneSettings(base_url=self.server.base_url, workspace="forge", token=TEST_TOKEN), sleep=lambda _: None
+        )
+
+    def test_list_relations_path_and_keys(self) -> None:
+        self.server.relations["i1"] = {"blocked_by": ["i0"]}
+        found = self.client.list_relations("p1", "i1")
+        self.assertEqual(found["blocked_by"], ["i0"])
+        self.assertEqual(
+            sorted(found),
+            sorted(
+                [
+                    "blocked_by",
+                    "blocking",
+                    "duplicate",
+                    "relates_to",
+                    "start_before",
+                    "start_after",
+                    "finish_before",
+                    "finish_after",
+                ]
+            ),
+        )
+        request = self.server.requests[-1]
+        self.assertEqual(request.method, "GET")
+        self.assertEqual(request.path, "/api/v1/workspaces/forge/projects/p1/work-items/i1/relations/")
+
+    def test_list_relations_failures_are_plane_errors(self) -> None:
+        self.server.force_status = 404
+        with self.assertRaisesRegex(PlaneError, "HTTP 404"):
+            self.client.list_relations("p1", "i1")
+        self.server.force_status = 403
+        with self.assertRaises(PlaneAuthError):
+            self.client.list_relations("p1", "i1")
+        self.server.force_status = None
+        self.server.status_queue = []
+        self.server.pages = []
+        with mock.patch.object(PlaneClient, "_request", return_value=["not", "a", "dict"]):
+            with self.assertRaisesRegex(PlaneError, "형식 오류"):
+                self.client.list_relations("p1", "i1")
+
+    def test_fake_plane_relations(self) -> None:
+        fake = FakePlane()
+        pid = fake.create_project("작업", "FL")["id"]
+        item = fake.create_item(pid, "W", "", [])
+        self.assertEqual(fake.list_relations(pid, item["id"])["blocked_by"], [])
+        fake.add_relation(pid, item["id"], "blocked_by", "other")
+        self.assertEqual(fake.list_relations(pid, item["id"])["blocked_by"], ["other"])
+        with self.assertRaisesRegex(PlaneError, "item not found"):
+            fake.list_relations(pid, "missing")
+
+
 class WorkTrackerTest(unittest.TestCase):
     def test_protocol_members(self) -> None:
         self.assertEqual(
@@ -933,6 +991,8 @@ class WorkTrackerTest(unittest.TestCase):
                 "add_comment",
                 "resolve_state",
                 "apply_change",
+                "relation_blockers",
+                "item_blockers",
             },
         )
 
