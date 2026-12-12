@@ -631,6 +631,8 @@ class WorkCliTest(unittest.TestCase):
         identity = ("-c", "user.name=tester", "-c", "user.email=tester@example.com")
         self._git(*identity, "commit", "--quiet", "--allow-empty", "-m", "init")
         self.head = self._git("rev-parse", "HEAD")
+        # 원격이 없는 저장소는 push 판정을 하지 않으므로, 판정 시험을 위해 (닿지 않는) 원격을 둔다
+        self._git("remote", "add", "origin", str(Path(tmp.name) / "origin.git"))
         self.server = FakePlaneServer()
         self.addCleanup(self.server.close)
         self.env = {
@@ -916,7 +918,7 @@ class WorkCliTest(unittest.TestCase):
         """실제 원격(로컬 bare 저장소)을 두고 main을 올린 뒤, 그것을 업스트림으로 삼는 작업 브랜치를 만든다."""
         remote = self.repo.parent / "remote.git"
         subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
-        self._git("remote", "add", "origin", str(remote))
+        self._git("remote", "set-url", "origin", str(remote))
         self._git("push", "--quiet", "origin", "HEAD:refs/heads/main")
         self._git("fetch", "--quiet", "origin")
         self._git("checkout", "--quiet", "-b", "feat/from-main", "--track", "origin/main")
@@ -987,6 +989,12 @@ class WorkCliTest(unittest.TestCase):
         self.assertIn("pushed=unknown</p>", self._comments()[0])
         self.assertIn("경고: push 여부를 확인하지 못함", out)
         self.assertNotIn("미푸시", out)
+
+    def test_note_in_a_repo_without_any_remote_keeps_the_single_line_and_does_not_warn(self) -> None:
+        self._git("remote", "remove", "origin")
+        code, out, err = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
+        self.assertEqual((code, out.strip()), (0, "인계 기록: FL-1"), err)
+        self.assertEqual(self._comments()[0], "<p>[인계] did: 작성 / next: 시험</p>")
 
     def test_note_outside_git_keeps_the_single_line(self) -> None:
         self.repo = self.repo.parent / "plain"

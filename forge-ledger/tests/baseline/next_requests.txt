@@ -6,7 +6,9 @@ POST /api/v1/workspaces/forge/projects/id-1/work-items/ {"name": "[계획서] �
 POST /api/v1/workspaces/forge/projects/id-1/modules/id-3/module-issues/ {"issues": ["id-4"]}
 GET /api/v1/workspaces/forge/projects/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
-GET /api/v1/workspaces/forge/projects/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/states/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/?per_page=100 -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-3/relations/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-4/relations/ -
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-5/relations/ -

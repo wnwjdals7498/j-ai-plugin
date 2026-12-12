@@ -302,6 +302,7 @@ repos:
                     ("GET", items),
                     ("GET", project_path + "/states/?per_page=100"),
                     ("GET", project_path + "/labels/?per_page=100"),
+                    ("GET", project_path + "/work-items/item-91/relations/"),  # 3B: 선행 확인용 관계 조회
                 ],
             }
             self.assertEqual(actual_requests, allowed_requests[command[0]])

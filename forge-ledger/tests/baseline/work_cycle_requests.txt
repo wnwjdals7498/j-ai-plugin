@@ -13,6 +13,7 @@ POST /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/ {"commen
 GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
 PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-2/ {"state": "st-started", "assignees": ["user-1"]}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/relations/ -
 GET /api/v1/workspaces/forge/projects/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
 POST /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/ {"comment_html": "<p>[인계] did: 따옴표 \" ' &lt; &amp; / next: 다음</p>"}
@@ -37,6 +38,7 @@ POST /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/ {"commen
 GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
 PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-2/ {"state": "st-started", "labels": ["label-other"], "assignees": ["user-1"]}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/relations/ -
 GET /api/v1/workspaces/forge/projects/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/work-items/item-2/comments/?per_page=100 -
@@ -54,6 +56,7 @@ POST /api/v1/workspaces/forge/projects/id-1/work-items/item-3/comments/ {"commen
 GET /api/v1/workspaces/forge/projects/id-1/work-items/item-3/comments/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
 PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-3/ {"state": "st-started", "assignees": ["user-1"]}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-3/relations/ -
 GET /api/v1/workspaces/forge/projects/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/work-items/item-3/comments/?per_page=100 -
@@ -72,6 +75,7 @@ POST /api/v1/workspaces/forge/projects/id-1/work-items/item-4/comments/ {"commen
 GET /api/v1/workspaces/forge/projects/id-1/work-items/item-4/comments/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/labels/?per_page=100 -
 PATCH /api/v1/workspaces/forge/projects/id-1/work-items/item-4/ {"state": "st-started", "assignees": ["user-1"]}
+GET /api/v1/workspaces/forge/projects/id-1/work-items/item-4/relations/ -
 GET /api/v1/workspaces/forge/projects/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/work-items/?per_page=100 -
 GET /api/v1/workspaces/forge/projects/id-1/work-items/item-4/comments/?per_page=100 -
