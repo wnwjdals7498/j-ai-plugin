@@ -51,8 +51,7 @@ def locked(path, timeout=None, clock=time.monotonic, sleep=time.sleep):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        if os.fstat(fd).st_size == 0:
-            os.write(fd, b'\0')  # 잠글 바이트가 실제로 있게 한다
+        # 파일 끝을 넘는 바이트도 잠글 수 있다. 빈 파일에 바이트를 써 넣으면 다른 프로세스가 잠근 바이트와 부딪힌다.
         deadline = None if timeout is None else clock() + timeout
         while True:
             try:
