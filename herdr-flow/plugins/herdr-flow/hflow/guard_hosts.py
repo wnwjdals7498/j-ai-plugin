@@ -1,0 +1,107 @@
+"""호스트별로 L1 훅을 "강제"할 수 있는지와, 데몬 모드 서브로 배정하기 전의 점검(5단계 데몬이 부른다).
+
+판단 기준(공식 문서, 2026-12 확인):
+- Claude Code: PreToolUse 훅이 종료 코드 2를 내면 호출이 차단된다. 시간 초과·실행 실패·종료 코드 2 아닌 오류는 호출을
+  막지 않는다(`onFailure: "block"`을 줄 때만 막는다). 그래서 훅이 시작조차 못 하는 경우를 배정 전 점검(`check`)으로 막는다.
+- Codex: 훅 실패·시간 초과 때 호출이 막히는지 문서에 없고(클라우드 쪽 문서는 "오류·시간 초과·잘못된 응답이면 도구가 실행될 수
+  있다"), 훅 신뢰 승인과 `--dangerously-bypass-hook-trust` 우회가 있으며, 문서가 훅을 "완전한 강제 경계가 아니다"라고 적는다.
+  호스팅 도구(WebSearch 등)는 훅이 안 불린다. → 불확실.
+- agy: 훅 입력·차단 형식을 공식 문서로 확인하지 못했다. → 불확실.
+불확실한 호스트는 컨테이너(L0) 어댑터 없이는 데몬 모드 서브로 배정하지 않는다.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from . import guard
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+HOOK_SCRIPT = PLUGIN_ROOT / 'hooks' / 'pre_tool_use.py'
+
+# 호스트 -> 강제 가능 여부와 근거. 근거는 사람이 읽는 문장이다.
+SUPPORT = {
+    'claude': {
+        'enforceable': True,
+        'reasons': ['PreToolUse 훅이 종료 코드 2로 호출을 차단한다(공식 문서).',
+                    '시간 초과·실행 실패는 호출을 막지 않으므로 배정 전 `check`가 필요하다.'],
+    },
+    'codex': {
+        'enforceable': False,
+        'reasons': ['훅 실패·시간 초과 때 도구 실행이 막히는지 공식 문서로 확인하지 못했다(클라우드 문서는 실행될 수 있다고 적음).',
+                    '훅은 신뢰 승인이 필요하고 --dangerously-bypass-hook-trust로 우회된다.',
+                    'WebSearch 같은 호스팅 도구와 일부 경로는 훅이 불리지 않는다. 문서도 "완전한 강제 경계가 아니다"라고 적는다.'],
+    },
+    'agy': {
+        'enforceable': False,
+        'reasons': ['PreToolUse에 해당하는 훅의 입력·차단 형식을 공식 문서로 확인하지 못했다.'],
+    },
+}
+
+
+def enforceable(host):
+    return bool(SUPPORT.get(host, {}).get('enforceable'))
+
+
+def unassignable_hosts():
+    """데몬 모드 서브로 배정할 수 없는 호스트와 이유. 5단계 데몬이 배정 전에 거른다."""
+    return {host: list(info['reasons']) for host, info in SUPPORT.items() if not info['enforceable']}
+
+
+def python_command(env=None):
+    """호스트가 훅을 실행할 때 쓰는 Python 실행 명령(설정 경로 > python > py -3). 못 찾으면 None."""
+    env = os.environ if env is None else env
+    for configured in (env.get('HFLOW_PYTHON'), env.get('CLAUDE_PLUGIN_OPTION_PYTHON_PATH')):
+        if configured:
+            return [configured]
+    if shutil.which('python'):
+        return ['python']
+    if shutil.which('py'):
+        return ['py', '-3']
+    return None
+
+
+def probe(host='claude', python=None, env=None, timeout=20):
+    """훅 스크립트를 호스트와 같은 방식으로 실제 실행해 보고, 차단(종료 코드 2 + 표지)이 나오는지 확인한다. 문제 목록."""
+    env = dict(os.environ if env is None else env)
+    python = python or python_command(env)
+    if not python:
+        return ['Python 실행 파일(python, py -3, 설정 경로)을 찾지 못했다: 훅이 시작되지 못하면 호스트는 호출을 막지 않는다']
+    if not HOOK_SCRIPT.is_file():
+        return ['훅 스크립트가 없다: %s' % HOOK_SCRIPT.name]
+    env.update(HFLOW_TASK='T-0', HFLOW_GUARD_PROBE='1')
+    payload = json.dumps({'tool_name': guard.PROBE_TOOL, 'tool_input': {}}, ensure_ascii=False)
+    try:
+        done = subprocess.run(list(python) + [str(HOOK_SCRIPT), host], input=payload.encode('utf-8'), env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return ['훅을 실행하지 못했다(%s): 호스트는 이 경우 호출을 막지 않는다' % type(exc).__name__]
+    err = done.stderr.decode('utf-8', 'replace')
+    if done.returncode != 2 or guard.PROBE_MARK not in err:
+        return ['훅이 차단 신호(종료 코드 2)를 내지 않았다(종료 코드 %s): %s' % (done.returncode, err.strip()[:200])]
+    return []
+
+
+def _settings_problems(paths):
+    problems = []
+    for path in paths:
+        try:
+            data = json.loads(Path(path).read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get('disableAllHooks') is True:
+            problems.append('%s에 disableAllHooks=true가 있어 훅이 꺼진다' % Path(path).name)
+    return problems
+
+
+def check(host, python=None, env=None, settings_files=()):
+    """데몬 모드 서브를 이 호스트에 배정해도 되는지 점검한다. 문제 목록이 비면 배정 가능."""
+    if host not in SUPPORT:
+        return ['알 수 없는 호스트: %s' % host]
+    if not enforceable(host):
+        return list(SUPPORT[host]['reasons'])
+    return probe(host, python, env) + _settings_problems(settings_files)

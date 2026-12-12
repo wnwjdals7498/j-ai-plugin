@@ -12,6 +12,19 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python_path}",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/pre_tool_use.py", "claude"],
+            "timeout": 600
+          }
+        ]
+      }
     ]
   }
 }

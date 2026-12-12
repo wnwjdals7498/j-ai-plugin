@@ -30,14 +30,28 @@ def deny(reason, rule, human=True):
 
 
 def worst(verdicts):
-    """가장 무거운 판정 하나. 같은 무게면 deny는 사람 호출이 필요한 쪽, escalate는 먼저 나온 쪽을 고른다."""
+    """가장 무거운 판정 하나. 같은 무게면 deny는 사람 호출이 필요한 쪽, escalate는 먼저 나온 쪽을 고른다.
+
+    escalate가 이기면 모든 escalate의 needs를 합친다(여러 파일을 건드리는 호출은 파일마다 허용을 받아야 한다).
+    """
+    verdicts = list(verdicts)
     best = None
     for item in verdicts:
         if best is None or SEVERITY[item.kind] > SEVERITY[best.kind]:
             best = item
         elif item.kind == best.kind == DENY and item.human and not best.human:
             best = item
-    return best or allow()
+    if best is None:
+        return allow()
+    if best.kind == ESCALATE:
+        needs = []
+        for item in verdicts:
+            if item.kind == ESCALATE:
+                for need in item.needs:
+                    if need not in needs:
+                        needs.append(need)
+        best = best._replace(needs=tuple(needs))
+    return best
 
 
 @dataclass

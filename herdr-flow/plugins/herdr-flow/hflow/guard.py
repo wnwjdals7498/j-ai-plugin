@@ -1,0 +1,204 @@
+"""L1 훅 실행부: 훅 입력 해석 → 정책 판정 → L2(메인 일회성 허용) 대기 → L3(결정 문서 + NEEDS_HUMAN) → 호스트별 출력.
+
+**적용 대상은 데몬 모드 서브 세션(환경 변수 `HFLOW_TASK`가 있는 세션)뿐이다.** 그 밖의 세션은 아무것도 바꾸지 않고 통과한다.
+적용 대상에서는 fail-closed다: 입력 해석 실패, 예외, 큐 DB 접근 실패, 진행 중이 아닌 작업은 모두 도구 호출을 막는다.
+막을 때는 종료 코드 2와 stderr 사유를 쓴다(Claude Code·Codex 모두 이 형식을 차단으로 읽는다).
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections import namedtuple
+from pathlib import Path
+
+from . import db, guard_secrets, policy
+from .guard_shell import normalize
+from .guard_types import ALLOW, DENY, ESCALATE, Context
+from .queue_daemon import DaemonQueue
+from .queue_ops import DAEMON
+
+Outcome = namedtuple('Outcome', 'code stdout stderr')
+
+HOSTS = ('claude', 'codex', 'agy')
+HOOK_TIMEOUT = 600       # hooks.json의 timeout(초). 호스트 기본값과 같다. 대기 시간은 이보다 짧아야 한다.
+WAIT_MARGIN = 30         # 훅 제한 시간 전에 끝내기 위한 여유(초)
+POLL_SECONDS = 1.0
+PROBE_TOOL = '__hflow_guard_probe__'
+PROBE_MARK = 'HFLOW-GUARD-PROBE-OK'
+
+
+def passthrough():
+    return Outcome(0, '', '')
+
+
+def block(message):
+    return Outcome(2, '', 'herdr-flow 보안 훅: %s\n' % message)
+
+
+def allow_output(host, reason):
+    if host == 'claude':
+        body = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
+                                       'permissionDecisionReason': 'herdr-flow L1: %s' % reason}}
+        return Outcome(0, json.dumps(body, ensure_ascii=False) + '\n', '')
+    return Outcome(0, '', '')  # Codex는 출력 없는 성공이 통과다
+
+
+def applies(env):
+    """이 세션에 훅을 적용하는가: 데몬 모드 서브(`HFLOW_TASK`)만."""
+    return bool(env.get('HFLOW_TASK'))
+
+
+def wait_seconds(params):
+    return max(1, min(int(params['MAIN_PERMISSION_WAIT']), HOOK_TIMEOUT - WAIT_MARGIN))
+
+
+def run(host, raw, env=None, *, opener=None, sleep=time.sleep, monotonic=time.monotonic, poll=POLL_SECONDS):
+    """훅 한 번을 처리해 Outcome을 돌려준다. 적용 대상에서는 어떤 예외도 차단으로 바뀐다."""
+    env = os.environ if env is None else env
+    if not applies(env):
+        return passthrough()
+    try:
+        return _enforce(host, raw, env, opener or DaemonQueue.open, sleep, monotonic, poll)
+    except BaseException as exc:  # noqa: B902 - 훅이 죽어도 허용으로 새지 않게 한다
+        return block('내부 오류(%s)로 도구 호출을 막았다' % type(exc).__name__)
+
+
+def _enforce(host, raw, env, opener, sleep, monotonic, poll):
+    if host not in HOSTS:
+        return block('알 수 없는 호스트(%s)' % host)
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return block('훅 입력을 JSON으로 읽지 못했다')
+    if not isinstance(payload, dict) or not isinstance(payload.get('tool_name'), str) or not isinstance(payload.get('tool_input', {}), dict):
+        return block('훅 입력 형식이 맞지 않는다(tool_name·tool_input)')
+    if payload['tool_name'] == PROBE_TOOL and env.get('HFLOW_GUARD_PROBE') == '1':
+        return block(PROBE_MARK)
+    if host == 'agy':
+        return block('agy는 이 훅으로 강제할 수 없다(데몬 모드 서브로 배정할 수 없는 호스트)')
+    cwd = payload.get('cwd') if isinstance(payload.get('cwd'), str) and payload.get('cwd') else None
+    queue = opener(cwd=cwd, env=env)
+    try:
+        return _decide(host, payload, env, queue, cwd, sleep, monotonic, poll)
+    finally:
+        queue.close()
+
+
+def build_context(payload, env, queue, host, cwd):
+    task_id = env['HFLOW_TASK']
+    task = queue.task(task_id)
+    if task['status'] != 'IN_PROGRESS':
+        return None, task
+    worker = env.get('HFLOW_WORKER')
+    if worker and task.get('worker_id') != worker:
+        return None, task
+    flow = Path(queue.flow)
+    roots = (str(flow.parent),) if flow.name == db.DIR_NAME else ()
+    ctx = Context(
+        task_id=task_id, worktree=str(queue.root), scope=tuple(task['target_scope']), task_type=task['type'],
+        acceptance=task.get('acceptance'), repo_roots=roots, flow_dir=str(flow),
+        bulk_threshold=int(queue.params['BULK_DELETE_THRESHOLD']), cwd=cwd or str(queue.root),
+        shell='both' if host == 'codex' else 'auto')
+    return ctx, task
+
+
+def _decide(host, payload, env, queue, cwd, sleep, monotonic, poll):
+    ctx, task = build_context(payload, env, queue, host, cwd)
+    if ctx is None:
+        return block('작업 %s이(가) 진행 중이 아니거나 이 세션의 것이 아니다(%s). 더 이상 도구를 쓸 수 없다' % (
+            env['HFLOW_TASK'], task['status']))
+    verdict = policy.decide(policy.Call(payload['tool_name'], payload.get('tool_input', {})), ctx)
+    if verdict.kind == ALLOW:
+        return allow_output(host, verdict.reason)
+    if verdict.kind == ESCALATE:
+        return _level2(host, queue, ctx, verdict, sleep, monotonic, poll)
+    if verdict.kind == DENY and verdict.human:
+        return _level3(queue, ctx, verdict, payload)
+    return block('%s [규칙 %s]' % (verdict.reason, verdict.rule))
+
+
+# ---- L2: 메인의 일회성 허용 ---------------------------------------------------
+
+def _level2(host, queue, ctx, verdict, sleep, monotonic, poll):
+    task_id = ctx.task_id
+    deadline = monotonic() + wait_seconds(queue.params)
+    pending = []
+    for action, target in verdict.needs:
+        if queue.consume_permit(task_id, action=action, target=target):
+            continue
+        req = queue.request_permission(task_id, action=action, target=target, reason=verdict.reason[:200])
+        pending.append((req, action, target))
+    while pending:
+        waiting = []
+        for req, action, target in pending:
+            status = queue.permission_request(req)
+            if status['status'] == 'PERMITTED':
+                if not queue.consume_permit(task_id, action=action, target=target):
+                    return block('메인이 허용했지만 허용 토큰이 없다(만료되었거나 범위가 맞지 않는다): %s %s' % (action, target))
+            elif status['status'] == 'DENIED':
+                return block('메인이 거부했다(%s): %s' % (req, status.get('decision_reason') or verdict.reason))
+            else:
+                waiting.append((req, action, target))
+        pending = waiting
+        if not pending:
+            break
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            for req, _action, _target in pending:
+                queue.expire_request(req)
+            return block('메인 판단을 %d초 기다렸지만 응답이 없어 거부한다(%s)' % (wait_seconds(queue.params), verdict.reason))
+        sleep(min(poll, remaining))
+    return allow_output(host, 'L2 일회성 허용: ' + verdict.reason)
+
+
+# ---- L3: 결정 문서 + NEEDS_HUMAN -----------------------------------------------
+
+def _summarize_call(payload):
+    tool = payload.get('tool_name')
+    tool_input = payload.get('tool_input') or {}
+    detail = ''
+    if isinstance(tool_input, dict):
+        for key in ('command', 'cmd', 'file_path', 'notebook_path', 'path', 'url', 'query', 'pattern'):
+            if isinstance(tool_input.get(key), str):
+                detail = normalize(tool_input[key])[:300]
+                break
+    return '%s: %s' % (tool, guard_secrets.redact(detail)) if detail else str(tool)
+
+
+def _decision_doc(ctx, verdict, payload):
+    folder = Path(ctx.worktree) / '.hflow' / 'decisions'
+    folder.mkdir(parents=True, exist_ok=True)
+    name = '%s-L1.md' % ctx.task_id
+    n = 1
+    while (folder / name).exists():
+        n += 1
+        name = '%s-L1-%d.md' % (ctx.task_id, n)
+    text = '\n'.join([
+        '# %s L1 보안 훅 거부' % ctx.task_id, '',
+        '## 배경',
+        '- 도구 호출: `%s`' % _summarize_call(payload).replace('`', "'"),
+        '- 적용 규칙: `%s`' % verdict.rule,
+        '- 사유: %s' % verdict.reason, '',
+        '## 선택지',
+        '1. 작업 명세·`target_scope`를 고쳐 같은 작업을 다시 등록한다(`requeue`).',
+        '2. 이 행동이 꼭 필요하면 사람이 직접 하거나, 허용 범위를 정해 메인에게 일회성 허용을 맡긴다.',
+        '3. 작업을 취소한다.', '',
+        '## 추천안',
+        '거부 목록에 걸린 행동은 L2(메인)가 아니라 사람이 정한다. 작업이 왜 이 행동을 하려 했는지 `.hflow/logs`와 이력을 보고, '
+        '필요 없으면 1번으로 명세를 고쳐 다시 등록하는 것을 권한다.', ''])
+    path = folder / name
+    path.write_text(text, encoding='utf-8')
+    return path
+
+
+def _level3(queue, ctx, verdict, payload):
+    note = ''
+    try:
+        path = _decision_doc(ctx, verdict, payload)
+        rel = os.path.relpath(str(path), ctx.worktree).replace('\\', '/')
+        queue.human(ctx.task_id, doc=rel, summary=('L1 거부: %s' % verdict.rule)[:queue.params['SUMMARY_MAX']], actor=DAEMON)
+        note = '작업 %s을(를) NEEDS_HUMAN으로 기록했다(결정 문서 %s). 지금 하던 일을 멈추고 세션을 종료하라.' % (ctx.task_id, rel)
+    except Exception as exc:  # 기록에 실패해도 호출은 막는다
+        note = 'NEEDS_HUMAN 기록에 실패했다(%s). 호출은 막혔으니 `hflow queue human`으로 직접 보고하라.' % type(exc).__name__
+    return block('%s [규칙 %s] %s' % (verdict.reason, verdict.rule, note))

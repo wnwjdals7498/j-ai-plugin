@@ -199,6 +199,17 @@ class DaemonQueue(Queue):
             self._emit(DAEMON, 'PERMISSION_ESCALATED', task_id, {'req_id': req_id, 'action': str(action), 'target': str(target)})
             return req_id
 
+    def expire_request(self, req_id, reason='MAIN_PERMISSION_WAIT 초과'):
+        """기다리다 시간이 지난 요청을 거부로 닫는다(나중에 메인이 허용해도 토큰이 생기지 않게). 이미 결정됐으면 None."""
+        with self.txn():
+            request = self.permission_request(req_id)
+            if request['status'] != 'OPEN':
+                return None
+            self.conn.execute("UPDATE permission_requests SET status = 'DENIED', decided_at = ?, decided_by = ?, decision_reason = ? "
+                              "WHERE req_id = ? AND status = 'OPEN'", (self.now(), DAEMON.label, reason, req_id))
+            self._emit(DAEMON, 'permit_expired', request['task_id'], {'req_id': req_id, 'reason': reason})
+            return self.permission_request(req_id)
+
     def consume_permit(self, task_id, *, action, target):
         """허용 토큰이 있으면 1회 소비하고 token_id를 돌려준다. 없으면 None(= 허용 아님).
 

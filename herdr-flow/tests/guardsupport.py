@@ -15,6 +15,7 @@ from qsupport import FakeClock
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 SCOPE = ['src/**', 'tests/**']
 ACCEPTANCE = 'python -m unittest discover -s tests'
+TASK = 'T-001'
 
 
 # 비밀 값처럼 보이는 시험 자료는 저장소에 통째로 두지 않고 실행할 때 조립한다(노출 검사에 걸리지 않게).
@@ -71,7 +72,7 @@ class GuardCase(unittest.TestCase):
         self.mapping.update(FAKE_SECRETS)
 
     def context(self, **kwargs):
-        values = dict(task_id='T-1', worktree=str(self.wt), scope=tuple(SCOPE), task_type='EDIT', acceptance=ACCEPTANCE,
+        values = dict(task_id=TASK, worktree=str(self.wt), scope=tuple(SCOPE), task_type='EDIT', acceptance=ACCEPTANCE,
                       repo_roots=(str(self.repo),), flow_dir=str(self.repo / '.herdr-flow'), bulk_threshold=20, cwd=str(self.wt))
         values.update(kwargs)
         return Context(**values)
@@ -88,12 +89,12 @@ class GuardCase(unittest.TestCase):
         spec.parent.mkdir(exist_ok=True)
         spec.write_text('명세\n', encoding='utf-8')
         queue.add_task(type='EDIT', spec='specs/T.md', scope=list(SCOPE), size='M', acceptance=ACCEPTANCE)
-        queue.acquire_lease('T-1', 'w-1')
+        queue.acquire_lease(TASK, 'w-1')
         return queue
 
     def env(self, **extra):
         env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'HOME', 'USERPROFILE') if key in os.environ}
-        env.update(HFLOW_TASK='T-1', HFLOW_WORKER='w-1', HERDR_CREW_ROLE='sub', HFLOW_ROOT=str(self.wt),
+        env.update(HFLOW_TASK=TASK, HFLOW_WORKER='w-1', HERDR_CREW_ROLE='sub', HFLOW_ROOT=str(self.wt),
                    HFLOW_DIR=str(self.repo / '.herdr-flow'))
         env.update(extra)
         return env
