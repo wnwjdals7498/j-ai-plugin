@@ -235,16 +235,12 @@ def _git_out(path: Path, *args: str) -> Optional[str]:
 def _git_pushed(path: Path, head: str, branch: Optional[str]) -> Optional[bool]:
     """로컬 HEAD가 원격에 올라갔는가. 확인하지 못하면 `None`이다.
 
-    업스트림이 있으면 그것에 들어 있는지를 본다. 없으면 같은 이름의 원격 추적 브랜치에 들어 있는지를 본다
-    (다른 브랜치에서 갈라져 나왔을 뿐인 새 브랜치를 올라간 것으로 보지 않는다). 브랜치 이름이 없는
-    detached HEAD는 어떤 원격 추적 브랜치든 들어 있으면 올라간 것으로 본다.
+    브랜치 이름이 있으면 같은 이름의 원격 추적 브랜치(`refs/remotes/*/<브랜치>`) 중 HEAD를 포함한 것이 있어야
+    올라간 것이다. 업스트림은 쓰지 않는다. `origin/master`처럼 다른 이름이 업스트림인 새 브랜치는 분기 직후
+    HEAD가 이미 그 안에 있어 올라간 것처럼 보이고, `-u` 없이 같은 이름으로 push해도 업스트림은 그대로이기 때문이다.
+    브랜치 이름이 없는 detached HEAD(`branch`가 `None`)는 어떤 원격 추적 브랜치든 포함하면 올라간 것으로 본다.
     """
-    pattern = "refs/remotes"
-    if branch is not None:
-        if _git_out(path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"):
-            ancestor = _git_run(path, "merge-base", "--is-ancestor", head, "@{u}")
-            return {0: True, 1: False}.get(ancestor[0]) if ancestor is not None else None
-        pattern = f"refs/remotes/*/{branch}"
+    pattern = "refs/remotes" if branch is None else f"refs/remotes/*/{branch}"
     found = _git_run(path, "for-each-ref", "--contains", head, "--format=%(refname)", pattern)
     if found is None or found[0] != 0:
         return None
@@ -252,13 +248,19 @@ def _git_pushed(path: Path, head: str, branch: Optional[str]) -> Optional[bool]:
 
 
 def _git_state(path: Path) -> Optional[work.GitState]:
-    """작업 브랜치·HEAD·push 여부. git 저장소가 아니거나 커밋이 없으면 `None`이다(인계는 그대로 남긴다)."""
+    """작업 브랜치·HEAD·push 여부. git 저장소가 아니거나 커밋이 없으면 `None`이다(인계는 그대로 남긴다).
+
+    브랜치 이름을 읽지 못하면 detached HEAD와 구분해 `(unknown)`, push 여부 `None`(확인 못함)으로 둔다.
+    """
     head = _git_out(path, "rev-parse", "--verify", "HEAD")
     if not head:
         return None
     named = _git_out(path, "rev-parse", "--abbrev-ref", "HEAD")
-    branch = named if named and named != "HEAD" else None
-    return work.GitState(branch or "(detached)", head, _git_pushed(path, head, branch))
+    if not named:
+        return work.GitState("(unknown)", head, None)
+    if named == "HEAD":
+        return work.GitState("(detached)", head, _git_pushed(path, head, None))
+    return work.GitState(named, head, _git_pushed(path, head, named))
 
 
 def _run_work(args: argparse.Namespace, client: WorkTracker, docs: Optional[DocWatch] = None) -> int:

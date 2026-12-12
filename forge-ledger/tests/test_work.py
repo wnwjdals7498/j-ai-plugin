@@ -912,6 +912,67 @@ class WorkCliTest(unittest.TestCase):
         self.assertEqual((code, out.strip()), (0, "인계 기록: FL-1"), err)
         self.assertIn("pushed=yes</p>", self._comments()[0])
 
+    def _remote_with_main(self) -> None:
+        """실제 원격(로컬 bare 저장소)을 두고 main을 올린 뒤, 그것을 업스트림으로 삼는 작업 브랜치를 만든다."""
+        remote = self.repo.parent / "remote.git"
+        subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
+        self._git("remote", "add", "origin", str(remote))
+        self._git("push", "--quiet", "origin", "HEAD:refs/heads/main")
+        self._git("fetch", "--quiet", "origin")
+        self._git("checkout", "--quiet", "-b", "feat/from-main", "--track", "origin/main")
+        self.assertEqual(self._git("rev-parse", "--abbrev-ref", "@{u}"), "origin/main")
+
+    def _commit(self) -> None:
+        self._git(
+            "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "n"
+        )
+
+    def test_branch_tracking_the_default_branch_is_not_pushed_right_after_forking(self) -> None:
+        self._remote_with_main()  # HEAD가 origin/main과 같지만 이 브랜치는 올리지 않았다
+        code, out, err = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
+        self.assertEqual(code, 0, err)
+        self.assertIn("pushed=no</p>", self._comments()[0])
+        self.assertIn("경고: 미푸시 인계", out)
+
+    def test_push_by_the_same_name_without_dash_u_counts_even_when_upstream_is_the_default_branch(self) -> None:
+        self._remote_with_main()
+        self._commit()
+        self._git("push", "--quiet", "origin", "feat/from-main")  # -u 없이: 업스트림은 계속 origin/main
+        self.assertEqual(self._git("rev-parse", "--abbrev-ref", "@{u}"), "origin/main")
+        code, out, err = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
+        self.assertEqual((code, out.strip()), (0, "인계 기록: FL-1"), err)
+        self.assertIn("pushed=yes</p>", self._comments()[0])
+        self._commit()  # 올린 뒤의 새 커밋은 다시 미푸시
+        self.server.comments.clear()
+        code, out, err = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
+        self.assertIn("pushed=no</p>", self._comments()[0])
+        self.assertIn("경고: 미푸시 인계", out)
+
+    def test_detached_head_counts_as_pushed_when_any_remote_tracking_branch_has_it(self) -> None:
+        self._remote_with_main()
+        self._git("checkout", "--quiet", "--detach")
+        code, out, err = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
+        self.assertEqual((code, out.strip()), (0, "인계 기록: FL-1"), err)
+        self.assertIn(f"branch=(detached) head={self.head[:7]} pushed=yes</p>", self._comments()[0])
+        self._commit()
+        self.server.comments.clear()
+        _, out, _ = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
+        self.assertIn("pushed=no</p>", self._comments()[0])
+
+    def test_unreadable_branch_name_is_unknown_not_detached(self) -> None:
+        from ledger import cli
+
+        real = cli._git_run
+
+        def failing(path: Path, *args: str) -> Any:
+            return None if args[:2] == ("rev-parse", "--abbrev-ref") else real(path, *args)
+
+        with patch.object(cli, "_git_run", failing):
+            code, out, err = self._run("note", "FL-1", "--did", "작성", "--next", "시험")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"branch=(unknown) head={self.head[:7]} pushed=unknown</p>", self._comments()[0])
+        self.assertIn("경고: push 여부를 확인하지 못함", out)
+
     def test_unconfirmed_push_state_is_unknown_not_unpushed(self) -> None:
         from ledger import cli
 
@@ -1389,6 +1450,15 @@ class PrerequisiteAndPriorityTest(unittest.TestCase):
         self.assertEqual(first, "착수: FL-4 (alpha)")
         self.assertEqual(warning, "경고: 선행 작업이 끝나지 않음: FL-2(started)")
         self.assertEqual(self.t._stored_item(self.t.project_id, target)["assignees"], [ME])
+
+    def test_prerequisite_finished_through_this_tracker_is_not_reported_as_unfinished(self) -> None:
+        self._item("선행")
+        self._item("후행", body="<h2>선행</h2><p>차단: FL-2</p>")
+        self._next()  # 같은 PlaneTracker가 항목 목록을 읽어 둔다
+        work.start(self.w, "FL-2", "alpha", NOW)
+        work.end(self.w, "FL-2", "done", NOW + timedelta(minutes=1), HEAD, host="alpha", result="x", unverified="y")
+        out = work.start(self.w, "FL-3", "alpha", NOW + timedelta(minutes=2))
+        self.assertEqual(out, "착수: FL-3 (alpha)")  # 낡은 캐시가 `FL-2(started)`를 경고하면 안 된다
 
     def test_start_without_prerequisites_is_unchanged(self) -> None:
         free = self._item("자유")

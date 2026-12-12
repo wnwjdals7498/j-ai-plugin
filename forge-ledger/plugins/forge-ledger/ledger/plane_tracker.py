@@ -57,7 +57,8 @@ def _lines(value: str) -> tuple[str, ...]:
 
 def _drop_example_code(match: re.Match[str]) -> str:
     inner = html.unescape(_TAG_RE.sub("", match.group(1))).strip()
-    return "" if inner.startswith(_BLOCKER_PREFIX.strip()) else match.group(0)
+    # 지운 자리에 표지를 남겨, 뒤따르는 `차단:` 문구가 줄 머리로 당겨져 선행으로 읽히지 않게 한다.
+    return "\u0000" if inner.startswith(_BLOCKER_PREFIX.strip()) else match.group(0)
 
 
 def _body_lines(value: str) -> tuple[str, ...]:
@@ -215,7 +216,9 @@ class PlaneTracker:
         return plane_item_ref(project_id, item, code)
 
     def reload(self, item: ItemRef) -> ItemRef:
-        return plane_item_ref(item.project_id, self.client.get_item(item.project_id, item.id), item.code)
+        fresh = self.client.get_item(item.project_id, item.id)
+        self._items.setdefault(item.project_id, {})[item.id] = fresh
+        return plane_item_ref(item.project_id, fresh, item.code)
 
     def find_project(self, key: str) -> Optional[ProjectInfo]:
         for project in self.client.list_projects():
@@ -340,3 +343,6 @@ class PlaneTracker:
             fields["assignees"] = list(change.assignee_ids)
         if len(fields) > 1 or str(handle.get("state")) != change.state.id:
             self.client.update_item(item.project_id, item.id, fields)
+            # 읽어 둔 항목 상태가 낡았다. 이 항목을 버리고 목록은 다음에 다시 읽는다.
+            self._items.get(item.project_id, {}).pop(item.id, None)
+            self._listed.discard(item.project_id)

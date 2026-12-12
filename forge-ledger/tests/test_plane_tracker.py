@@ -365,6 +365,45 @@ class PlaneTrackerTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertIsNone(self.active(self.make("무시 " + name, description=body)).blockers)
 
+    def test_apply_change_drops_the_cached_item_state(self):
+        blocker = self.make("선행", state="started")
+        item = self.make("후행", state="unstarted", description=f"<p>차단: {self.code(blocker)}</p>")
+        ref = self.tracker.find_item(self.code(item))
+        self.tracker.list_active_items(self.project)  # 목록과 상태를 읽어 둔다
+        self.assertEqual(self.tracker.item_blockers(ref), (Blocker(self.code(blocker), "started"),))
+        done = self.tracker.resolve_state(self.pid, "completed")
+        self.tracker.apply_change(self.tracker.find_item(self.code(blocker)), ItemChange(done))
+        self.assertEqual(self.tracker.item_blockers(ref), (Blocker(self.code(blocker), "completed"),))
+
+    def test_apply_change_drops_the_cached_relation_blocker_state(self):
+        blocker = self.make("선행", state="started")
+        item = self.make("후행", state="unstarted")
+        self._relations(item, blocker)
+        ref = self.tracker.find_item(self.code(item))
+        self.assertEqual(self.tracker.relation_blockers(ref), (Blocker(self.code(blocker), "started"),))
+        done = self.tracker.resolve_state(self.pid, "completed")
+        self.tracker.apply_change(self.tracker.find_item(self.code(blocker)), ItemChange(done))
+        self.assertEqual(self.tracker.relation_blockers(ref), (Blocker(self.code(blocker), "completed"),))
+
+    def test_reload_refreshes_the_cached_item(self):
+        blocker = self.make("선행", state="started")
+        item = self.make("후행", state="unstarted")
+        self._relations(item, blocker)
+        ref = self.tracker.find_item(self.code(item))
+        blocker_ref = self.tracker.find_item(self.code(blocker))
+        self.assertEqual(self.tracker.relation_blockers(ref), (Blocker(self.code(blocker), "started"),))
+        self.client.update_item(self.pid, blocker, {"state": f"{self.pid}-state-completed"})  # 다른 곳에서 끝났다
+        self.tracker.reload(blocker_ref)
+        self.assertEqual(self.tracker.relation_blockers(ref), (Blocker(self.code(blocker), "completed"),))
+
+    def test_example_code_does_not_pull_the_following_text_to_the_line_start(self):
+        done = self.make("완료", state="completed")
+        key = self.code(done)
+        item = self.make("후행", description=f"<p><code>차단: 예시</code> 차단: {key}</p>")
+        self.assertIsNone(self.active(item).blockers)
+        again = self.make("뒤 문장", description=f"<p>예시 <code>차단: 예시</code></p><p>차단: {key}</p>")
+        self.assertEqual(self.active(again).blockers, (Blocker(key, "completed"),))
+
     def test_real_fixture_work_comments(self):
         snapshot, expected = require_fixture(self, "work_comments")
         tracker, records = PlaneTracker(ReplayPlane(snapshot)), 0
