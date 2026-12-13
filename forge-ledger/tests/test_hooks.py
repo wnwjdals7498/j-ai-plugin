@@ -41,8 +41,12 @@ def run_hook(
     *,
     env: dict[str, str] | None = None,
     raw_stdin: str | None = None,
+    default_mcp_url: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     script = HOOKS_DIR / script_name
+    if default_mcp_url and script_name == "session_start.py":
+        # Plane MCP 주소 경고가 다른 출력 비교에 끼지 않게 기본으로 주소를 준다. 경고 시험은 default_mcp_url=False로 끈다.
+        env = {"CLAUDE_PLUGIN_OPTION_PLANE_MCP_URL": "http://mcp.invalid/mcp", **(env or {})}
     stdin_data = raw_stdin if raw_stdin is not None else json.dumps(payload or {})
     return subprocess.run(
         [sys.executable, str(script)],
@@ -68,6 +72,10 @@ class HooksTest(unittest.TestCase):
         configure = patch("ledger.stdio.configure")
         configure.start()
         self.addCleanup(configure.stop)
+        # Plane MCP 주소 경고는 전용 시험(자식 프로세스 실행)이 확인한다. 같은 프로세스 시험의 출력 비교에는 끼지 않게 한다.
+        no_mcp_warning = patch.object(session_start, "_missing_mcp_url", return_value=False)
+        no_mcp_warning.start()
+        self.addCleanup(no_mcp_warning.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp_path = Path(self._tmp.name)
         self.envfile = self.tmp_path / "claude.env"
@@ -685,6 +693,32 @@ class HooksTest(unittest.TestCase):
                 "export FORGE_LEDGER_DASHBOARD_BIND=127.0.0.1",
             ],
         )
+
+    def test_session_start_warns_once_when_plane_mcp_url_is_empty(self) -> None:
+        warning = "경고: Plane MCP 주소가 없어 mcp__plane__* 도구를 쓸 수 없습니다."
+        for value in (None, "", "  "):
+            with self.subTest(value=value):
+                opts = {k: v for k, v in self.opts.items() if k != "CLAUDE_PLUGIN_OPTION_PLANE_MCP_URL"}
+                if value is not None:
+                    opts["CLAUDE_PLUGIN_OPTION_PLANE_MCP_URL"] = value
+                r = run_hook("session_start.py", {}, env={**opts, **self.state_env}, default_mcp_url=False)
+                self.assertEqual(r.returncode, 0)
+                lines = [line for line in r.stdout.splitlines() if "Plane MCP" in line]
+                self.assertEqual(len(lines), 1, r.stdout)
+                self.assertTrue(lines[0].startswith(warning), lines[0])
+                self.assertIn("ledger 명령과 훅은 정상 동작합니다", lines[0])
+                self.assertLessEqual(len(lines[0]), 200)
+
+    def test_session_start_has_no_mcp_warning_when_plane_mcp_url_is_set(self) -> None:
+        r = run_hook(
+            "session_start.py",
+            {},
+            env={**self.opts, **self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo)},
+        )
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("Plane MCP", r.stdout)
+        self.assertNotIn("mcp__plane__", r.stdout)
+        self.assertIn("forge-ledger: Plane 프로젝트 3개", r.stdout)
 
     def test_incomplete_gitlab_options_clear_both_environments(self) -> None:
         import secrets
