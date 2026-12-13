@@ -357,7 +357,7 @@ def commit_trailers(message: str) -> tuple[list[str], list[str]]:
     설정은 반영하지 않는다.
     """
     text = message.replace("\r\n", "\n").replace("\r", "\n")
-    parsed: list[list[str]] = []  # [토큰, 값]. 들여쓴 줄은 직전 트레일러 값에 공백 하나로 이어 붙인다
+    parsed: list[list[str]] = []  # [키, 값]. 들여쓴 줄은 직전 트레일러 값에 공백 하나로 이어 붙인다
     # 주석 줄(`#`)은 git 기본 동작처럼 건너뛴다.
     for line in _trailer_block([item for item in text.split("\n") if not item.startswith("#")]):
         if not line.strip(_BLANKS):
@@ -377,10 +377,10 @@ def commit_trailers(message: str) -> tuple[list[str], list[str]]:
             parsed.append(["", ""])
     works: list[str] = []
     docs: list[str] = []
-    for token, value in parsed:
-        if token == "Work" and WORK_CODE_RE.fullmatch(value) and value not in works:
+    for key, value in parsed:
+        if key == "Work" and WORK_CODE_RE.fullmatch(value) and value not in works:
             works.append(value)
-        elif token == "Doc" and DOC_REF_RE.fullmatch(value) and value not in docs:
+        elif key == "Doc" and DOC_REF_RE.fullmatch(value) and value not in docs:
             docs.append(value)
     return works, docs
 
