@@ -51,7 +51,7 @@ claude plugin install forge-ledger@j-ai-plugins
 
 ## herdr-flow (Claude Code·Codex)
 
-herdr 안에서 메인 세션 1개와 서브 세션으로 일하는 규칙과 `hflow` CLI(모델 선택·서브 슬롯·감시)입니다. herdr-crew 스킬을 이어받았습니다. 플러그인 원천은 `herdr-flow/plugins/herdr-flow`이고 시험·설계 문서는 `herdr-flow/` 아래에 있습니다. Python 3.9 이상, 표준 라이브러리만 사용합니다.
+herdr 안에서 메인 세션 1개와 서브 세션으로 일하는 규칙과 `hflow` CLI(모델 선택·쓸 에이전트 켜고 끄기·서브 슬롯·감시)입니다. herdr-crew 스킬을 이어받았습니다. 플러그인 원천은 `herdr-flow/plugins/herdr-flow`이고 시험·설계 문서는 `herdr-flow/` 아래에 있습니다. Python 3.9 이상, 표준 라이브러리만 사용합니다.
 
 ```bash
 claude plugin install herdr-flow@j-ai-plugins

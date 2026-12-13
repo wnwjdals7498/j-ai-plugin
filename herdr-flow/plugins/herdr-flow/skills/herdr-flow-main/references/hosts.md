@@ -9,6 +9,18 @@
 
 아래 `CREW`는 모두 `<HFLOW> crew --main <호스트>`다.
 
+## 에이전트 켜고 끄기(호스트별)
+
+명령은 어느 호스트나 `CREW agents [disable|enable <이름>...]`다. 규칙은 `rules.md` 4절.
+
+| 호스트 | 쓰는 법 |
+|---|---|
+| claude (플러그인 설치) | 슬래시 명령 `/herdr-flow:agents`(목록 → 질문 → 반영), `/herdr-flow:agents disable agy` |
+| claude (링크만 건 경우) | 슬래시 명령이 없다. "쓸 에이전트를 고르자"라고 말하면 메인이 `python <hflow 폴더>/scripts/hflow.py crew agents`를 실행한다 |
+| codex, agy, opencode | 슬래시 명령이 없다. 같은 말로 요청하면 메인이 `python <hflow 폴더>/scripts/hflow.py crew agents`로 목록을 보여 주고 답을 받아 `disable`·`enable`한다 |
+
+설정은 호스트가 아니라 PC(`~/.config/herdr-crew/agents.json`)에 저장돼 모든 호스트의 메인에 똑같이 적용된다.
+
 ## claude (Claude Code)
 
 | 항목 | 값 |

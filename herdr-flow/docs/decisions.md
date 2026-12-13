@@ -288,6 +288,14 @@ hf-s3에서 원본 코드로는 herdr 패널 방식이 끝까지 돌지 않았�
 - **링크 경로(실동작에서 확인)**: 이 PC는 `C:\Users`가 `D:\Users`로 가는 링크라 `C:` 표기로 데몬을 띄우면 지시문의 경로(`C:`)와 `Edit(//d/...)` 규칙이 달라 메인의 보고서·명세 쓰기가 거부됐다(hf-s1 D3와 같다). 실제 `claude -p`로 확인: `C:` 표기 파일 쓰기는 `//d/` 규칙에도 `//c/` 규칙에도 맞지 않고 `D:` 표기만 통과한다. 규칙에 두 표기를 모두 넣는 방법은 소용없어서(시도해 확인) 데몬이 시작할 때 저장소 경로를 실제 경로로 풀게 했다. 지시문·권한 규칙·worktree 경로가 모두 같은 표기가 된다.
 - **herdr 백엔드 실동작**: 고친 원본 코드로 요구 문서부터 `QUEUE_DRAINED` 최종 보고까지 돌렸다(`hf-f5` 보고서). 메인 하나가 표지를 안 찍은 채 끝났고 `agent_status`로 완료를 알아챘으며, 메인이 PowerShell 도구로 `queue log`·`ack`를 불렀다. 사람 결정 재개(결정 문서 읽기)·시도 횟수 초기화·L2 허용 왕복도 확인했다.
 
+## 에이전트 켜고 끄기(`hflow crew agents`)
+
+- **저장 위치는 별도 파일 `agents.json`**: `local.json`은 사람이 손으로 쓰는 파일이라 명령이 다시 쓰지 않고, `tiers.json`·`catalog.json`은 주간 갱신이 고친다. 끄는 목록만 적어 새 에이전트는 기본이 사용이다.
+- **거르는 곳은 선택 단계**(`select_candidates`)다. 순위표·카탈로그에서는 빼지 않아 다시 켜면 `refresh` 없이 바로 뽑히고, `pick`이 빠진 이유(`disabled`)를 보일 수 있다. 꺼 둔 에이전트의 모델 목록 명령(`agy models`)은 `pick`에서 실행하지 않는다.
+- **이름을 지정한 `launch`는 막지 않고 경고만** 낸다: "사용자가 방식·모델을 직접 지정하면 그 지정이 이 규칙보다 우선한다"(`rules.md`). 자동 선택(`pick`·`MAIN_FALLBACK`·데몬)에서만 뺀다.
+- **깨진 설정은 전부 사용으로 보지 않는다**: 외부 무료 LLM처럼 일부러 끈 에이전트가 파일 오류 때문에 다시 뽑히면 안 된다.
+- `crew` 명령은 L1 훅에서 이미 메인 전용이라 데몬 서브는 이 설정을 바꿀 수 없다.
+
 ## Codex의 Windows 훅 명령
 
 - **확인한 실행 방식**(rust-v0.177.4 `codex-rs/hooks/src/engine/command_runner.rs`, `core/src/session/mod.rs`, `shell-command/src/shell_detect.rs`): 기본은 PowerShell(`CODEX_POWERSHELL_PATH` > pwsh > powershell) `-NoProfile -Command`이고 Codex가 종료 코드 보존 줄을 덧붙인다. PowerShell이 없거나 로컬 환경이 하나가 아니면 `cmd /c "<명령>"`이다. 훅 프로세스에는 `PLUGIN_ROOT`가 있다.

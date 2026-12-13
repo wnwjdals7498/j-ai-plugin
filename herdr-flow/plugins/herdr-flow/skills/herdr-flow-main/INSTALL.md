@@ -83,6 +83,18 @@ hflow install-hosts --host opencode --remove --apply   # 제거
 
 `hflow crew`는 서브 패널의 셸(PowerShell, cmd, POSIX 셸)을 `herdr pane process-info`로 보고 그 문법으로 실행 줄을 만든다.
 
+### 쓸 에이전트 고르기
+
+설치돼 있어도 서브로 쓰고 싶지 않은 에이전트는 끈다. 기본은 전부 사용이다.
+
+```bash
+hflow crew agents                  # 설치·herdr 기동 가능·사용/미사용·사용량·차단 사유
+hflow crew agents disable agy      # 끄기(여러 이름 가능)
+hflow crew agents enable agy       # 다시 켜기
+```
+
+`~/.config/herdr-crew/agents.json`(`HERDR_CREW_HOME`으로 바뀐다)에 `{"disabled": [...]}`로 저장된다. `local.json`·`tiers.json`과 다른 파일이라 플러그인 갱신과 카탈로그 갱신에도 남는다. 호스트별 쓰는 법은 [`references/hosts.md`](references/hosts.md).
+
 ## 4. herdr-crew에서 옮기기
 
 옛 herdr-crew 스킬(링크 + 훅)이 남아 있으면 세션 시작 문구가 두 번 나오고 스킬 이름이 겹친다. 먼저 확인한다.
@@ -113,4 +125,5 @@ hflow --help
 hflow crew refresh --dry-run    # error·missing·untiered 확인
 hflow crew pick lookup          # 첫 실행은 종료 코드 3(STALE)이 정상
 hflow crew status
+hflow crew agents
 ```

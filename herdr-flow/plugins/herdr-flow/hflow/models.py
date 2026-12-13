@@ -222,7 +222,23 @@ def handoff_status():
     return {m.group(1): m.group(2) for line in done.stdout.splitlines() if (m := re.match(r'^\s*\d+\.\s+(\S+)\s+(\S+)', line))}
 
 
-def select_candidates(candidates, main, usage, state, handoff, current=None, live_models=None):
+def over_limit(percent):
+    return isinstance(percent, (int, float)) and percent >= 95
+
+
+def gate_reasons(agent, usage, state, handoff, current, model=None):
+    """에이전트 하나를 지금 고르지 못하는 사유(사용량 95%·쿨다운·handoff). `model`을 주면 그 모델의 범위 사용량도 본다."""
+    windows = [('5h', usage.get('five')), ('week', usage.get('week')), ('scoped', usage.get('scoped', {}).get(model))]
+    reasons = [label + '>=95%' for label, value in windows if over_limit(value)]
+    until = parse_time(state.get(agent, {}).get('until'))
+    if until and until > current:
+        reasons.append('cooldown')
+    if agent in ('agy', 'codex') and handoff.get(agent) in ('cooldown', 'login_required', 'disabled'):
+        reasons.append('handoff:' + handoff[agent])
+    return reasons
+
+
+def select_candidates(candidates, main, usage, state, handoff, current=None, live_models=None, disabled=()):
     current = current or now()
     for c in candidates:
         if c['agent'].startswith('_'):
@@ -232,22 +248,14 @@ def select_candidates(candidates, main, usage, state, handoff, current=None, liv
         reset = parse_time(u.get('week_reset'))
         if reset and 0 < (reset - current).total_seconds() <= 86400 and isinstance(u.get('week'), (int, float)) and u['week'] <= 50 and c['cost'] < 3:
             c['effective_cost'] = 0.5
-        reasons = []
+        reasons = ['disabled'] if c['agent'] in disabled else []
         if live_models is not None and c['agent'] in live_models and c['model'] not in live_models[c['agent']]:
             reasons.append('not-listed')
-        for label, value in [('5h', u.get('five')), ('week', u.get('week')), ('scoped', u.get('scoped', {}).get(c['model']))]:
-            if isinstance(value, (int, float)) and value >= 95:
-                reasons.append(label + '>=95%')
-        until = parse_time(state.get(c['agent'], {}).get('until'))
-        if until and until > current:
-            reasons.append('cooldown')
-        if c['agent'] in ('agy', 'codex') and handoff.get(c['agent']) in ('cooldown', 'login_required', 'disabled'):
-            reasons.append('handoff:' + handoff[c['agent']])
-        c['reasons'] = reasons
+        c['reasons'] = reasons + gate_reasons(c['agent'], u, state, handoff, current, c['model'])
     candidates[:] = [c for c in candidates if not c['agent'].startswith('_')]
     candidates.sort(key=lambda c: (c['agent'] == main, c['effective_cost'], -PERF[c['perf']]))
     selected = next((c for c in candidates if not c['reasons']), None)
-    fallback = bool(selected and selected['agent'] == main and any(c['agent'] != main for c in candidates))
+    fallback = bool(selected and selected['agent'] == main and any(c['agent'] != main and c['agent'] not in disabled for c in candidates))
     return selected, fallback
 
 
@@ -261,17 +269,26 @@ def binary_aliases(path):
         return [name for name in names if mapped.find(('"' + name + '"').encode()) != -1]
 
 
+def find_executable(agent, config):
+    """설치 감지: 실행 파일 경로. 없거나 claude 계열의 계정 설정 폴더가 없으면 None."""
+    if config.get('kind') != 'claude':
+        return shutil.which(agent)
+    executable = shutil.which(launch_spec(config)[1][0])
+    if executable and config.get('config_dir') and not expand(config['config_dir']).is_dir():
+        return None
+    return executable
+
+
+def host_allowed(agent, config):
+    return not (agent == 'opencode' and config.get('hosts') and socket.gethostname() not in config['hosts'])
+
+
 def extract_models(tiers):
     models: dict[str, list[str]] = {}
     errors = {}
     for agent, config in tiers['agents'].items():
-        if config.get('kind') == 'claude':
-            executable = shutil.which(launch_spec(config)[1][0])
-            if executable and config.get('config_dir') and not expand(config['config_dir']).is_dir():
-                executable = None
-        else:
-            executable = shutil.which(agent)
-        if not executable or (agent == 'opencode' and config.get('hosts') and socket.gethostname() not in config['hosts']):
+        executable = find_executable(agent, config)
+        if not executable or not host_allowed(agent, config):
             continue
         models[agent] = []
         try:

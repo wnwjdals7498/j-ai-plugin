@@ -10,7 +10,7 @@ from . import __version__
 
 DESCRIPTION = """herdr 안에서 메인 세션 1개와 서브 세션으로 일하는 도구.
 
-  crew           모델 선택·herdr 서브 슬롯 관리 (status|models|refresh|pick|slot|launch|release|cooldown|rundir)
+  crew           모델 선택·herdr 서브 슬롯 관리 (status|models|refresh|pick|slot|launch|release|cooldown|rundir|agents)
   watch          서브 감시 (DONE|QUESTION|LIMIT|PROMPT|GONE 중 하나를 첫 줄에 출력)
   queue          작업 큐 쓰기 경로 (finish|fail|handoff|human|propose / add|accept|reject|requeue|cancel|permit|deny|snapshot|log / init|show|path)
   gate           종료 보고한 작업을 병합 관문(범위·검증·rebase·병합)에 보낸다 (메인 전용)

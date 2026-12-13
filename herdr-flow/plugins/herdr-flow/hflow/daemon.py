@@ -1095,7 +1095,7 @@ class Daemon:
         avoid = self._unassignable()
         pick = self.picker.pick(dispatch.MAIN_CREW_TASK, avoid)
         if isinstance(pick, dispatch.Wait):
-            self.log('메인을 띄울 모델이 없다: %s' % pick.reason)
+            self.log('메인을 띄울 모델이 없다: %s %s' % (pick.reason, pick.detail))
             self._delay_main(kind)
             return WAIT
         session_id = 'S-%s' % uuid.uuid4().hex[:8]

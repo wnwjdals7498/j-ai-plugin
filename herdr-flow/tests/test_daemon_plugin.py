@@ -12,7 +12,7 @@ from support import spawn
 from hflow import dispatch, params, policy
 from support import PLUGIN
 
-COMMANDS = ('start', 'status', 'decide', 'daemon', 'catalog')
+COMMANDS = ('start', 'status', 'decide', 'daemon', 'catalog', 'agents')
 NEW_PARAMS = ('DAEMON_TICK', 'REPORT_GRACE', 'GATE_RETRY', 'GATE_DEFER_NOTIFY', 'MAIN_MAX_RETRY', 'MAIN_RUN_LIMIT', 'DECISIONS_TAIL',
               'GUARD_CHECK_TTL', 'LIMIT_COOLDOWN', 'PLAN_SECTION_CHARS', 'GATE_WORKERS', 'BACKEND', 'HEADLESS_COMMAND', 'STALE_CATALOG')
 
@@ -31,7 +31,7 @@ class CommandsTest(unittest.TestCase):
             self.assertNotIn('python3', text, name)
             self.assertIn('$ARGUMENTS', text, name)
 
-    def test_commands_dir_has_only_the_five(self):
+    def test_commands_dir_has_only_the_listed_ones(self):
         self.assertEqual(sorted(p.stem for p in (PLUGIN / 'commands').glob('*.md')), sorted(COMMANDS))
 
 
