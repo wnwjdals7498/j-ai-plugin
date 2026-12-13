@@ -33,7 +33,7 @@ from ledger.worklog import LocalLog, new_entry
 from tests.fakes import FakePlaneServer
 from tests.gitlab_fake import FakeGitLab
 from tests.platform_support import IS_NT, child_env, home_env, nt_rules, posix_only, windows_only
-from ledger.hubstore import DB_NAME, HubStore, save_registry
+from ledger.hubstore import DB_NAME, EntityRow, HubStore, LinkRow, save_registry
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger"
 HOOKS_DIR = PLUGIN_ROOT / "hooks"
@@ -151,7 +151,6 @@ class HooksTest(unittest.TestCase):
                 self.envfile.unlink(missing_ok=True)
                 with (
                     patch.dict(os.environ, env, clear=True),
-                    patch.object(session_start, "make_tracker", side_effect=RuntimeError()),
                     patch.object(session_start, "_spawn_detached", lambda argv, child: spawned.append((argv, child))),
                     redirect_stdout(out),
                 ):
@@ -217,12 +216,10 @@ class HooksTest(unittest.TestCase):
                 self.envfile.unlink(missing_ok=True)
                 with (
                     patch.dict(os.environ, env, clear=True),
-                    patch.object(session_start, "make_tracker") as tracker,
                     patch.object(session_start, "_spawn_detached", lambda argv, child: spawned.append((argv, child))),
                     redirect_stdout(out),
                 ):
                     self.assertEqual(session_start.main(), 0)
-                tracker.assert_not_called()
                 self.assertEqual("docs/profiles.md" in out.getvalue(), show == "on")
                 self.assertEqual(
                     self.envfile.read_text(encoding="utf-8"),
@@ -266,7 +263,6 @@ class HooksTest(unittest.TestCase):
                         with (
                             patch.dict(os.environ, env, clear=True),
                             patch.object(session_start, "LocalLog") as local,
-                            patch.object(session_start, "make_tracker", side_effect=RuntimeError()),
                             patch.object(session_start, "_spawn_detached") as spawn,
                             redirect_stdout(io.StringIO()),
                         ):
@@ -306,7 +302,6 @@ class HooksTest(unittest.TestCase):
             spawned: list[tuple[list[str], dict[str, str]]] = []
             with (
                 patch.dict(os.environ, env, clear=True),
-                patch.object(session_start, "make_tracker", side_effect=RuntimeError()),
                 patch.object(session_start, "_spawn_detached", lambda argv, child: spawned.append((argv, child))),
                 redirect_stdout(io.StringIO()),
             ):
@@ -345,7 +340,7 @@ class HooksTest(unittest.TestCase):
             self.assertTrue(all(req.headers.get("X-API-Key") == "tracker-token" for req in tracker.requests))
             self.assertTrue(all(req.headers.get("X-API-Key") == "personal-token" for req in personal.requests))
 
-    def test_named_profile_next_succeeds_for_both_storage_types(self) -> None:
+    def test_named_profile_session_makes_no_plane_call_for_both_storage_types(self) -> None:
         with FakePlaneServer() as server:
             server.projects = {"p1": {"id": "p1", "identifier": "CORE", "name": "Core"}}
             profile = self.tmp_path / "named-next.yml"
@@ -376,36 +371,22 @@ class HooksTest(unittest.TestCase):
                     }
                     before = len(server.requests)
                     out = io.StringIO()
-                    with (
-                        patch.dict(os.environ, env, clear=True),
-                        patch.object(session_start, "render_next", wraps=session_start.render_next) as render,
-                        redirect_stdout(out),
-                    ):
+                    with patch.dict(os.environ, env, clear=True), redirect_stdout(out):
                         self.assertEqual(session_start.main(), 0)
-                    render.assert_called_once()
-                    self.assertIsInstance(
-                        render.call_args.args[2], Repo if storage == "repo-ledger" else AgentMemoryStore
-                    )
                     self.assertIn("forge-ledger 프로필: named", out.getvalue().splitlines())
-                    self.assertIn("점유 중", out.getvalue().splitlines())
+                    self.assertEqual(server.requests[before:], [])  # 세션 시작은 Plane을 부르지 않는다
                     self.assertNotIn("경고: Plane 작업 요약을 가져오지 못했습니다", out.getvalue())
                     if storage == "agent-memory":
-                        self.assertIn("memory-hint", out.getvalue().splitlines())
                         self.assertEqual(out.getvalue().splitlines().count("memory-hint"), 1)
-                        self.assertNotIn("최근 결정", out.getvalue().splitlines())
                     else:
-                        self.assertIn("최근 결정", out.getvalue().splitlines())
-                    requests = server.requests[before:]
-                    self.assertTrue(requests)
-                    self.assertTrue(all(req.headers.get("X-API-Key") == "tracker-token" for req in requests))
+                        self.assertIn("forge-ledger: Plane 프로젝트 3개", out.getvalue())
 
     def test_session_reserves_complete_search_hint(self) -> None:
         memory_repo = self.tmp_path / "memory-repo"
         memory_repo.mkdir()
         cases = (
-            ("memory-next", "agent-memory", "off", True, True, True, "plane", "on"),
+            ("memory-entry", "agent-memory", "off", True, True, True, "plane", "on"),
             ("no-token", "agent-memory", "off", True, False, True, "plane", "on"),
-            ("remote-error", "agent-memory", "off", True, True, True, "plane", "on"),
             ("future", "agent-memory", "off", True, True, True, "linear", "on"),
             ("rule-only", "agent-memory", "off", False, False, True, "plane", "on"),
             ("worklog-memory", "repo-ledger", "agent-memory", True, False, False, "plane", "on"),
@@ -442,18 +423,9 @@ class HooksTest(unittest.TestCase):
                     env["FORGE_LEDGER_PLANE_TOKEN"] = "test-token"
                 settings = resolve_settings(repo, env, exact_root=True)
                 out = io.StringIO()
-                next_result = RuntimeError("test") if name == "remote-error" else "next\n" + hint
                 with (
                     patch.dict(os.environ, env, clear=True),
                     patch.object(session_start, "hub_summary", return_value="가" * 2000),
-                    patch.object(session_start, "make_tracker", return_value=SimpleNamespace(tracker=object())),
-                    patch.object(session_start, "project_from_settings", return_value=object()),
-                    patch.object(
-                        session_start,
-                        "render_next",
-                        side_effect=next_result if isinstance(next_result, Exception) else None,
-                        return_value=next_result,
-                    ),
                     redirect_stdout(out),
                 ):
                     self.assertEqual(session_start.main(), 0)
@@ -464,7 +436,7 @@ class HooksTest(unittest.TestCase):
                 hook_hint = hint
                 self.assertEqual(hook_hint, settings.search_line)
 
-    def test_long_search_hint_with_real_next_and_pending_worklog(self) -> None:
+    def test_long_search_hint_with_pending_worklog_makes_no_plane_call(self) -> None:
         repo = self.tmp_path / "memory-repo"
         repo.mkdir()
         template = "가" * (512 - len(repo.name) - len("결정과 사실")) + "{repo}{kind}"
@@ -500,11 +472,11 @@ class HooksTest(unittest.TestCase):
                     with (
                         patch.dict(os.environ, env, clear=True),
                         patch.object(session_start, "hub_summary", return_value="가" * 2000),
-                        patch.object(session_start, "render_next", wraps=session_start.render_next) as render,
+                        patch.object(session_start, "_spawn_detached"),
                         redirect_stdout(out),
                     ):
                         self.assertEqual(session_start.main(), 0)
-                    render.assert_called_once()
+                    self.assertEqual(server.requests, [])
                     output = out.getvalue()
                     self.assertEqual(output.splitlines().count(hint), 1)
                     self.assertLessEqual(len(output.rstrip("\n")), 1499)
@@ -516,6 +488,17 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(config["worklog_project_key"]["default"], "WLOG")
         self.assertEqual(config["worklog_host_label"]["default"], "")
         self.assertIs(config["worklog_auto"]["default"], True)
+
+    def test_plugin_json_outline_options_are_optional_and_sensitive_key(self) -> None:
+        config = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["userConfig"]
+        self.assertEqual(config["outline_url"]["type"], "string")
+        self.assertNotIn("sensitive", config["outline_url"])
+        self.assertIs(config["outline_api_key"]["sensitive"], True)
+        for name in ("outline_url", "outline_api_key"):
+            self.assertNotIn("required", config[name])
+            self.assertNotIn("default", config[name])
+        for name in ("plane_url", "plane_api_key", "gitea_url", "gitea_token", "gitlab_url", "gitlab_token"):
+            self.assertIn(name, config)  # 기존 항목은 그대로다
 
     def test_session_start_worklog_pending(self) -> None:
         env = {
@@ -581,22 +564,19 @@ class HooksTest(unittest.TestCase):
         self.assertLessEqual(len(out.getvalue().rstrip("\n")), 1499)
         self.assertTrue(out.getvalue().endswith("\n작업 일지 미전송 1건\n"))
 
-    def test_long_summary_keeps_plane_warning_and_worklog_line(self) -> None:
+    def test_long_summary_keeps_worklog_line(self) -> None:
         env = {**self.state_env, **self.opts, "CLAUDE_PROJECT_DIR": str(self.repo)}
         LocalLog(self.state_dir).append(new_entry("작업", source="manual", env=env, now=NOW))
         out = io.StringIO()
         with (
             patch.dict(os.environ, env, clear=True),
             patch.object(session_start, "hub_summary", return_value="가" * 1499),
-            patch.object(session_start, "default_project", side_effect=RuntimeError("secret")),
             patch.object(session_start, "_spawn_detached"),
             redirect_stdout(out),
         ):
             self.assertEqual(session_start.main(), 0)
         self.assertLessEqual(len(out.getvalue().rstrip("\n")), 1499)
-        self.assertTrue(
-            out.getvalue().endswith("\n경고: Plane 작업 요약을 가져오지 못했습니다\n작업 일지 미전송 1건\n")
-        )
+        self.assertTrue(out.getvalue().endswith("\n작업 일지 미전송 1건\n"))
 
     def test_exports_from_plugin_options(self) -> None:
         env = {
@@ -646,68 +626,24 @@ class HooksTest(unittest.TestCase):
         self.assertNotIn("plane_api_", r.stdout)
         self.assertLessEqual(len(r.stdout), 1500)
 
-    def test_next_plane_error_fails_open_with_warning(self) -> None:
-        env = {**self.state_env, **self.opts, "CLAUDE_PROJECT_DIR": str(self.repo)}
-        out = io.StringIO()
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(session_start, "default_project", return_value=ProjectInfo("p", "FL", "프로젝트")),
-            patch.object(session_start, "render_next", side_effect=RuntimeError("secret")),
-        ):
-            with redirect_stdout(out):
+    def test_session_start_does_not_call_plane(self) -> None:
+        with FakePlaneServer() as server:
+            env = {
+                **self.state_env,
+                **self.opts,
+                "CLAUDE_PLUGIN_OPTION_PLANE_URL": server.base_url,
+                "CLAUDE_PROJECT_DIR": str(self.repo),
+            }
+            out = io.StringIO()
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(session_start, "_spawn_detached"),
+                redirect_stdout(out),
+            ):
                 self.assertEqual(session_start.main(), 0)
-        self.assertIn("Plane", out.getvalue())
-        self.assertIn("경고", out.getvalue())
-        self.assertNotIn("secret", out.getvalue())
-        self.assertLessEqual(len(out.getvalue()), 1500)
-
-    def test_next_is_appended_to_summary(self) -> None:
-        env = {**self.state_env, **self.opts, "CLAUDE_PROJECT_DIR": str(self.repo)}
-        out = io.StringIO()
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(session_start, "default_project", return_value=ProjectInfo("p", "FL", "프로젝트")),
-        ):
-            with patch.object(session_start, "render_next", return_value="점유 중\n- 항목"):
-                with redirect_stdout(out):
-                    self.assertEqual(session_start.main(), 0)
-        self.assertIn("점유 중\n- 항목", out.getvalue())
-        self.assertLess(out.getvalue().index("forge-ledger:"), out.getvalue().index("점유 중"))
-
-    def test_long_summary_keeps_complete_space_warning(self) -> None:
-        from ledger.facts import Fact, upsert_fact
-        from tests.test_work import _Tracker
-
-        tracker = _Tracker()
-        tracker.create_item(tracker.project_id, "작업" * 100, "", [], state=tracker.project_id + "-state-unstarted")
-        upsert_fact(self.repo / ".ledger/facts.md", Fact("F1", "Active", "2026-11-25", "사실" * 100, ""))
-        env = {**self.state_env, **self.opts, "CLAUDE_PROJECT_DIR": str(self.repo)}
-        out = io.StringIO()
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(session_start, "hub_summary", return_value="가" * 1460),
-            patch.object(session_start, "make_tracker", return_value=SimpleNamespace(tracker=PlaneTracker(tracker))),
-            patch.object(
-                session_start, "default_project", return_value=ProjectInfo(tracker.project_id, "FL", "sample")
-            ),
-            redirect_stdout(out),
-        ):
-            self.assertEqual(session_start.main(), 0)
-        self.assertLessEqual(len(out.getvalue()), 1500)
-        self.assertTrue(out.getvalue().endswith("ledger next: 공간 부족으로 생략\n"))
-
-    def test_very_long_summary_keeps_complete_plane_warning(self) -> None:
-        env = {**self.state_env, **self.opts, "CLAUDE_PROJECT_DIR": str(self.repo)}
-        out = io.StringIO()
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(session_start, "hub_summary", return_value="가" * 1499),
-            patch.object(session_start, "default_project", side_effect=RuntimeError("secret")),
-            redirect_stdout(out),
-        ):
-            self.assertEqual(session_start.main(), 0)
-        self.assertLessEqual(len(out.getvalue()), 1500)
-        self.assertTrue(out.getvalue().endswith("경고: Plane 작업 요약을 가져오지 못했습니다\n"))
+            self.assertEqual(server.requests, [])
+        self.assertIn("forge-ledger: Plane 프로젝트 3개", out.getvalue())
+        self.assertNotIn("경고", out.getvalue())
 
     def test_summary_missing_ledger_returns_empty(self) -> None:
         empty_repo = self.tmp_path / "no-ledger"
@@ -948,6 +884,120 @@ class HooksTest(unittest.TestCase):
         )
         self.assertEqual(child["FORGE_LEDGER_STATE_DIR"], str(self.state_dir))
 
+    def test_maybe_refresh_counts_docs_run_as_fresh(self) -> None:
+        repo_id = self._register(NOW - timedelta(hours=1), "forge")
+        self._record_run(HubStore(self.state_dir), repo_id, "docs", NOW - timedelta(seconds=60))
+        self.assertEqual(self._refresh({"FORGE_LEDGER_GITEA_TOKEN": "tok"}), (False, []))
+
+    def test_exports_outline_options_and_clears_incomplete_pair(self) -> None:
+        key = "ol_api_" + "a" * 38
+        self.assertEqual(
+            build_exports(
+                {
+                    "CLAUDE_PLUGIN_OPTION_OUTLINE_URL": "https://<OUTLINE_HOST>",
+                    "CLAUDE_PLUGIN_OPTION_OUTLINE_API_KEY": key,
+                }
+            ),
+            ["export FORGE_LEDGER_OUTLINE_URL='https://<OUTLINE_HOST>'", f"export FORGE_LEDGER_OUTLINE_TOKEN={key}"],
+        )
+        self.assertEqual(build_exports({}), [])
+        for present in ("CLAUDE_PLUGIN_OPTION_OUTLINE_URL", "CLAUDE_PLUGIN_OPTION_OUTLINE_API_KEY"):
+            with self.subTest(present=present):
+                env = {
+                    "CLAUDE_ENV_FILE": str(self.envfile),
+                    "FORGE_LEDGER_OUTLINE_URL": "https://old.invalid",
+                    "FORGE_LEDGER_OUTLINE_TOKEN": "old-key-value",
+                    present: "x-value",
+                    "CLAUDE_PLUGIN_OPTION_GITEA_URL": "https://forge.invalid",
+                }
+                self.assertEqual(
+                    build_exports(env),
+                    [
+                        "export FORGE_LEDGER_GITEA_URL=https://forge.invalid",
+                        "unset FORGE_LEDGER_OUTLINE_URL",
+                        "unset FORGE_LEDGER_OUTLINE_TOKEN",
+                    ],
+                )
+                child = session_start.child_env_with_options(env)
+                self.assertNotIn("FORGE_LEDGER_OUTLINE_URL", child)
+                self.assertNotIn("FORGE_LEDGER_OUTLINE_TOKEN", child)
+                hook = run_hook("session_start.py", env=env)
+                self.assertEqual(hook.returncode, 0)
+                [warning] = hook.stdout.splitlines()
+                self.assertIn("Outline", warning)
+                self.assertIn("경고", warning)
+                self.assertNotIn("x-value", warning)
+
+    def _seed_hub_with_warnings(self, synced_at: datetime) -> None:
+        """DB에 불완전 수집·병렬 시작 가능 작업·D8 고정 문서 변경을 심는다."""
+        store = HubStore(self.state_dir)
+        repo_id = self._register()
+        self._record_run(store, repo_id, "forge", synced_at)
+        source_id = store.source_id("docs", "http://docs.invalid")
+        run_id = store.start_run(source_id, repo_id, _iso(synced_at))
+        store.finish_run(run_id, "partial", 3, "", _iso(synced_at), truncated=True)
+        stamp = _iso(synced_at)
+        work = {"title": "병렬 작업", "state": "unstarted", "labels": [], "priority": "none", "relations_at": stamp}
+        pinned = {"title": "고정 작업", "state": "started", "labels": [], "priority": "none", "relations_at": stamp}
+        store.apply_kind(
+            source_id,
+            repo_id,
+            "work_item",
+            [EntityRow("work_item", "CORE-1", "open", work), EntityRow("work_item", "CORE-2", "open", pinned)],
+            stamp,
+        )
+        doc = {"title": "설계 문서", "revision": 3, "sha256": "b" * 64}
+        store.apply_kind(source_id, repo_id, "doc", [EntityRow("doc", "docAAAA", "open", doc)], stamp)
+        store.replace_links(
+            repo_id, "plane_doc", [LinkRow("work_doc", "work_item", "CORE-2", "doc", "docAAAA@2", "plane_doc", "sha256=" + "a" * 12)]
+        )
+
+    def test_session_start_prints_hub_warnings_from_db_only(self) -> None:
+        self._seed_hub_with_warnings(NOW - timedelta(minutes=5))
+        env = {**self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo)}
+        r = run_hook("session_start.py", {}, env=env)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        lines = r.stdout.splitlines()
+        self.assertTrue(lines[0].startswith("forge-ledger 허브: o/n (마지막 수집 "), r.stdout)
+        self.assertIn("  병렬 시작 가능 1건: CORE-1 병렬 작업", lines)
+        self.assertTrue(any(line.startswith("  경고: 불완전 동기화: 문서 본문을 일부만 읽음") for line in lines), r.stdout)
+        self.assertTrue(any(line.startswith("  경고: 고정 문서 변경됨: CORE-2 docAAAA@2") for line in lines), r.stdout)
+
+    def test_session_start_ignores_unresponsive_outline(self) -> None:
+        import socket
+        import time
+
+        self._seed_hub_with_warnings(NOW - timedelta(hours=1))  # 오래된 수집이라 백그라운드 갱신 대상이다
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        port = listener.getsockname()[1]
+        env = {
+            **self.state_env,
+            "CLAUDE_PROJECT_DIR": str(self.repo),
+            "CLAUDE_PLUGIN_OPTION_OUTLINE_URL": f"http://127.0.0.1:{port}",
+            "CLAUDE_PLUGIN_OPTION_OUTLINE_API_KEY": "ol_api_" + "a" * 38,
+            "CLAUDE_PLUGIN_OPTION_GITEA_TOKEN": "tok" + "g" * 30,
+        }
+        out = io.StringIO()
+        spawned: list[list[str]] = []
+        started = time.monotonic()
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(session_start, "_spawn_detached", lambda argv, child: spawned.append(argv)),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(session_start.main(), 0)
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertTrue(out.getvalue().startswith("forge-ledger 허브: o/n (마지막 수집 "), out.getvalue())
+        self.assertIn("병렬 시작 가능 1건", out.getvalue())
+        # 갱신은 떼어 낸 동기화 명령으로만 맡기고, 세션 시작이 Outline에 연결하지 않는다.
+        self.assertEqual([argv[-3:] for argv in spawned], [["--repo", str(self.repo), "--quiet"]])
+        listener.settimeout(0.2)
+        with self.assertRaises(socket.timeout):
+            listener.accept()
+
     def test_maybe_refresh_skips_when_fresh(self) -> None:
         repo_id = self._register(NOW - timedelta(hours=1), "forge")
         # gitea·plane 중 가장 최근 시작이 기준이다. 600초까지는 새 것으로 본다.
@@ -1158,6 +1208,72 @@ class HooksTest(unittest.TestCase):
             self.assertEqual(blocked.stderr, "forge-ledger: 비밀값(github_token)이 있어 쓰기를 막았습니다\n")
             self.assertNotIn(token, blocked.stderr)
 
+    def test_outline_mcp_is_checked_by_default(self) -> None:
+        key = "ol_api_" + "A" * 38
+        for tool in ("mcp__outline__documents_update", "mcp__plugin_forge-ledger_outline__create_document", "mcp__Outline"):
+            with self.subTest(tool=tool):
+                blocked = should_block({"tool_name": tool, "tool_input": {"text": f"본문 {key}"}})
+                self.assertIsNotNone(blocked)
+                assert blocked is not None
+                self.assertIn("outline_token", blocked)
+                self.assertNotIn(key, blocked)
+                self.assertIsNone(should_block({"tool_name": tool, "tool_input": {"text": "깨끗한 본문"}}))
+        self.assertIsNone(should_block({"tool_name": "mcp__other__write", "tool_input": {"text": key}}))
+        r = run_hook("pre_tool_use.py", {"tool_name": "mcp__outline__documents_update", "tool_input": {"text": key}})
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.stderr, "forge-ledger: 비밀값(outline_token)이 있어 쓰기를 막았습니다\n")
+
+    def test_outline_configured_host_is_blocked_in_mcp_input(self) -> None:
+        payload = {"tool_name": "mcp__outline__documents_update", "tool_input": {"text": "접속: https://Wiki.Team-Docs.invalid:8443/doc/x"}}
+        for url in ("https://wiki.team-docs.invalid:8443", "wiki.team-docs.invalid"):
+            with self.subTest(url=url):
+                hosts = pre_tool_use.configured_outline_hosts({"FORGE_LEDGER_OUTLINE_URL": url})
+                blocked = should_block(payload, outline_hosts=hosts)
+                self.assertIsNotNone(blocked)
+                assert blocked is not None
+                self.assertIn("outline_host", blocked)
+                self.assertNotIn("team-docs", blocked)
+                self.assertIsNone(
+                    should_block({**payload, "tool_input": {"text": "주소 없음"}}, outline_hosts=hosts)
+                )
+        self.assertIsNone(should_block(payload))  # 설정된 호스트가 없으면 호스트 검사는 없다
+        # 호스트가 없거나 루프백이면 검사 목록에 올리지 않는다(`localhost`가 들어간 모든 입력을 막지 않게).
+        self.assertEqual(pre_tool_use.configured_outline_hosts({}), ())
+        self.assertEqual(
+            pre_tool_use.configured_outline_hosts(
+                {"FORGE_LEDGER_OUTLINE_URL": "http://localhost:3000", "CLAUDE_PLUGIN_OPTION_OUTLINE_URL": "http://127.0.0.1"}
+            ),
+            (),
+        )
+        self.assertEqual(
+            pre_tool_use.configured_outline_hosts({"CLAUDE_PLUGIN_OPTION_OUTLINE_URL": "https://u:p" + "@wiki.example.org:9/x"}),
+            ("wiki.example.org", "wiki.example.org:9"),
+        )
+
+    def test_outline_host_block_through_hook_process_env_and_profile(self) -> None:
+        payload = {"tool_name": "mcp__outline__documents_info", "tool_input": {"id": "https://wiki.team-docs.invalid/doc/x"}}
+        for name in ("FORGE_LEDGER_OUTLINE_URL", "CLAUDE_PLUGIN_OPTION_OUTLINE_URL"):
+            with self.subTest(env=name):
+                r = run_hook("pre_tool_use.py", payload, env={name: "https://wiki.team-docs.invalid"})
+                self.assertEqual(r.returncode, 2)
+                self.assertEqual(r.stderr, "forge-ledger: 비밀값(outline_host)이 있어 쓰기를 막았습니다\n")
+        self.assertEqual(run_hook("pre_tool_use.py", payload).returncode, 0)
+        profile = self.tmp_path / "outline-profile.yml"
+        profile.write_text(
+            "profiles:\n  wiki:\n    storage: repo-ledger\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            "    docs:\n      kind: outline\n      url: https://wiki.team-docs.invalid\n      token_env: WIKI_KEY\n",
+            encoding="utf-8",
+        )
+        r = run_hook(
+            "pre_tool_use.py",
+            payload,
+            env={**self.state_env, **home_env(self.tmp_path), "FORGE_LEDGER_PROFILES_FILE": str(profile)},
+        )
+        self.assertEqual(r.returncode, 2, r.stderr)
+        # 파일 쓰기에는 프로필을 읽지 않고, 입력 해석 실패는 통과(fail open)한다.
+        self.assertEqual(run_hook("pre_tool_use.py", raw_stdin="not json").returncode, 0)
+
     def test_file_writes_skip_broken_profiles(self) -> None:
         profile = self.tmp_path / "broken.yml"
         profile.write_text("profiles: [broken", encoding="utf-8")
@@ -1346,7 +1462,6 @@ class HooksTest(unittest.TestCase):
                 patch.dict(os.environ, env, clear=True),
                 patch("ledger.stdio.configure"),
                 patch.object(session_start, "check_secret_hook", check),
-                patch.object(session_start, "render_next", side_effect=RuntimeError("x")),
                 redirect_stdout(out),
             ):
                 self.assertEqual(session_start.main(), 0)

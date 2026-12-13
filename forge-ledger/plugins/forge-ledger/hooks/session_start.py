@@ -19,12 +19,10 @@ if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
 from ledger import proc, stdio  # noqa: E402
-from ledger.flows import Repo, default_project, project_from_settings  # noqa: E402
-from ledger.factory import connection_env, forge_credentials, make_tracker  # noqa: E402
-from ledger.records import make_record_store  # noqa: E402
+from ledger.flows import Repo  # noqa: E402
+from ledger.factory import connection_env, forge_credentials  # noqa: E402
 from ledger.profiles import REPO_ENTRY_GUIDE  # noqa: E402
 from ledger.settings import RepoSettings, resolve_settings  # noqa: E402
-from ledger.work import render_next  # noqa: E402
 from ledger.history import parse_history  # noqa: E402
 from ledger.hubstore import DB_NAME, HubStore, load_registry  # noqa: E402
 from ledger.hubsync import project_root  # noqa: E402
@@ -45,6 +43,8 @@ _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
     ("CLAUDE_PLUGIN_OPTION_GITEA_TOKEN", "FORGE_LEDGER_GITEA_TOKEN"),
     ("CLAUDE_PLUGIN_OPTION_GITLAB_URL", "FORGE_LEDGER_GITLAB_URL"),
     ("CLAUDE_PLUGIN_OPTION_GITLAB_TOKEN", "FORGE_LEDGER_GITLAB_TOKEN"),
+    ("CLAUDE_PLUGIN_OPTION_OUTLINE_URL", "FORGE_LEDGER_OUTLINE_URL"),
+    ("CLAUDE_PLUGIN_OPTION_OUTLINE_API_KEY", "FORGE_LEDGER_OUTLINE_TOKEN"),
     ("CLAUDE_PLUGIN_OPTION_DASHBOARD_BIND", "FORGE_LEDGER_DASHBOARD_BIND"),
     ("CLAUDE_PLUGIN_OPTION_WORKLOG_PROJECT_KEY", "FORGE_LEDGER_WORKLOG_PROJECT"),
     ("CLAUDE_PLUGIN_OPTION_WORKLOG_HOST_LABEL", "FORGE_LEDGER_WORKLOG_HOST"),
@@ -52,19 +52,30 @@ _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _incomplete_pair(env: Mapping[str, str], url_key: str, secret_key: str) -> bool:
+    return bool(env.get(url_key, "").strip()) != bool(env.get(secret_key, "").strip())
+
+
 def _incomplete_gitlab_options(env: Mapping[str, str]) -> bool:
-    url = env.get("CLAUDE_PLUGIN_OPTION_GITLAB_URL", "").strip()
-    token = env.get("CLAUDE_PLUGIN_OPTION_GITLAB_TOKEN", "").strip()
-    return bool(url) != bool(token)
+    return _incomplete_pair(env, "CLAUDE_PLUGIN_OPTION_GITLAB_URL", "CLAUDE_PLUGIN_OPTION_GITLAB_TOKEN")
+
+
+def _incomplete_outline_options(env: Mapping[str, str]) -> bool:
+    return _incomplete_pair(env, "CLAUDE_PLUGIN_OPTION_OUTLINE_URL", "CLAUDE_PLUGIN_OPTION_OUTLINE_API_KEY")
 
 
 def _option_updates(env: Mapping[str, str]) -> dict[str, Optional[str]]:
     updates: dict[str, Optional[str]] = {}
-    incomplete = _incomplete_gitlab_options(env)
+    # 주소와 키 중 한쪽만 있는 쌍은 둘 다 비워 반쪽 연결이 쓰이지 않게 한다.
+    incomplete = {
+        "FORGE_LEDGER_GITLAB_": _incomplete_gitlab_options(env),
+        "FORGE_LEDGER_OUTLINE_": _incomplete_outline_options(env),
+    }
     for src, dst in _OPTION_EXPORTS:
         value = env.get(src, "")
-        if dst.startswith("FORGE_LEDGER_GITLAB_"):
-            if incomplete:
+        prefix = next((p for p in incomplete if dst.startswith(p)), None)
+        if prefix is not None:
+            if incomplete[prefix]:
                 updates[dst] = None
                 continue
             if not value.strip():
@@ -134,14 +145,14 @@ def hub_summary(repo_root: Path, env: Mapping[str, str], now: datetime) -> Optio
 
 
 def _last_sync_start(state_dir: Path, path: str) -> Optional[datetime]:
-    """Return the latest Gitea or Plane sync start of the repository at `path`, if any."""
+    """Return the latest Gitea, Plane or Outline sync start of the repository at `path`, if any."""
     if not (state_dir / DB_NAME).is_file():
         return None
     store = HubStore(state_dir)
     repo = store.find_repo_by_path(path)
     if repo is None:
         return None
-    runs = (store.last_run(repo.id, source) for source in ("forge", "tracker"))
+    runs = (store.last_run(repo.id, source) for source in ("forge", "tracker", "docs"))
     stamps = [run.started_at for run in runs if run is not None]
     if not stamps:
         return None
@@ -270,6 +281,8 @@ def main() -> int:
         env = os.environ
         if _incomplete_gitlab_options(env):
             print("경고: GitLab 설치 옵션의 주소와 토큰을 함께 지정해야 기본 연결을 사용할 수 있습니다")
+        if _incomplete_outline_options(env):
+            print("경고: Outline 설치 옵션의 주소와 API 키를 함께 지정해야 기본 연결을 사용할 수 있습니다")
         try:
             hook_warning = check_secret_hook(Path(_PLUGIN_ROOT))
         except Exception as exc:  # 점검 자체의 실패도 경고로 바꾸고 훅은 계속 fail open
@@ -325,32 +338,7 @@ def _print_summary(
         text = "\n".join(part for part in (text, REPO_ENTRY_GUIDE) if part)
     search_text = settings.search_line
     pending_text = f"작업 일지 미전송 {pending}건" if pending else ""
-    # 작업 일지 줄이 뒤에 붙을 자리를 남겨 둔다.
-    reserve = sum(len(line) + 1 for line in (search_text, pending_text) if line)
-    tracker_env = connection_env(settings.tracker_conn, child_env)
-    if settings.tracker == "plane" and settings.projects and tracker_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip():
-        try:
-            tracker = make_tracker(settings, child_env).tracker
-            repo = settings.repo
-            extra = render_next(
-                tracker,
-                default_project(repo, tracker)
-                if settings.profile == "default"
-                else project_from_settings(settings, tracker),
-                repo if settings.storage == "repo-ledger" else make_record_store(settings),
-                now,
-                limit=max(0, 1498 - len(text or "") - reserve)
-                + (len(search_text) + 1 if settings.storage == "agent-memory" and search_text else 0),
-            )
-            if search_text and settings.storage == "agent-memory":
-                extra = "\n".join(line for line in extra.splitlines() if line != search_text)
-            if not extra:
-                extra = "ledger next: 공간 부족으로 생략"
-        except Exception:
-            extra = "경고: Plane 작업 요약을 가져오지 못했습니다"
-        # 기존 요약이 지나치게 길어도 추가 안내는 온전한 한 줄로 남긴다.
-        text = (text or "")[: max(0, 1498 - len(extra) - reserve)]
-        text = "\n".join(part for part in (text, extra) if part)
+    # 세션 시작은 허브 DB와 저장소 파일만 읽는다. Plane·Outline에는 호출하지 않고, 갱신은 백그라운드 동기화가 맡는다.
     if search_text:
         text = (
             (text or "")[: max(0, 1498 - len(search_text) - (len(pending_text) + 1 if pending_text else 0))] + "\n"

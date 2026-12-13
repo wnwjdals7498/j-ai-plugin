@@ -6,8 +6,10 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Optional, Sequence
+from urllib.parse import urlsplit
 
 _PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
 if not sys.path or sys.path[0] != _PLUGIN_ROOT:
@@ -18,7 +20,11 @@ from ledger.secrets import find_secrets  # noqa: E402
 from ledger.profiles import load_profiles  # noqa: E402
 
 _FILE_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
-_DEFAULT_MCP_SERVERS = ("plane", "linear", "gitea", "gitlab")
+_DEFAULT_MCP_SERVERS = ("plane", "linear", "gitea", "gitlab", "outline")
+# 설정된 Outline 주소 변수. 설치 옵션은 세션 시작 훅이 앞의 것으로 옮기지만, 훅 환경에는 둘 다 있을 수 있다.
+_OUTLINE_URL_ENV = ("FORGE_LEDGER_OUTLINE_URL", "CLAUDE_PLUGIN_OPTION_OUTLINE_URL")
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_HOST_PATTERN_NAME = "outline_host"
 _UNDECODABLE_MESSAGE = "forge-ledger: 입력을 UTF-8로 읽지 못해 검사하지 못함"
 
 
@@ -47,7 +53,26 @@ def _format_block_message(names: list[str]) -> str:
     return f"forge-ledger: 비밀값({', '.join(names)})이 있어 쓰기를 막았습니다"
 
 
-def should_block(payload: dict[str, Any], extra_servers: Sequence[str] = ()) -> Optional[str]:
+def configured_outline_hosts(env: Mapping[str, str], profile_urls: Sequence[str] = ()) -> tuple[str, ...]:
+    """설정된 Outline 주소에서 호스트 문자열(포트 포함·제외)을 모은다. 루프백 주소는 빼므로 값이 없으면 빈 튜플이다."""
+    hosts: list[str] = []
+    for url in (*(env.get(name, "") for name in _OUTLINE_URL_ENV), *profile_urls):
+        url = url.strip()
+        if not url:
+            continue
+        try:
+            parsed = urlsplit(url if "//" in url else "//" + url)
+            host, netloc = (parsed.hostname or "").lower(), parsed.netloc.rpartition("@")[2].lower()
+        except ValueError:
+            continue
+        if host and host not in _LOOPBACK_HOSTS:
+            hosts.extend(item for item in (host, netloc) if item and item not in hosts)
+    return tuple(hosts)
+
+
+def should_block(
+    payload: dict[str, Any], extra_servers: Sequence[str] = (), outline_hosts: Sequence[str] = ()
+) -> Optional[str]:
     """Return a block reason message if payload contains secrets in protected targets."""
     tool_name = payload.get("tool_name")
     tool_input = payload.get("tool_input")
@@ -64,6 +89,9 @@ def should_block(payload: dict[str, Any], extra_servers: Sequence[str] = ()) -> 
     elif _matches_extra_server(tool_name, (*_DEFAULT_MCP_SERVERS, *extra_servers)):
         serialized = json.dumps(tool_input, ensure_ascii=False)
         found.update(find_secrets(serialized))
+        lowered = serialized.lower()
+        if any(host in lowered for host in outline_hosts):
+            found.add(_HOST_PATTERN_NAME)
     else:
         return None
 
@@ -95,13 +123,18 @@ def main() -> int:
         if not isinstance(payload, dict):
             return 0
         extra_servers: Sequence[str] = ()
+        profile_urls: Sequence[str] = ()
         tool_name = payload.get("tool_name")
         if isinstance(tool_name, str) and tool_name.startswith("mcp__"):
             try:
-                extra_servers = load_profiles(os.environ).secret_check_mcp
+                loaded = load_profiles(os.environ)
+                extra_servers = loaded.secret_check_mcp
+                profile_urls = [
+                    profile.docs_conn.url for profile in loaded.profiles.values() if profile.docs_conn.kind == "outline"
+                ]
             except ValueError:
                 pass
-        reason = should_block(payload, extra_servers)
+        reason = should_block(payload, extra_servers, configured_outline_hosts(os.environ, profile_urls))
     except Exception:
         return 0
 
