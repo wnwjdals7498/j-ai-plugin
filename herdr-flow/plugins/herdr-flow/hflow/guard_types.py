@@ -113,7 +113,11 @@ class Access:
             return False
         norm = os.path.normcase(os.path.normpath(path))
         for item in self.ctx.own_files:
-            if norm == os.path.normcase(os.path.normpath(gp.real(self.mod.normpath(item), self.flavor))):
+            # 파일 자신은 풀지 않는다: 폴더만 풀고 이름을 붙인다. 파일 자체가 다른 파일을 가리키는 링크이면
+            # `path`(실제 경로)가 달라져 거부된다(링크 이름만 내 지시문인 우회 차단).
+            item = self.mod.normpath(item)
+            expected = self.mod.join(gp.real(self.mod.dirname(item), self.flavor), self.mod.basename(item))
+            if norm == os.path.normcase(os.path.normpath(expected)):
                 return True
         for item in self.ctx.own_dirs:
             base = gp.real(self.mod.normpath(item), self.flavor)
