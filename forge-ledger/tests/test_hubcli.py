@@ -1406,6 +1406,41 @@ repos:
         self.assertNotIn(self.gitea_token, err)
         self.assertEqual(self._status()["o/n"]["sources"]["gitea"]["state"], "failed")
 
+    def _commit_requests(self, since: int) -> int:
+        return sum("/commits" in path for _, path, _ in self.gitea.requests[since:])
+
+    def test_sync_full_commits_rereads_history_and_trace_needs_no_server(self) -> None:
+        sha = "ab" * 20
+        self.gitea.commits = [
+            {
+                "sha": f"{n:040x}" if n != 60 else sha,
+                "html_url": "",
+                "commit": {
+                    "message": "feat: 커밋" + ("\n\nWork: HUB-7" if n == 60 else ""),
+                    "author": {"name": "작성자", "date": "2026-11-20T09:00:00+09:00"},
+                },
+                "parents": [],
+            }
+            for n in range(60, 0, -1)
+        ]
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
+        before = len(self.gitea.requests)
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
+        self.assertEqual(self._commit_requests(before), 1)  # 평시는 직전 커밋을 만나 첫 쪽에서 멈춘다
+        before = len(self.gitea.requests)
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo), "--full-commits")[0], 0)
+        self.assertEqual(self._commit_requests(before), 2)  # 처음부터 끝까지 다시 읽는다(50건 쪽 2개)
+        before = len(self.gitea.requests)
+        code, out, err = self._cli("trace", "HUB-7", "--repo", str(self.repo))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("작업 HUB-7", out)
+        self.assertIn(f"{sha[:7]} feat: 커밋", out)
+        self.assertEqual(len(self.gitea.requests), before)  # trace는 서버를 부르지 않는다
+        code, out, err = self._cli("trace", "HUB-99", "--repo", str(self.repo))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("연결된 항목 없음", err)
+        self.assertEqual(len(self.gitea.requests), before)
+
     def test_sync_unresolvable_remote_exit_one(self) -> None:
         broken = self._git_repo("broken", "https://host/only")
         for args, cwd in ((("sync", "--repo", str(broken)), None), (("sync",), broken)):

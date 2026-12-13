@@ -17,7 +17,7 @@ from ledger.flows import git_toplevel
 from ledger.errors import ServiceError, UnsupportedError, redact_connection_error
 from ledger.factory import connection_env, forge_credentials, make_doc_hub, make_forge, make_pm
 from ledger.gitlab import InvalidGitLabUrl
-from ledger.hubstore import HubInUseError, HubStore, load_registry, save_registry
+from ledger.hubstore import DB_NAME, HubInUseError, HubStore, load_registry, save_registry
 from ledger.hubsync import (
     RepoResolveError,
     MissingForgeUrl,
@@ -39,7 +39,7 @@ from ledger.hubsync import (
     sync_lock,
     sync_paths,
 )
-from ledger.hubview import render_text, render_trace, summary, trace
+from ledger.hubview import doc_titles, render_text, render_trace, summary, trace
 from ledger.locations import path_key
 from ledger.logcli import make_worklog_store
 from ledger.ratelimit import bucket_name, default_state_dir
@@ -256,6 +256,19 @@ def _trace_repos(store: HubStore, repo_arg: Optional[str]) -> list[Any]:
         target = None
     repo = None if target is None else store.find_repo_by_path(str(target))
     return [repo] if repo is not None else store.repos()
+
+
+def hub_doc_titles(repo_root: Path, env: Mapping[str, str]) -> dict[str, str]:
+    """허브 DB에 모아 둔 문서 제목(`urlId` → 제목). DB가 없거나 읽지 못하면 비어 있다(`ledger next`가 제목을 곁들인다)."""
+    try:
+        state_dir = default_state_dir(env)
+        if not (state_dir / DB_NAME).is_file():
+            return {}
+        store = HubStore(state_dir)
+        repo = store.find_repo_by_path(str(repo_root.resolve()))
+        return {} if repo is None else doc_titles(store, repo.id)
+    except (OSError, ValueError, sqlite3.Error):
+        return {}
 
 
 def _run_trace(args: argparse.Namespace, env: Mapping[str, str], out: TextIO, err: TextIO) -> int:

@@ -624,6 +624,16 @@ class TraceTest(_HubCase):
         [row] = json.loads(out.getvalue())
         self.assertEqual((row["repo"], row["kind"], row["key"]), ("o/n", "doc", DOC_A))
 
+    def test_next_titles_come_from_the_hub_database(self) -> None:
+        from ledger.hubcli import hub_doc_titles
+
+        env = {**home_env(self.tmp), "FORGE_LEDGER_STATE_DIR": str(self.state_dir)}
+        self.assertEqual(hub_doc_titles(self.tmp / "work", env), {DOC_A: "설계 문서"})
+        self.assertEqual(hub_doc_titles(self.tmp / "unknown", env), {})
+        self.assertEqual(
+            hub_doc_titles(self.tmp / "work", {**env, "FORGE_LEDGER_STATE_DIR": str(self.tmp / "none")}), {}
+        )
+
     def test_trace_command_missing_target_exits_one(self) -> None:
         env = {**home_env(self.tmp), "FORGE_LEDGER_STATE_DIR": str(self.state_dir)}
         out, err = io.StringIO(), io.StringIO()
