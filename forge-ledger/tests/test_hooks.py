@@ -695,7 +695,7 @@ class HooksTest(unittest.TestCase):
         )
 
     def test_session_start_warns_once_when_plane_mcp_url_is_empty(self) -> None:
-        warning = "경고: Plane MCP 주소가 없어 mcp__plane__* 도구를 쓸 수 없습니다."
+        warning = "경고: Plane MCP가 설정되지 않아(plane_mcp_url 비어 있음) mcp__plane__* 도구를 쓸 수 없을 수 있습니다."
         for value in (None, "", "  "):
             with self.subTest(value=value):
                 opts = {k: v for k, v in self.opts.items() if k != "CLAUDE_PLUGIN_OPTION_PLANE_MCP_URL"}
@@ -706,7 +706,7 @@ class HooksTest(unittest.TestCase):
                 lines = [line for line in r.stdout.splitlines() if "Plane MCP" in line]
                 self.assertEqual(len(lines), 1, r.stdout)
                 self.assertTrue(lines[0].startswith(warning), lines[0])
-                self.assertIn("ledger 명령과 훅은 정상 동작합니다", lines[0])
+                self.assertIn("ledger 명령·훅·대시보드는 정상 동작합니다", lines[0])
                 self.assertLessEqual(len(lines[0]), 200)
 
     def test_session_start_has_no_mcp_warning_when_plane_mcp_url_is_set(self) -> None:
@@ -714,11 +714,35 @@ class HooksTest(unittest.TestCase):
             "session_start.py",
             {},
             env={**self.opts, **self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo)},
+            default_mcp_url=False,
         )
         self.assertEqual(r.returncode, 0)
         self.assertNotIn("Plane MCP", r.stdout)
         self.assertNotIn("mcp__plane__", r.stdout)
         self.assertIn("forge-ledger: Plane 프로젝트 3개", r.stdout)
+
+    def test_session_start_warning_coexists_with_summary_and_env_file(self) -> None:
+        opts = {k: v for k, v in self.opts.items() if k != "CLAUDE_PLUGIN_OPTION_PLANE_MCP_URL"}
+        r = run_hook(
+            "session_start.py",
+            {},
+            env={
+                **opts,
+                **self.state_env,
+                "CLAUDE_ENV_FILE": str(self.envfile),
+                "CLAUDE_PROJECT_DIR": str(self.repo),
+            },
+            default_mcp_url=False,
+        )
+        self.assertEqual(r.returncode, 0)
+        lines = r.stdout.splitlines()
+        self.assertEqual(sum("Plane MCP" in line for line in lines), 1, r.stdout)
+        self.assertIn("Plane MCP", lines[0])
+        self.assertIn("forge-ledger: Plane 프로젝트 3개", r.stdout)
+        self.assertIn("결정 2건", r.stdout)
+        env_text = self.envfile.read_text(encoding="utf-8")
+        self.assertIn("FORGE_LEDGER_PLANE_TOKEN", env_text)
+        self.assertNotIn("MCP_URL", env_text)
 
     def test_incomplete_gitlab_options_clear_both_environments(self) -> None:
         import secrets
@@ -1313,6 +1337,8 @@ class HooksTest(unittest.TestCase):
             "tool_input": {"description_html": "plane_api_" + "b" * 32},
         }
         self.assertIsNotNone(should_block(p))
+        # 직접 등록한 서버 이름(`claude mcp add ... plane`)의 도구 이름도 같은 검사를 받는다.
+        self.assertIsNotNone(should_block({**p, "tool_name": "mcp__plane__workitem"}))
 
     def test_mcp_defaults_match_server_only(self) -> None:
         token = "ghp_" + "x" * 24

@@ -120,7 +120,8 @@ class LayoutTest(unittest.TestCase):
         self.assertNotIn("mcpServers", m)
         mcp_url = uc["plane_mcp_url"]["description"]
         self.assertIn("mcp__plane__*", mcp_url)
-        self.assertIn("비워 두면", mcp_url)
+        self.assertIn("직접 등록", mcp_url)
+        self.assertIn("경고가 사라진다", mcp_url)
         self.assertIn("영향 없음", mcp_url)
         self.assertIn("/http/api-key/mcp", mcp_url)
         self.assertIn("claude mcp add", mcp_url)

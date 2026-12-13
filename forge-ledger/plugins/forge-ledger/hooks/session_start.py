@@ -36,8 +36,8 @@ _REFRESH_AFTER = timedelta(seconds=600)
 _CHECK_COUNTER = itertools.count()
 _MCP_URL_OPTION = "CLAUDE_PLUGIN_OPTION_PLANE_MCP_URL"
 _MCP_URL_WARNING = (
-    "경고: Plane MCP 주소가 없어 mcp__plane__* 도구를 쓸 수 없습니다. "
-    "ledger 명령과 훅은 정상 동작합니다. 쓰려면 docs/profiles.md의 Plane MCP 참고"
+    "경고: Plane MCP가 설정되지 않아(plane_mcp_url 비어 있음) mcp__plane__* 도구를 쓸 수 없을 수 있습니다. "
+    "ledger 명령·훅·대시보드는 정상 동작합니다. 등록 방법: docs/profiles.md의 Plane MCP"
 )
 _HOOK_SELF_CHECK_WARNING = "경고: 비밀값 검사 훅(PreToolUse)이 동작하지 않습니다: {cause}. docs/windows.md 확인"
 
