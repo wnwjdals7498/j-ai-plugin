@@ -181,11 +181,11 @@ def parallel_ready(store: HubStore, repo_id: int) -> list[dict[str, Any]]:
     return sorted(ready, key=order)
 
 
-def doc_change_warnings(store: HubStore, repo_id: int) -> list[str]:
-    """D8: 끝나지 않은 작업에 고정한 문서의 본문이 그 뒤 바뀌었으면 알린다. 본문이 같으면 알리지 않는다."""
+def doc_changes(store: HubStore, repo_id: int) -> list[dict[str, Any]]:
+    """D8: 끝나지 않은 작업에 고정한 문서의 본문이 그 뒤 바뀐 것. 본문이 같으면 넣지 않는다."""
     docs = {view.ext_key: view.attrs for view in store.entities(repo_id, "doc")}
     items = _work_items(store, repo_id)
-    lines = []
+    rows = []
     for link in store.links(repo_id, kind="work_doc"):
         if items.get(link.from_key, {}).get("state") in _DONE_KINDS:
             continue
@@ -195,9 +195,25 @@ def doc_change_warnings(store: HubStore, repo_id: int) -> list[str]:
         if latest is None or not latest["sha256"] or not pinned.isdecimal():
             continue
         if latest["revision"] > int(pinned) and not latest["sha256"].startswith(pinned_sha):
-            title = f" ({latest['title']})" if latest["title"] else ""
-            lines.append(f"고정 문서 변경됨: {link.from_key} {url_id}@{pinned} → 최신 @{latest['revision']}{title}")
-    return lines
+            rows.append(
+                {
+                    "code": link.from_key,
+                    "url_id": url_id,
+                    "pinned": int(pinned),
+                    "latest": latest["revision"],
+                    "title": str(latest["title"]),
+                }
+            )
+    return rows
+
+
+def doc_change_warnings(store: HubStore, repo_id: int) -> list[str]:
+    """D8 경고 줄. 끝나지 않은 작업에 고정한 문서의 본문이 그 뒤 바뀌었으면 알린다."""
+    return [
+        f"고정 문서 변경됨: {row['code']} {row['url_id']}@{row['pinned']} → 최신 @{row['latest']}"
+        + (f" ({row['title']})" if row["title"] else "")
+        for row in doc_changes(store, repo_id)
+    ]
 
 
 def sync_warnings(store: HubStore, repo: RepoRow) -> list[str]:
@@ -338,6 +354,242 @@ def worklog_view(store: HubStore, from_: date, to: date, user: Optional[str]) ->
     ]
     entries.sort(key=lambda row: datetime.fromisoformat(row["at"]))
     return {"from": from_.isoformat(), "to": to.isoformat(), "entries": entries}
+
+
+# --- 작업판: 대시보드 화면용 분류. 허브 DB의 work_item·link·doc·pull·ci_run만 읽는다. 네트워크 호출이 없다 ---
+
+IDLE_HOURS = 24  # 진행 중 작업이 이 시간 넘게 Plane에서 갱신되지 않으면 "오래 멈춤"
+_STARTED = "started"
+_UNSTARTED = "unstarted"
+_LANES = ("started", "ready", "blocked")
+
+
+def _order_key(row: dict[str, Any]) -> tuple[int, str, int]:
+    project, _, number = row["code"].rpartition("-")
+    return (_PRIORITY_RANK.get(row["priority"], len(_PRIORITY_RANK)), project, int(number) if number.isdecimal() else 0)
+
+
+def _age_seconds(stamp: str, now: datetime) -> Optional[int]:
+    """Plane `updated_at`(소수 초가 붙은 UTC ISO)로부터 지난 초. 읽지 못하면 None."""
+    try:
+        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return max(0, int((now - moment).total_seconds()))
+
+
+def _blockers_of(items: dict[str, dict[str, Any]], store: HubStore, repo_id: int) -> dict[str, list[dict[str, Any]]]:
+    """작업 코드 → 선행 목록. 본문 `차단:`과 관계 API가 남긴 같은 관계는 한 번만 센다. 허브에 없는 선행은 `known`이 거짓이고 안 끝난 것으로 본다."""
+    found: dict[str, dict[str, dict[str, Any]]] = {}
+    for link in store.links(repo_id, kind="blocks", from_kind="work_item", to_kind="work_item"):
+        attrs = items.get(link.from_key)
+        found.setdefault(link.to_key, {})[link.from_key] = {
+            "code": link.from_key,
+            "title": "" if attrs is None else str(attrs["title"]),
+            "state": "" if attrs is None else str(attrs["state"]),
+            "known": attrs is not None,
+            "open": attrs is None or attrs["state"] not in _DONE_KINDS,
+        }
+    return {code: sorted(rows.values(), key=lambda row: row["code"]) for code, rows in found.items()}
+
+
+def _pull_ci(runs: Sequence[dict[str, Any]], number: int) -> str:
+    """PR의 최신 실행 결과: success·failure·pending·other, 실행이 없으면 빈 문자열."""
+    mine = [run for run in runs if number in run["pull_numbers"]]
+    if not mine:
+        return ""
+    latest = max(mine, key=lambda run: run["run_number"])
+    if latest["status"] != "completed":
+        return "pending"
+    return str(latest["conclusion"]) if latest["conclusion"] in ("success", "failure") else "other"
+
+
+def _pulls_by_code(store: HubStore, repo_id: int, codes: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
+    """작업 코드 → 제목에 그 코드가 들어간 열린 PR. DB에 작업-PR 관계가 없어 제목으로만 잇는다."""
+    pulls = [view.attrs for view in store.entities(repo_id, "pull")]
+    if not pulls:
+        return {}
+    runs = [view.attrs for view in store.entities(repo_id, "ci_run")]
+    found: dict[str, list[dict[str, Any]]] = {}
+    for code in codes:
+        pattern = re.compile(rf"(?<![A-Za-z0-9-]){re.escape(code)}(?![0-9])")
+        rows = [
+            {
+                "number": pull["number"],
+                "title": str(pull["title"]),
+                "draft": bool(pull["draft"]),
+                "ci": _pull_ci(runs, pull["number"]),
+            }
+            for pull in pulls
+            if pattern.search(str(pull["title"]))
+        ]
+        if rows:
+            found[code] = rows
+    return found
+
+
+def _board_card(
+    attrs: dict[str, Any],
+    blockers: list[dict[str, Any]],
+    docs: list[dict[str, Any]],
+    pulls: list[dict[str, Any]],
+    now: datetime,
+) -> dict[str, Any]:
+    age = _age_seconds(str(attrs.get("updated_at", "")), now)
+    started = attrs["state"] == _STARTED
+    return {
+        "code": attrs["code"],
+        "title": str(attrs["title"]),
+        "state": attrs["state"],
+        "priority": attrs["priority"],
+        "labels": list(attrs.get("labels", [])),
+        "updated_age_s": age,
+        "idle": started and age is not None and age > IDLE_HOURS * 3600,
+        "blockers": blockers,
+        "label_blocked": not blockers and "blocked" in attrs.get("labels", []),
+        "docs": docs,
+        "pulls": pulls,
+    }
+
+
+def _classify(attrs: dict[str, Any], blockers: list[dict[str, Any]], parents: set[str]) -> str:
+    """`started`·`ready`·`blocked` 중 칸을, 어디에도 넣지 않을 작업은 빈 문자열을 낸다."""
+    labels = attrs.get("labels", [])
+    if attrs["state"] == _STARTED:
+        return "started"
+    if attrs["state"] != _UNSTARTED:
+        return ""
+    if any(row["open"] for row in blockers) or (not blockers and "blocked" in labels):
+        return "blocked"
+    if "paused" in labels or attrs["code"] in parents or not attrs.get("relations_at"):
+        return ""  # 보류·하위 항목이 있는 상위 작업·관계를 아직 읽지 못한 작업은 시작 가능하다고 말할 수 없다
+    return "ready"
+
+
+def _doc_pins(store: HubStore, repo_id: int) -> dict[str, list[dict[str, Any]]]:
+    """작업 코드 → 고정한 문서(고정판·최신판). `changed`는 D8과 같은 기준(본문이 달라졌을 때만)이다."""
+    docs = {view.ext_key: view.attrs for view in store.entities(repo_id, "doc")}
+    pins: dict[str, list[dict[str, Any]]] = {}
+    for link in store.links(repo_id, kind="work_doc", from_kind="work_item"):
+        url_id, _, pinned = link.to_key.partition("@")
+        latest = docs.get(url_id)
+        revision = None if latest is None else latest["revision"]
+        number = int(pinned) if pinned.isdecimal() else None
+        pinned_sha = link.extra.partition("sha256=")[2]
+        changed = (
+            latest is not None
+            and number is not None
+            and bool(latest["sha256"])
+            and latest["revision"] > number
+            and not latest["sha256"].startswith(pinned_sha)
+        )
+        pins.setdefault(link.from_key, []).append(
+            {
+                "url_id": url_id,
+                "title": "" if latest is None else str(latest["title"]),
+                "pinned": number,
+                "latest": revision,
+                "changed": changed,
+            }
+        )
+    return pins
+
+
+def repos_overview(store: HubStore) -> dict[str, Any]:
+    """사이드바용: 저장소와 끝나지 않은(진행 중·미착수) 작업 수."""
+    return {
+        "repos": [
+            {
+                "repo": f"{repo.owner}/{repo.name}",
+                "owner": repo.owner,
+                "name": repo.name,
+                "open_work": sum(
+                    1 for attrs in _work_items(store, repo.id).values() if attrs["state"] in (_STARTED, _UNSTARTED)
+                ),
+            }
+            for repo in store.repos()
+        ]
+    }
+
+
+def _board_sources(store: HubStore, repo: RepoRow, now: datetime, interval_s: int) -> list[dict[str, Any]]:
+    roles = list(_sources_of(store, repo))
+    if store.last_run(WORKSPACE_REPO_ID, "worklog") is not None:
+        roles.append(("worklog", "worklog"))
+    rows = []
+    for role, source in roles:
+        repo_id = WORKSPACE_REPO_ID if role == "worklog" else repo.id
+        status = _source_status(store, repo_id, role, now, interval_s)
+        rows.append(
+            {
+                "source": source,
+                "name": "작업 일지" if role == "worklog" else _SOURCE_NAMES[source],
+                **{key: status[key] for key in ("state", "label", "last_ok_at")},
+            }
+        )
+    return rows
+
+
+def board_view(store: HubStore, repo: RepoRow, now: datetime, interval_s: int = 600) -> dict[str, Any]:
+    """대시보드 작업판: 진행 중·바로 시작 가능·막힘 세 칸, 숫자 타일, 선후 관계 그래프.
+
+    진행 중 작업자·브랜치·마지막 하트비트·미푸시 여부는 허브 DB에 없어 담지 않는다(화면이 값이 있을 때만 보인다).
+    "오래 멈춤"은 Plane 항목의 `updated_at`이 `IDLE_HOURS`시간보다 오래된 진행 중 작업이다.
+    """
+    items = _work_items(store, repo.id)
+    blockers = _blockers_of(items, store, repo.id)
+    pins = _doc_pins(store, repo.id)
+    parents = {attrs["parent"] for attrs in items.values() if attrs.get("parent")}
+    lanes_of = {code: _classify(attrs, blockers.get(code, []), parents) for code, attrs in items.items()}
+    listed = [code for code, lane in lanes_of.items() if lane]
+    pulls = _pulls_by_code(store, repo.id, listed)
+    lanes: dict[str, list[dict[str, Any]]] = {name: [] for name in _LANES}
+    for code in listed:
+        lanes[lanes_of[code]].append(
+            _board_card(items[code], blockers.get(code, []), pins.get(code, []), pulls.get(code, []), now)
+        )
+    for rows in lanes.values():
+        rows.sort(key=lambda row: _order_key({"code": row["code"], "priority": row["priority"]}))
+    overview = repo_summary(store, repo, now, interval_s)
+    open_codes = {code for code, attrs in items.items() if attrs["state"] in (_STARTED, _UNSTARTED)}
+    nodes_of = set(open_codes)
+    edges = []
+    for code in sorted(open_codes):
+        for row in blockers.get(code, []):
+            if row["known"]:
+                nodes_of.add(row["code"])
+                edges.append({"from": row["code"], "to": code, "done": not row["open"]})
+    nodes = [
+        {
+            "code": code,
+            "title": str(items[code]["title"]),
+            "state": items[code]["state"],
+            "lane": lanes_of.get(code, "") or ("done" if items[code]["state"] in _DONE_KINDS else ""),
+        }
+        for code in sorted(
+            nodes_of, key=lambda value: _order_key({"code": value, "priority": items[value]["priority"]})
+        )
+    ]
+    return {
+        "repo": overview["repo"],
+        "generated_at": _stamp(now),
+        "html_url": overview["html_url"],
+        "sources": _board_sources(store, repo, now, interval_s),
+        "last_sync_at": overview["last_sync_at"],
+        "warnings": sync_warnings(store, repo),
+        "stats": {
+            "started": len(lanes["started"]),
+            "doc_changes": len({row["code"] for row in doc_changes(store, repo.id)}),
+            "review_prs": overview["review_prs"],
+            "ci_failures": overview["ci_failures"],
+            "ci_window": overview["ci_window"],
+        },
+        "lanes": lanes,
+        "unlisted": sum(1 for code, attrs in items.items() if attrs["state"] == _UNSTARTED and not lanes_of[code]),
+        "graph": {"nodes": nodes, "edges": edges},
+    }
 
 
 # --- ledger trace: 문서·작업·커밋 중 하나에서 연결된 나머지를 DB(entity·link)만으로 찾는다. 네트워크 호출이 없다 ---

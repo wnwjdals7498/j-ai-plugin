@@ -14,15 +14,19 @@ from ledger.hubview import (
     CI_WINDOW,
     PENDING_1ST,
     STATE_LABELS,
+    board_view,
     count_ci_failures,
     health,
     render_session,
     render_text,
     repo_summary,
+    repos_overview,
     source_state,
     summary,
     worklog_view,
 )
+
+from tests.board_seed import DOC_A, seed_board
 
 NOW = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -394,3 +398,77 @@ class WorklogViewTest(_ViewCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BoardViewTest(_ViewCase):
+    def _board(self) -> dict[str, Any]:
+        repo_id = self._repo()
+        seed_board(self.store, repo_id, NOW)
+        repo = next(row for row in self.store.repos() if row.id == repo_id)
+        return board_view(self.store, repo, NOW)
+
+    def test_lanes_are_sorted_by_priority(self) -> None:
+        board = self._board()
+        lanes = {name: [card["code"] for card in cards] for name, cards in board["lanes"].items()}
+        self.assertEqual(
+            lanes,
+            {"started": ["FL-2", "FL-1"], "ready": ["FL-3", "FL-4"], "blocked": ["FL-5", "FL-7", "FL-8"]},
+        )
+        self.assertEqual(board["unlisted"], 4)  # FL-9 관계 미수집, FL-10 보류, FL-11 상위 작업, FL-12 보류
+        json.dumps(board)
+
+    def test_blockers_are_deduplicated_and_unknown_is_marked(self) -> None:
+        cards = {card["code"]: card for cards in self._board()["lanes"].values() for card in cards}
+        self.assertEqual([row["code"] for row in cards["FL-5"]["blockers"]], ["FL-1"])  # 본문·관계가 같은 선행
+        self.assertEqual(
+            cards["FL-5"]["blockers"],
+            [{"code": "FL-1", "title": "작업 FL-1", "state": "started", "known": True, "open": True}],
+        )
+        self.assertEqual(
+            cards["FL-7"]["blockers"],
+            [{"code": "FL-99", "title": "", "state": "", "known": False, "open": True}],
+        )
+        done = cards["FL-4"]["blockers"]
+        self.assertEqual([(row["code"], row["open"]) for row in done], [("FL-6", False)])
+        self.assertTrue(cards["FL-8"]["label_blocked"])
+        self.assertFalse(cards["FL-5"]["label_blocked"])
+
+    def test_doc_changes_idle_and_pulls(self) -> None:
+        board = self._board()
+        cards = {card["code"]: card for cards in board["lanes"].values() for card in cards}
+        self.assertEqual(
+            cards["FL-1"]["docs"],
+            [{"url_id": DOC_A, "title": "대시보드 설계", "pinned": 2, "latest": 4, "changed": True}],
+        )
+        self.assertEqual(cards["FL-3"]["docs"][0]["changed"], False)  # 본문이 같으면 바뀐 것이 아니다
+        self.assertEqual((cards["FL-1"]["idle"], cards["FL-2"]["idle"], cards["FL-3"]["idle"]), (True, False, False))
+        self.assertEqual(
+            cards["FL-3"]["pulls"], [{"number": 11, "title": "feat(FL-3): 작업판", "draft": False, "ci": "failure"}]
+        )
+        self.assertEqual(cards["FL-4"]["pulls"], [])  # 제목에 코드가 없으면 잇지 않는다
+        stats = board["stats"]
+        self.assertEqual((stats["started"], stats["doc_changes"], stats["ci_failures"]), (2, 1, 1))
+        self.assertEqual(stats["review_prs"]["count"], 1)
+
+    def test_graph_has_open_items_and_their_known_blockers(self) -> None:
+        graph = self._board()["graph"]
+        nodes = {node["code"]: node["lane"] for node in graph["nodes"]}
+        self.assertEqual(nodes["FL-6"], "done")  # 끝났지만 FL-4의 선행이라 남는다
+        self.assertNotIn("FL-13", nodes)  # 백로그는 그리지 않는다
+        self.assertNotIn("FL-99", nodes)  # 허브에 없는 선행은 노드가 아니라 카드 배지(?)로만 보인다
+        self.assertEqual(
+            sorted((edge["from"], edge["to"], edge["done"]) for edge in graph["edges"]),
+            [("FL-1", "FL-5", False), ("FL-6", "FL-4", True)],
+        )
+
+    def test_empty_repo_and_overview(self) -> None:
+        repo_id = self._repo()
+        repo = next(row for row in self.store.repos() if row.id == repo_id)
+        board = board_view(self.store, repo, NOW)
+        self.assertEqual(board["lanes"], {"started": [], "ready": [], "blocked": []})
+        self.assertEqual(board["graph"], {"nodes": [], "edges": []})
+        self.assertEqual(
+            repos_overview(self.store), {"repos": [{"repo": "o/n", "owner": "o", "name": "n", "open_work": 0}]}
+        )
+        seed_board(self.store, repo_id, NOW)
+        self.assertEqual(repos_overview(self.store)["repos"][0]["open_work"], 11)  # 진행 중 2 + 미착수 9
