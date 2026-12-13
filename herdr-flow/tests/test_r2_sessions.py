@@ -23,7 +23,8 @@ class ProcessIdentityTest(SpecMixin, unittest.TestCase):
         self.addCleanup(shutil.rmtree, str(self.tmp), True)
 
     def test_a_reused_pid_is_not_killed(self):
-        other = spawn.popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        # 새 그룹으로 띄운다. 그렇지 않으면 마지막 terminate의 killpg가 시험을 돌리는 프로세스 그룹까지 SIGKILL한다(Linux)
+        other = spawn.popen([sys.executable, '-c', 'import time; time.sleep(30)'], group=True)
         self.addCleanup(other.wait)
         self.addCleanup(other.kill)
         backend = sessions.HeadlessBackend(COMMAND)
