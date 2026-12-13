@@ -35,7 +35,7 @@ class OpencodeBase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
         env = {'HOME': self.tmp.name, 'USERPROFILE': self.tmp.name, 'HERDR_CREW_HOME': self.tmp.name + '/config'}
-        env.update({k: os.environ[k] for k in ('PATH', 'PATHEXT', 'SYSTEMROOT', 'COMSPEC', 'PROGRAMFILES', 'LOCALAPPDATA') if k in os.environ})
+        env.update({k: os.environ[k] for k in ('PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'COMSPEC', 'PROGRAMFILES', 'LOCALAPPDATA') if k in os.environ})
         patcher = patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -165,6 +165,45 @@ class InstallOpencodeTest(OpencodeBase):
         self.assertIn('링크가 아니라 건드리지 않음', out)
         self.assertIn('herdr-flow가 만든 파일이 아니라', out)
         self.assertEqual(self.tree(), before)
+
+    def test_remove_keeps_a_link_this_command_did_not_make(self):
+        self.install()
+        fork = self.home / 'my-fork' / 'skills' / 'herdr-flow-main'
+        fork.mkdir(parents=True)
+        link = self.skill('herdr-flow-main')
+        ih.Installer.remove_link(link)
+        ih.Installer(True).make_dir_link(link, fork)
+        rc, out = self.run_main(['--apply', '--remove', '--host', 'opencode'])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('이 명령이 만든 링크가 아니라', out)
+        self.assertTrue(ih.Installer.is_link(link))
+        self.assertFalse(os.path.lexists(self.skill('herdr-flow-sub')))
+
+    def test_remove_keeps_links_in_a_skills_folder_shared_with_claude(self):
+        claude_skills = self.home / '.claude' / 'skills'
+        claude_skills.mkdir(parents=True)
+        self.config.mkdir(parents=True)
+        ih.Installer(True).make_dir_link(self.config / 'skills', claude_skills)
+        for name in ih.SKILL_NAMES:
+            ih.Installer(True).make_dir_link(claude_skills / name, ih.PLUGIN_ROOT / 'skills' / name)
+        rc, out = self.run_main(['--apply', '--remove', '--host', 'opencode'])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('함께 쓰는 스킬 폴더라 지우지 않음', out)
+        for name in ih.SKILL_NAMES:
+            self.assertTrue(ih.Installer.is_link(claude_skills / name), out)
+
+    def test_remove_from_a_newer_version_deletes_the_links_of_the_older_one(self):
+        old = self.home / 'cache' / 'herdr-flow' / '0.1.0'
+        for part in ('skills', 'hooks'):
+            shutil.copytree(ih.PLUGIN_ROOT / part, old / part, ignore=shutil.ignore_patterns('__pycache__'))
+        self.install('--plugin-root', str(old))
+        rc, out = self.run_main(['--apply', '--host', 'opencode'])
+        self.assertEqual(rc, 2, out)   # 옛 링크가 있으면 설치는 멈춘다(INSTALL.md 갱신 절차)
+        rc, out = self.run_main(['--apply', '--remove', '--host', 'opencode'])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out.count('link removed'), 2, out)
+        self.assertTrue((old / 'skills' / 'herdr-flow-main' / 'SKILL.md').is_file())
+        self.install()
 
     def test_remove_needs_exactly_the_opencode_host(self):
         for argv in (['--remove'], ['--remove', '--host', 'claude'], ['--remove', '--host', 'opencode', '--host', 'agy'],

@@ -46,7 +46,7 @@ class InstallHostsTest(unittest.TestCase):
         self.home = Path(self.tmp.name)
         # Windows의 Path.home()은 HOME이 아니라 USERPROFILE을 본다. SYSTEMROOT·COMSPEC은 Windows 하위 프로세스에 필요하다.
         env = {'HOME': self.tmp.name, 'USERPROFILE': self.tmp.name, 'HERDR_CREW_HOME': self.tmp.name + '/config'}
-        env.update({k: os.environ[k] for k in ('PATH', 'PATHEXT', 'SYSTEMROOT', 'COMSPEC', 'PROGRAMFILES', 'LOCALAPPDATA') if k in os.environ})
+        env.update({k: os.environ[k] for k in ('PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'COMSPEC', 'PROGRAMFILES', 'LOCALAPPDATA') if k in os.environ})
         patcher = patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -507,6 +507,130 @@ class InstallHostsTest(unittest.TestCase):
         self.assertEqual((old / 'keep.txt').read_text(encoding='utf-8'), 'keep')
         for name in ih.SKILL_NAMES:
             self.assertIsCopyOf(self.agy_skill(name), ih.PLUGIN_ROOT / 'skills' / name)
+
+    # ---- 훅 중복(경로에 herdr-flow가 없는 원본) ----
+    def claude_hooks(self):
+        data = json.loads((self.home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
+        return [h['command'] for entry in data['hooks']['SessionStart'] for h in entry['hooks']]
+
+    def agy_hooks(self):
+        data = json.loads((self.home / '.gemini/config/hooks.json').read_text(encoding='utf-8'))
+        return [h['command'] for h in data['herdr-flow']['SessionStart']]
+
+    def test_a_plugin_root_without_herdr_flow_in_its_path_adds_the_hook_once(self):
+        self.make_home_dirs()
+        root = self.plugin_copy('pinned-copy')
+        argv = ['--apply', '--plugin-root', str(root)]
+        for _ in range(3):
+            rc, out = self.run_main(argv, which=('claude', 'agy'))
+            self.assertEqual(rc, 0, out)
+        self.assertNotIn('hook added', out)
+        for commands in (self.claude_hooks(), self.agy_hooks()):
+            self.assertEqual(len(commands), 1, commands)
+            self.assertTrue(commands[0].endswith(' ' + ih.OWN_HOOK_ARG), commands)
+        self.assertRunsInEveryShell(self.claude_hooks()[0])
+
+    def test_duplicates_left_by_earlier_runs_collapse_into_one(self):
+        self.make_home_dirs()
+        root = self.plugin_copy('pinned-copy').resolve()   # 앞선 실행은 링크를 푼 경로를 적는다
+        old = f'python "{(root / "hooks" / "session_start.py").as_posix()}" claude'
+        user = 'python ~/hooks/session_start.py claude'
+        entry = lambda cmd: {'hooks': [{'type': 'command', 'command': cmd, 'timeout': 5}]}
+        (self.home / '.claude' / 'settings.json').write_text(
+            json.dumps({'hooks': {'SessionStart': [entry(user), entry(old), entry(old), entry(old)]}}), encoding='utf-8')
+        (self.home / '.gemini/config/hooks.json').write_text(
+            json.dumps({'herdr-flow': {'SessionStart': [{'type': 'command', 'command': old}] * 3}}), encoding='utf-8')
+        rc, out = self.run_main(['--apply', '--plugin-root', str(root)], which=('claude', 'agy'))
+        self.assertEqual(rc, 0, out)
+        commands = self.claude_hooks()
+        self.assertEqual((len(commands), commands[0]), (2, user), commands)
+        self.assertEqual(len(self.agy_hooks()), 1, self.agy_hooks())
+
+    # ---- agy 스킬 폴더를 다른 호스트와 함께 쓸 때 ----
+    def test_agy_skills_folder_shared_with_claude_keeps_the_claude_links(self):
+        self.make_home_dirs()
+        claude_skills = self.home / '.claude' / 'skills'
+        claude_skills.mkdir()
+        self.make_link(self.home / '.gemini' / 'config' / 'skills', claude_skills)
+        for _ in range(2):
+            rc, out = self.run_main(['--apply'], which=('claude', 'agy'))
+            self.assertEqual(rc, 0, out)
+            self.assertIn('링크를 지키려고 복사하지 않는다', out)
+            for name in ih.SKILL_NAMES:
+                self.assertTrue(ih.Installer.is_link(claude_skills / name), out)
+        rc, out = self.run_main(['--apply', '--host', 'agy'], which=('claude', 'agy'))
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(ih.Installer.is_link(claude_skills / 'herdr-flow-main'), out)
+
+    # ---- 복사본 갱신 중 잠긴 파일 ----
+    @unittest.skipUnless(os.name == 'nt', '열린 파일이 든 폴더를 못 옮기는 것은 Windows다')
+    def test_a_locked_file_leaves_the_old_copy_whole_and_a_rerun_updates_it(self):
+        self.make_home_dirs()
+        root = self.plugin_copy()
+        rc, out = self.install_agy('--plugin-root', str(root))
+        self.assertEqual(rc, 0, out)
+        copy = self.agy_skill()
+        before = ih.Installer(True).tree_hashes(copy)
+        (root / 'skills' / 'herdr-flow-main' / 'SKILL.md').write_text('new', encoding='utf-8')
+        with open(copy / 'references' / 'rules.md', 'rb'):
+            rc, out = self.install_agy('--plugin-root', str(root))
+        self.assertEqual(rc, 2, out)
+        self.assertIn('옛 복사본을 옮기지 못했다', out)
+        self.assertEqual(ih.Installer(True).tree_hashes(copy), before)
+        rc, out = self.install_agy('--plugin-root', str(root))
+        self.assertEqual(rc, 0, out)
+        self.assertIsCopyOf(copy, root / 'skills' / 'herdr-flow-main')
+        self.assertEqual([p.name for p in (self.home / '.gemini' / 'config').iterdir() if 'staging' in p.name], [])
+
+    # ---- 꺼 둔 Claude 계정 ----
+    def disable(self, *names, text=None):
+        path = self.home / 'config' / 'agents.json'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text or json.dumps({'disabled': list(names)}), encoding='utf-8')
+
+    def test_a_switched_off_claude_account_is_not_installed_or_updated(self):
+        self.make_home_dirs()
+        self.disable('claude-co')
+        rc, out = self.run_main(['--apply'])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('꺼 둔 에이전트라 설치·갱신을 건너뜀', out)
+        self.assertIn('crew agents enable claude-co', out)
+        company = self.home / '.claude'
+        self.assertFalse((company / 'skills').exists())
+        self.assertFalse((company / 'settings.json').exists())
+        self.assertTrue((self.home / '.claude-personal' / 'skills' / 'herdr-flow-main').is_dir())
+        self.assertTrue((self.home / '.claude-personal' / 'settings.json').is_file())
+
+    def test_legacy_only_still_cleans_a_switched_off_account(self):
+        self.legacy_fixture()
+        self.disable('claude-co', 'claude-per')
+        rc, out = self.run_main(['--apply', '--legacy-only'])
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('건너뜀(켜기', out)
+        self.assertFalse(os.path.lexists(self.home / '.claude' / 'skills' / 'herdr-crew'))
+        self.assertNotIn('herdr-crew', (self.home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
+
+    def test_a_broken_agents_file_stops_the_install_but_not_the_cleanup(self):
+        self.legacy_fixture()
+        before = self.snapshot()
+        self.disable(text='{')
+        rc, out = self.run_main(['--apply'])
+        self.assertEqual(rc, 2, out)
+        self.assertIn('agents.json', out)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(os.path.lexists(self.home / '.claude' / 'skills' / 'herdr-flow-main'))
+        rc, out = self.run_main(['--apply', '--legacy-only'])
+        self.assertEqual(rc, 0, out)
+
+    # ---- --python 맨이름 ----
+    @unittest.skipUnless(os.name == 'nt', 'Windows 셸만 현재 폴더를 먼저 뒤진다')
+    def test_a_bare_python_name_is_recorded_as_a_full_path(self):
+        os.environ['PATH'] = str(Path(PYTHON).parent) + os.pathsep + os.environ['PATH']
+        installer = ih.Installer(python=Path(PYTHON).stem)
+        installer.resolve_python()
+        self.assertEqual(os.path.normcase(installer.python), os.path.normcase(str(Path(PYTHON))))
+        with self.assertRaisesRegex(ih.Stop, 'PATH에 없는 Python'):
+            ih.Installer(python='no-such-python').resolve_python()
 
     # ---- 훅 문구 판별 ----
     def test_hook_command_matchers(self):
