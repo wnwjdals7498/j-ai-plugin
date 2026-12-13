@@ -2,7 +2,8 @@
 """herdr-flow 세션 시작 훅. 사용: session_start.py <claude|codex|agy|opencode>
 
 herdr 안(HERDR_ENV=1)일 때만 메인/서브 역할 한 줄을 문맥에 넣는다.
-claude·codex·opencode는 stdout 텍스트, agy는 injectSteps JSON을 쓴다. 출력은 로캘과 상관없이 UTF-8이다.
+claude·opencode는 stdout 텍스트, codex는 hookSpecificOutput JSON, agy는 injectSteps JSON을 쓴다. 출력은 로캘과 상관없이 UTF-8이다.
+Codex는 `{`·`[`로 시작하는 stdout을 JSON으로 읽어서, `[herdr-flow]`로 시작하는 안내를 텍스트로 내면 훅이 실패한다.
 Linux·macOS·Windows 공용이다. 환경 변수 이름(HERDR_ENV, HERDR_CREW_ROLE)은 herdr-crew와 같다.
 """
 import json
@@ -47,6 +48,9 @@ def render(host, env, root=ROOT):
     msg = message(host, env, root)
     if host == 'agy':
         return json.dumps({'injectSteps': [{'systemMessage': {'systemMessage': msg}}]} if msg else {}, ensure_ascii=False) + '\n'
+    if host == 'codex' and msg:
+        body = {'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': msg}}
+        return json.dumps(body, ensure_ascii=False) + '\n'
     return msg + '\n' if msg else ''
 
 
