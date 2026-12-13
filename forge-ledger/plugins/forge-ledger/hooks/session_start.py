@@ -155,6 +155,13 @@ def hub_started(repo_root: Path, env: Mapping[str, str]) -> list[str]:
     return [] if repo is None else started_items(store, repo.id)
 
 
+def _started_lines(repo_root: Path, env: Mapping[str, str]) -> list[str]:
+    try:
+        return hub_started(repo_root, env)
+    except Exception:  # 허브를 읽지 못해도 요약은 나간다
+        return []
+
+
 _UNREGISTERED_HINT = "허브 미등록: ledger sync로 등록하면 진행 상황이 보입니다. 이어받을 작업은 ledger next"
 
 
@@ -393,10 +400,7 @@ def _print_summary(
     # 세션 시작은 허브 DB와 저장소 파일만 읽는다. Plane·Outline에는 호출하지 않고, 갱신은 백그라운드 동기화가 맡는다.
     sections: list[tuple[str, list[str]]] = []
     if hub_text is not None:
-        try:
-            sections.append(("진행 중", hub_started(repo_root, child_env)))
-        except Exception:  # 허브를 읽지 못해도 요약은 나간다
-            pass
+        sections.append(("진행 중", _started_lines(repo_root, child_env)))
     sections.extend(_local_sections(settings))
     # 뒤에 붙을 줄을 남기고, 허브 요약은 자르지 않은 채 남는 자리에만 덧붙인다.
     reserve = sum(len(line) + 1 for line in (search_text, pending_text) if line)
