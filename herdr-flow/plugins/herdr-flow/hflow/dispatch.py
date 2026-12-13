@@ -59,6 +59,10 @@ class CrewPicker:
         tiers = self.tiers()
         return {name: ('claude' if config.get('kind') == 'claude' else name) for name, config in tiers.get('agents', {}).items()}
 
+    def is_disabled(self, agent):
+        """사용자가 꺼 둔 에이전트인지. 설정 파일이 깨져 있으면 ValueError."""
+        return agent in self._load('disabled', agent_settings.disabled_agents)
+
     def pick(self, crew_task_name, avoid=()):
         tiers = self.tiers()
         catalog = self._load('catalog', lambda: read_json(home() / 'catalog.json', None))

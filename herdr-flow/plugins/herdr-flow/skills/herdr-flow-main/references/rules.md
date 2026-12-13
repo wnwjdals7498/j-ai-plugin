@@ -107,7 +107,7 @@ CREW agents enable <이름>...     # 켜기
 ## 5. 대체 순서
 
 1. herdr 서브 세션: `pick` 순위대로, 메인과 같은 에이전트는 마지막.
-2. herdr를 쓸 수 없음(0절 "그 외"): `handoff run`.
+2. herdr를 쓸 수 없음(0절 "그 외"): `handoff run`. `handoff`는 `agents.json`을 읽지 않는다. 먼저 `CREW agents`를 보고, 꺼 둔 에이전트가 있으면 `--only`(`codex`·`agy`·`claude`)로 켜 둔 실행자를 지정한다. 켜 둔 실행자가 없으면 사용자에게 알리고 멈춘다. `handoff config`는 사용자 요청 없이 바꾸지 않는다.
 3. 내장 서브에이전트(Claude Code `Agent` 도구, Codex 하위 에이전트, agy swarm·subagent)는 1·2가 모두 불가능할 때만 쓴다.
 
 ## 6. 서브 기동·지시·회수

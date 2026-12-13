@@ -57,4 +57,4 @@
 | 대기 방법 | 셸 명령 `herdr agent wait <name> --timeout 600000`을 실행한다(셸 도구 시간 제한보다 짧게). 시간 초과면 `herdr agent read <name> --source recent-unwrapped --lines 40`으로 진행 여부만 보고 다시 기다린다. 그다음 `herdr pane wait-output <pane> --regex "(?m)^[^\r\n[:alnum:]]*CREW-DONE <task-id>[ \t\r]*$" --source recent-unwrapped --lines 400 --timeout 3000`. |
 | 내장 서브에이전트 | OpenCode의 하위 에이전트 기능. `references/rules.md` 5절 마지막 순위다. |
 
-OpenCode 2는 `opencode --standalone`으로 띄워야 세션 시작 안내가 들어간다(`INSTALL.md`).
+OpenCode 2는 `opencode --standalone`으로 띄워야 세션 시작 안내가 들어간다(`CREW launch`는 `--help`에 이 옵션이 있으면 붙인다)(`INSTALL.md`).

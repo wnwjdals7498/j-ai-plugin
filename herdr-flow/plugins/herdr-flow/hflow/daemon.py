@@ -149,6 +149,7 @@ class ParkedRun:
         self.spec = spec
         self.pick = pick
         self.since = since
+        self.held_by_settings = False   # agents.json을 못 읽어 보류 중임을 한 번 알렸다
         self.task_id = extra.get('task_id')
         self.worker = extra.get('worker')
         self.leased = extra.get('leased')
@@ -973,6 +974,17 @@ class Daemon:
 
     def _resume_parked(self, item):
         """사람이 승인했다: 같은 패널에 지시문을 보내고 정상 세션으로 이어 간다."""
+        try:
+            disabled = self.picker.is_disabled(item.pick.agent)
+        except ValueError as exc:
+            if not item.held_by_settings:
+                self.log('%s 지시를 보류한다: %s' % (item.key, exc))
+                item.held_by_settings = True
+            return
+        if disabled:   # 기다리는 사이에 꺼졌다: 패널을 닫고 리스를 돌려 다른 에이전트를 다시 고른다
+            self.log('%s 승인됐지만 %s는 꺼 둔 에이전트라 지시를 보내지 않는다' % (item.key, item.pick.agent))
+            self._drop_parked(item)
+            return
         if item.role == 'main':
             self._write_main_prompt(item.spec, item.run_kind, item.bundle, item.report)
         try:

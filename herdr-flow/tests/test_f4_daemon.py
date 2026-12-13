@@ -167,6 +167,19 @@ class ParkedPaneTest(dsupport.DaemonCase):
         self.assertEqual(self.d.parked, {})
         self.assertEqual(len(self.backend.discarded), 1)
 
+    def test_a_kept_pane_gets_no_work_once_its_agent_is_switched_off(self):
+        self.picker.agent_hosts = {'claude-a': 'claude', 'claude-b': 'claude'}
+        tid = self.parked_sub()
+        first = self.backend.panes[0]
+        self.picker.disabled = {'claude-a'}    # 기다리는 사이에 껐고, 그 뒤에 사람이 승인한다
+        self.backend.subs[tid] = [good_sub('src/a.txt', '1\n')]
+        first.state = 'READY'
+        self.backend.park_roles = set()
+        self.until(lambda: self.status(tid) == 'DONE', advance=10, what='다른 에이전트로 완료')
+        self.assertEqual(len(self.backend.discarded), 1)
+        self.assertEqual([spec.agent for spec in self.backend.sub_specs(tid)], ['claude-b'])
+        self.assertEqual(self.d.q.task(tid)['attempt'], 1, '지시를 받지 않은 패널은 시도로 세지 않는다')
+
     def test_main_pane_with_a_trust_prompt_is_kept_too(self):
         tid = self.commit_spec_task()
         self.backend.subs[tid] = [human_sub]
