@@ -73,6 +73,17 @@
       "sensitive": true,
       "title": "GitLab 토큰",
       "description": "허브 대조에 쓰는 GitLab 개인 액세스 토큰"
+    },
+    "outline_url": {
+      "type": "string",
+      "title": "Outline 주소",
+      "description": "Outline 서버의 기본 URL (문서 저장소를 outline으로 쓸 때만 필요)"
+    },
+    "outline_api_key": {
+      "type": "string",
+      "sensitive": true,
+      "title": "Outline API 키",
+      "description": "Outline API 인증 키 (주소와 함께 지정)"
     }
   }
 }
