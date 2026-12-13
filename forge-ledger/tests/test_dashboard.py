@@ -23,6 +23,7 @@ from ledger import dashboard, hubcli
 from ledger.cli import main
 from ledger.dashboard import DashboardApp, make_server, serve
 from ledger.hubstore import HubStore, save_registry
+from tests.board_seed import DOC_A, SHA_X, seed_board
 from tests.platform_support import child_env, posix_only
 
 _PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "forge-ledger"
@@ -134,12 +135,107 @@ class DashboardServerTest(unittest.TestCase):
             self.assertEqual((status, headers["content-type"]), (200, content_type), path)
             self.assertEqual(body, (_STATIC / name).read_bytes())
             self._assert_security_headers(headers)
-        self.assertIn("미분류", self._request("/static/app.js", _bearer())[2].decode("utf-8"))
+        self.assertIn("/api/v1/repos", self._request("/static/app.js", _bearer())[2].decode("utf-8"))
 
     def test_index_has_no_inline_script_or_style(self) -> None:
         # CSP `default-src 'self'`는 인라인 스크립트와 스타일을 막는다.
         page = (_STATIC / "index.html").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"<script(?![^>]*\ssrc=)|<style|\sstyle=|\son\w+=", page), [])
+
+    def _seed(self) -> None:
+        seed_board(self.store, self.store.repos()[0].id, _NOW)
+
+    def _get(self, path: str) -> Any:
+        status, headers, body = self._request(path, _bearer())
+        self.assertEqual(status, 200, path)
+        self._assert_security_headers(headers)
+        return json.loads(body)
+
+    def test_board_api_classifies_work(self) -> None:
+        self._seed()
+        board = self._get("/api/v1/repos/o/n/board")
+        lanes = {name: [card["code"] for card in cards] for name, cards in board["lanes"].items()}
+        self.assertEqual(
+            lanes, {"started": ["FL-2", "FL-1"], "ready": ["FL-3", "FL-4"], "blocked": ["FL-5", "FL-7", "FL-8"]}
+        )
+        blocked = {card["code"]: card for card in board["lanes"]["blocked"]}
+        self.assertEqual([(row["code"], row["known"]) for row in blocked["FL-7"]["blockers"]], [("FL-99", False)])
+        self.assertEqual(board["stats"]["doc_changes"], 1)  # D8
+        self.assertEqual({row["source"] for row in board["sources"]}, {"gitea", "plane"})
+        self.assertEqual({edge["to"] for edge in board["graph"]["edges"]}, {"FL-4", "FL-5"})
+        # 기존 API는 그대로다
+        self.assertEqual(self._get("/api/v1/repos/o/n")["repo"], "o/n")
+        self.assertEqual(
+            self._get("/api/v1/repos")["repos"], [{"repo": "o/n", "owner": "o", "name": "n", "open_work": 11}]
+        )
+
+    def test_board_of_empty_repo_and_gitlab_owner(self) -> None:
+        board = self._get("/api/v1/repos/o/n/board")
+        self.assertEqual((board["lanes"], board["unlisted"]), ({"started": [], "ready": [], "blocked": []}, 0))
+        self.store.upsert_repo("group/sub", "project", "/work/project", "ws", forge="gitlab")
+        board = self._get("/api/v1/repos/group%2Fsub/project/board")
+        self.assertEqual(
+            (board["repo"], [row["source"] for row in board["sources"]]), ("group/sub/project", ["gitlab", "plane"])
+        )
+
+    def test_trace_api_by_work_doc_and_commit(self) -> None:
+        self._seed()
+        by_work = self._get("/api/v1/repos/o/n/trace?q=FL-1")["results"]
+        self.assertEqual([(row["kind"], row["key"]) for row in by_work], [("work_item", "FL-1")])
+        self.assertEqual([row["sha"] for row in by_work[0]["commits"]], [SHA_X])
+        by_doc = self._get(f"/api/v1/repos/o/n/trace?q={DOC_A}")["results"]
+        self.assertEqual([row["kind"] for row in by_doc], ["doc"])
+        self.assertEqual([row["code"] for row in by_doc[0]["pinned_by"]], ["FL-1"])
+        by_commit = self._get(f"/api/v1/repos/o/n/trace?q={SHA_X[:7]}")["results"]
+        self.assertEqual([(row["kind"], row["key"]) for row in by_commit], [("commit", SHA_X)])
+        self.assertEqual([row["code"] for row in by_commit[0]["works"]], ["FL-1"])
+        self.assertEqual(self._get("/api/v1/repos/o/n/trace?q=FL-404")["results"], [])
+        self.assertEqual(self._get("/api/v1/repos/o/n/trace?q=nothing")["results"], [])
+
+    def test_trace_api_rejects_missing_or_long_query(self) -> None:
+        for path in (
+            "/api/v1/repos/o/n/trace",
+            "/api/v1/repos/o/n/trace?q=",
+            "/api/v1/repos/o/n/trace?q=%20",
+            f"/api/v1/repos/o/n/trace?q={'a' * 201}",
+        ):
+            self.assertEqual(self._request(path, _bearer())[0], 400, path)
+
+    def test_board_and_trace_need_token_and_known_repo(self) -> None:
+        for path in ("/api/v1/repos", "/api/v1/repos/o/n/board", "/api/v1/repos/o/n/trace?q=FL-1"):
+            self.assertEqual(self._request(path)[0], 401, path)
+            self.assertEqual(self._request(path, {"Cookie": "fl_dash=wrong"})[0], 401, path)
+        for path in (
+            "/api/v1/repos/o/none/board",
+            "/api/v1/repos/o/none/trace?q=FL-1",
+            "/api/v1/repos/none/n/board",
+            "/api/v1/repos/o/n/board/extra",
+            "/api/v1/repos/o/n/other",
+        ):
+            status, headers, body = self._request(path, _bearer())
+            self.assertEqual((status, json.loads(body)), (404, {"error": "Not Found"}), path)
+            self._assert_security_headers(headers)
+        cookie = {"Cookie": f"fl_dash={_TOKEN}"}
+        self.assertEqual(self._request("/api/v1/repos/o/n/board", cookie)[0], 200)
+
+    def test_board_page_is_static_and_external_free(self) -> None:
+        sources = {name: (_STATIC / name).read_text(encoding="utf-8") for name in ("index.html", "app.js", "style.css")}
+        for name, text in sources.items():
+            urls = re.findall(r"(?:https?:)?//[A-Za-z0-9.-]+\.[a-z]{2,}[^\s\"'`)]*", text)
+            # SVG 이름 공간은 식별자일 뿐 내려받는 주소가 아니다.
+            self.assertEqual([url for url in urls if url != "http://www.w3.org/2000/svg"], [], name)
+            self.assertNotIn("@import", text)
+            self.assertNotIn("fonts.googleapis", text)
+        self.assertNotIn("1차에서 제공", "".join(sources.values()))
+        self.assertNotIn("JSON 붙여", sources["index.html"])
+        defined = set(re.findall(r'<symbol id="(i-[a-z-]+)"', sources["index.html"]))
+        script = sources["app.js"]
+        names = re.findall(r'\bicon\("([a-z-]+)"', script) + re.findall(
+            r'withIcon\("[a-z0-9]+", [^,]+, "([a-z-]+)"', script
+        )
+        used = set(re.findall(r"#(i-[a-z-]+)", sources["index.html"])) | {f"i-{name}" for name in names}
+        self.assertEqual(sorted(used - defined), [])
+        self.assertGreaterEqual(len(defined), 16)
 
     def test_methods_and_unknown_paths(self) -> None:
         for method in ("POST", "PUT", "DELETE", "HEAD", "OPTIONS", "BREW"):
@@ -314,13 +410,10 @@ class DashboardServerTest(unittest.TestCase):
 class DashboardScriptTest(unittest.TestCase):
     def test_gitlab_labels_and_source_names(self) -> None:
         source = (_STATIC / "app.js").read_text(encoding="utf-8")
-        self.assertIn('gitlab: "GitLab"', source)
-        self.assertIn('"열린 결함 (GitLab)"', source)
         self.assertIn('"리뷰 대기 MR"', source)
-        self.assertIn('"열린 결함 (Gitea)"', source)
         self.assertIn('"리뷰 대기 PR"', source)
-        self.assertIn('Object.prototype.hasOwnProperty.call(repo.sources, "gitlab")', source)
-        self.assertIn("SOURCE_NAMES[source]", source)
+        self.assertIn('source.source === "gitlab"', source)
+        self.assertIn("name: source.name", source.replace("document.createTextNode(source.name)", "name: source.name"))
 
     def test_app_js_never_uses_html_sinks(self) -> None:
         source = (_STATIC / "app.js").read_text(encoding="utf-8")
