@@ -1,12 +1,16 @@
 """agy·여러 Claude 계정(필요하면 Codex·opencode)에 스킬 링크와 세션 시작 안내를 등록한다. 옛 herdr-crew 해제는 따로 지시할 때만 한다.
 
-사용: hflow install-hosts [--apply] [--host claude|codex|agy|opencode]... [--python 경로] [--legacy-only | --remove]
+사용: hflow install-hosts [--apply] [--host claude|codex|agy|opencode]... [--python 경로] [--plugin-root 폴더] [--legacy-only | --remove]
 
 - 기본은 dry-run이다. 바꿀 내용만 출력하고 아무것도 쓰지 않는다. `--apply`가 있어야 바꾼다.
 - 설치 대상 기본값은 Claude 계정(`local.json`까지 반영)과 agy다. Claude·Codex 마켓플레이스로 플러그인을 설치한 호스트는 훅이
   이미 있으므로 대상에서 뺀다(중복 훅 방지). Codex가 필요하면 `--host codex`, opencode는 `--host opencode`.
 - opencode는 세션 시작 훅이 없어 `<설정 폴더>/plugins/herdr-flow.js`를 만든다(`hooks/opencode_plugin.js`). 설정 JSON은 고치지 않는다.
 - `--remove --host opencode`는 이 명령이 만든 opencode 스킬 링크와 플러그인 파일만 지운다(다른 호스트의 제거는 없다).
+- **agy는 링크(junction)로 건 스킬 폴더를 읽지 않아** 스킬을 복사한다. 복사본에는 표지 파일(`.herdr-flow-copy.json`: 파일별
+  sha256)을 남기고 다음 설치 때 갱신한다. 표지가 없는 같은 이름 폴더나 손댄 복사본이 있으면 STOP한다. 예전 설치가 만든
+  링크는 링크만 지우고 복사본으로 바꾼다(링크 대상은 그대로).
+- `--plugin-root`는 스킬과 `session_start.py`를 가져올 플러그인 폴더다(기본: 이 코드가 있는 폴더).
 - **설치는 옛 herdr-crew를 건드리지 않는다.** `--legacy-only`를 주면 새로 설치하지 않고 옛 herdr-crew의 스킬 링크(`herdr-crew`,
   `herdr-crew-claude|codex|agy`)와 세션 시작 훅만 해제한다(`--host`가 없으면 설치된 모든 호스트). 링크는 링크 자체만 지운다. 링크가 가리키는 원본 폴더는 지우지 않는다. 링크가 아닌 실제 폴더는 건드리지 않고 알린다.
 - 훅 명령은 기록하기 전에 이 컴퓨터의 셸(Windows: Git Bash·cmd·PowerShell, 그 밖: sh)로 실제로 실행해 확인한다. 하나라도
@@ -18,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,6 +32,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from . import models, proc
@@ -40,6 +46,8 @@ SKILL_NAMES = ('herdr-flow-main', 'herdr-flow-sub')
 LEGACY_LINKS = ('herdr-crew', 'herdr-crew-claude', 'herdr-crew-codex', 'herdr-crew-agy')
 HOST_CHOICES = ('claude', 'codex', 'agy', 'opencode')
 DEFAULT_HOSTS = ('claude', 'agy')
+COPY_HOSTS = ('agy',)  # 링크로 건 스킬 폴더를 읽지 않는 호스트
+COPY_MARK = '.herdr-flow-copy.json'
 NEW_HOOK_RE = re.compile(r'herdr-flow.*session_start\.py')
 LEGACY_HOOK_RE = re.compile(
     r'(?:^|[\s"\'/\\])'
@@ -95,10 +103,11 @@ def _argument(text):
     return f'"{text}"'
 
 
-def hook_cmd(python, host):
+def hook_cmd(python, host, script=None):
+    script = script or HOOK_SCRIPT
     if not WINDOWS:
-        return shlex.join([python, str(HOOK_SCRIPT), host])
-    return ' '.join([_command_word(python), _argument(HOOK_SCRIPT.as_posix()), host])
+        return shlex.join([python, str(script), host])
+    return ' '.join([_command_word(python), _argument(script.as_posix()), host])
 
 
 def _git_bash():
@@ -148,11 +157,11 @@ def verify_hook_cmd(cmd):
         _verify_run(args, shell, name, cmd)
 
 
-def opencode_plugin_text(python):
+def opencode_plugin_text(python, script=None):
     """opencode 플러그인 파일 내용. 플러그인은 셸 없이 `python session_start.py opencode`를 실행한다."""
     text = OPENCODE_TEMPLATE.read_text(encoding='utf-8')
     return (text.replace('__HFLOW_PYTHON__', json.dumps(Path(python).as_posix()))
-            .replace('__HFLOW_SCRIPT__', json.dumps(HOOK_SCRIPT.as_posix())))
+            .replace('__HFLOW_SCRIPT__', json.dumps((script or HOOK_SCRIPT).as_posix())))
 
 
 def is_own_plugin(path):
@@ -163,13 +172,16 @@ def is_own_plugin(path):
 
 
 class Installer:
-    def __init__(self, apply=False, hosts=DEFAULT_HOSTS, python=None, install=True, legacy=False, remove=False):
+    def __init__(self, apply=False, hosts=DEFAULT_HOSTS, python=None, install=True, legacy=False, remove=False,
+                 plugin_root=None):
         self.apply = apply
         self.hosts = tuple(hosts)
         self.python = python or sys.executable
         self.install = install
         self.legacy = legacy
         self.remove = remove
+        self.root = Path(plugin_root).expanduser().resolve() if plugin_root else PLUGIN_ROOT
+        self.hook_script = self.root / 'hooks' / 'session_start.py' if plugin_root else HOOK_SCRIPT
         self.ts = time.strftime('%Y%m%d-%H%M%S')
         self.home = Path.home()
         self.verified = set()
@@ -294,7 +306,7 @@ class Installer:
     def plan_new_links(self, skills_dir):
         plans = []
         for name in SKILL_NAMES:
-            dst, src = skills_dir / name, PLUGIN_ROOT / 'skills' / name
+            dst, src = skills_dir / name, self.root / 'skills' / name
             if os.path.lexists(dst):
                 if not self.same(dst, src):
                     raise Stop(f'다른 대상이 이미 있음 {dst} -> {os.path.realpath(dst)}')
@@ -303,6 +315,96 @@ class Installer:
                 self.check_dir_writable(skills_dir)
                 plans.append({'dst': dst, 'src': src, 'action': 'create'})
         return plans
+
+    # ---- 복사(링크를 읽지 않는 호스트) ----
+    def tree_hashes(self, folder):
+        """{상대 경로: sha256}. 표지 파일은 뺀다. 안에 링크·junction이 있으면 None."""
+        found, pending = {}, [Path(folder)]
+        while pending:
+            with os.scandir(pending.pop()) as scan:
+                entries = list(scan)
+            for entry in entries:
+                if entry.name == '__pycache__':
+                    continue
+                if self.is_link(entry.path):
+                    return None
+                path = Path(entry.path)
+                if entry.is_dir():
+                    pending.append(path)
+                elif path != Path(folder) / COPY_MARK:
+                    found[path.relative_to(folder).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return found
+
+    @staticmethod
+    def copy_record(folder):
+        """복사본 표지에 적힌 {상대 경로: sha256}. 우리가 만든 복사본이 아니면 None."""
+        try:
+            files = json.loads((folder / COPY_MARK).read_text(encoding='utf-8'))['files']
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return files if isinstance(files, dict) else None
+
+    def is_skill_link(self, path, name, src):
+        """`path`가 herdr-flow 스킬(`…/skills/<name>`)을 가리키는 링크인지."""
+        if self.same(path, src):
+            return True
+        try:
+            parts = re.split(r'[\\/]', os.readlink(path).rstrip('/\\'))
+        except OSError:
+            return False
+        return [os.path.normcase(p) for p in parts[-2:]] == [os.path.normcase(p) for p in ('skills', name)]
+
+    def copy_action(self, dst, name, src, wanted):
+        """`create`·`replace-link`·`update`·`ok`. 사용자의 것을 덮어쓰게 되면 Stop."""
+        if not os.path.lexists(dst):
+            return 'create'
+        if self.is_link(dst):
+            if not self.is_skill_link(dst, name, src):
+                raise Stop(f'다른 대상이 이미 있음 {dst} -> {os.path.realpath(dst)}')
+            return 'replace-link'
+        recorded = self.copy_record(dst) if dst.is_dir() else None
+        if recorded is None:
+            raise Stop(f'herdr-flow가 만든 복사본이 아닌 것이 이미 있음 {dst}')
+        current = self.tree_hashes(dst)
+        if current != recorded and current != wanted:
+            raise Stop(f'복사본이 바뀌어 있어 덮어쓰지 않는다. 옮기거나 지운 뒤 다시 실행: {dst}')
+        return 'ok' if current == wanted == recorded else 'update'
+
+    def plan_copies(self, skills_dir):
+        plans = []
+        for name in SKILL_NAMES:
+            dst, src = skills_dir / name, self.root / 'skills' / name
+            wanted = self.tree_hashes(src)
+            if not wanted:
+                raise Stop(f'복사할 수 없는 스킬 폴더(비었거나 링크가 들어 있음) {src}')
+            action = self.copy_action(dst, name, src, wanted)
+            if action != 'ok':
+                self.check_dir_writable(skills_dir)
+            plans.append({'dst': dst, 'src': src, 'name': name, 'files': wanted, 'action': action})
+        return plans
+
+    def apply_copy(self, plan):
+        dst, src = plan['dst'], plan['src']
+        if plan['action'] == 'ok':
+            self.say('copy ok', dst)
+            return
+        if not self.apply:
+            self.say('copy ' + plan['action'], dst, '<-', src)
+            return
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        # 스킬 폴더 밖에서 다 만든 뒤 옮긴다(반쯤 만든 폴더가 스킬로 읽히지 않게).
+        with tempfile.TemporaryDirectory(prefix='.herdr-flow-staging-', dir=dst.parent.parent) as staging:
+            staged = Path(staging) / plan['name']
+            shutil.copytree(src, staged, ignore=shutil.ignore_patterns('__pycache__'), copy_function=shutil.copyfile)
+            (staged / COPY_MARK).write_text(json.dumps({'source': src.as_posix(), 'files': plan['files']}, indent=2) + '\n',
+                                            encoding='utf-8')
+            action = self.copy_action(dst, plan['name'], src, plan['files'])  # 계획 뒤에 바뀌었을 수 있다
+            if action == 'replace-link':
+                self.remove_link(dst)  # 링크만 지운다. 대상 폴더는 건드리지 않는다
+            elif os.path.lexists(dst):
+                shutil.rmtree(dst)  # 표지가 있고 손대지 않은(링크도 없는) 우리 복사본
+            shutil.move(str(staged), str(dst))
+        self.say('copied', f"({plan['action']})", dst, '<-', src)
 
     def plan_unlinks(self, skills_dir, names, prefix=''):
         """지울 링크를 찾는다. (제거할 링크, 알릴 말) 목록. 링크가 아니거나 대상 이름이 다르면 건드리지 않는다."""
@@ -328,7 +430,7 @@ class Installer:
 
     # ---- opencode 플러그인 파일 ----
     def plan_opencode_plugin(self, path):
-        content = opencode_plugin_text(self.python)
+        content = opencode_plugin_text(self.python, self.hook_script)
         state = 'added'
         if os.path.lexists(path):
             if not is_own_plugin(path):
@@ -520,22 +622,25 @@ class Installer:
                     self.note_leftovers(actions, target)
                 continue
             action = {'kind': 'target', 'label': target['label'], 'links': [], 'legacy_links': [], 'notes': [], 'hook': None,
-                      'plugin': None, 'plugin_removal': None, 'removed_links': []}
+                      'copies': [], 'plugin': None, 'plugin_removal': None, 'removed_links': []}
             if self.remove:
                 self.plan_removal(action, target)
                 actions.append(action)
                 continue
             if self.install:
-                action['links'] = self.plan_new_links(target['skills'])
+                if target['host'] in COPY_HOSTS:
+                    action['copies'] = self.plan_copies(target['skills'])
+                else:
+                    action['links'] = self.plan_new_links(target['skills'])
             if self.legacy:
                 action['legacy_links'], action['notes'] = self.plan_unlinks(target['skills'], LEGACY_LINKS, '옛 이름이지만 ')
             if target['host'] == 'opencode':
                 if self.install:
-                    _verify_run([self.python, str(HOOK_SCRIPT), 'opencode'], False, 'opencode 플러그인 방식',
-                                f'{self.python} {HOOK_SCRIPT} opencode')
+                    _verify_run([self.python, str(self.hook_script), 'opencode'], False, 'opencode 플러그인 방식',
+                                f'{self.python} {self.hook_script} opencode')
                     action['plugin'] = self.plan_opencode_plugin(target['settings'])
             else:
-                cmd = hook_cmd(self.python, target['host']) if self.install else ''
+                cmd = hook_cmd(self.python, target['host'], self.hook_script) if self.install else ''
                 if self.install and cmd not in self.verified:
                     verify_hook_cmd(cmd)
                     self.verified.add(cmd)
@@ -574,7 +679,15 @@ class Installer:
             actions.append({'kind': 'note', 'parts': (
                 f"주의: 옛 herdr-crew가 남아 있다({target['label']}). 그대로 두었다. 해제는 `hflow install-hosts --legacy-only`",)})
 
+    def check_root(self):
+        missing = [str(p) for p in [self.hook_script, *(self.root / 'skills' / n / 'SKILL.md' for n in SKILL_NAMES)]
+                   if not p.is_file()]
+        if missing:
+            raise Stop(f'--plugin-root가 herdr-flow 플러그인 폴더가 아니다. 없는 파일: {missing[0]}')
+
     def run(self):
+        if self.install:
+            self.check_root()
         # 1단계(사전 검사): 어떤 링크·파일도 바꾸기 전에 모든 대상을 검사한다.
         actions = self.plan()
         # 2단계(적용): 새 링크 → 훅 → 옛 링크 순서. 새 것이 자리 잡은 뒤에 옛 것을 지운다.
@@ -585,6 +698,8 @@ class Installer:
             self.say(action['label'])
             for link in action['links']:
                 self.apply_new_link(link)
+            for copy in action['copies']:
+                self.apply_copy(copy)
             if action['hook']:
                 self.apply_hook(action['hook'])
             if action['plugin']:
@@ -633,6 +748,7 @@ def main(argv=None):
     parser.add_argument('--host', action='append', choices=HOST_CHOICES, help='설치할 호스트(여러 번 가능). 기본: claude, agy')
     parser.add_argument('--remove', action='store_true', help='설치한 스킬 링크·플러그인을 제거한다(--host opencode만)')
     parser.add_argument('--python', help='훅이 쓸 Python 실행 파일(기본: 지금 실행 중인 것)')
+    parser.add_argument('--plugin-root', help='스킬·훅을 가져올 플러그인 폴더(기본: 이 코드가 있는 폴더)')
     parser.add_argument('--legacy-only', action='store_true',
                         help='새로 설치하지 않고 옛 herdr-crew 링크·훅만 해제한다(--host가 없으면 모든 호스트)')
     args = parser.parse_args(argv)
@@ -641,7 +757,7 @@ def main(argv=None):
         return 2
     hosts = args.host or (HOST_CHOICES if args.legacy_only else DEFAULT_HOSTS)
     installer = Installer(args.apply, hosts, args.python, install=not (args.legacy_only or args.remove),
-                          legacy=args.legacy_only, remove=args.remove)
+                          legacy=args.legacy_only, remove=args.remove, plugin_root=args.plugin_root)
     try:
         installer.run()
     except (Stop, ValueError, OSError) as exc:

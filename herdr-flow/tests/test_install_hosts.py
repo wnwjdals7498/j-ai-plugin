@@ -130,9 +130,11 @@ class InstallHostsTest(unittest.TestCase):
         self.assertEqual(rc, 0, out2)
         # 기본 대상은 claude 계정 2개와 agy다. codex는 --host codex가 있어야 설치한다.
         self.assertEqual(out1.count('hook added'), 3, out1)
-        self.assertEqual(out1.count('link created'), 6, out1)
+        self.assertEqual(out1.count('link created'), 4, out1)
+        self.assertEqual(out1.count('copied'), 2, out1)  # agy는 링크 대신 복사
         self.assertEqual(out2.count('hook ok'), 3, out2)
-        self.assertEqual(out2.count('link ok'), 6, out2)
+        self.assertEqual(out2.count('link ok'), 4, out2)
+        self.assertEqual(out2.count('copy ok'), 2, out2)
         self.assertEqual(len(list((self.home / '.claude').glob('settings.json.bak-*-herdr-flow'))), 1)
         settings = json.loads((self.home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
         self.assertEqual(settings['model'], 'sonnet')
@@ -305,10 +307,10 @@ class InstallHostsTest(unittest.TestCase):
             raise OSError('simulated link failure')
 
         with patch.object(ih.Installer, 'make_dir_link', fail):
-            rc, out = self.run_main(['--apply'], which=('agy',))
+            rc, out = self.run_main(['--apply'], which=('claude',))
         self.assertEqual(rc, 2)
         self.assertIn('STOP:', out)
-        self.assertFalse((self.home / '.gemini' / 'config' / 'hooks.json').exists())
+        self.assertFalse((self.home / '.claude' / 'settings.json').exists())
 
     # ---- 사전 검사 ----
     def test_conflicting_new_link_stops_without_changes(self):
@@ -386,10 +388,125 @@ class InstallHostsTest(unittest.TestCase):
             'claude-per': {'command': 'claude', 'config_dir': '~/.claude', 'env': {'CLAUDE_CONFIG_DIR': None}}}})
         rc, out = self.run_main(['--apply'], which=('claude', 'agy'))
         self.assertEqual(rc, 0, out)
-        self.assertEqual(out.count('link created'), 4, out)  # .claude/skills(공유)와 agy 각 2개
+        self.assertEqual(out.count('link created'), 2, out)  # .claude/skills(공유) 2개
+        self.assertEqual(out.count('copied'), 2, out)  # agy 2개
         self.assertTrue(ih.Installer.same(self.home / '.claude-company' / 'skills' / 'herdr-flow-main', ih.PLUGIN_ROOT / 'skills' / 'herdr-flow-main'))
         rc, out = self.run_main(['--apply'], which=('claude', 'agy'))
         self.assertEqual(out.count('hook ok'), 3, out)
+
+    # ---- agy 복사본 ----
+    def agy_skill(self, name='herdr-flow-main'):
+        return self.home / '.gemini' / 'config' / 'skills' / name
+
+    def install_agy(self, *extra):
+        return self.run_main(['--apply', '--host', 'agy', *extra], which=('agy',))
+
+    def plugin_copy(self, name='plugin copy'):
+        """`--plugin-root`에 쓸 플러그인 사본."""
+        root = self.home / name
+        for part in ('skills', 'hooks'):
+            shutil.copytree(ih.PLUGIN_ROOT / part, root / part, ignore=shutil.ignore_patterns('__pycache__'))
+        return root
+
+    def assertIsCopyOf(self, folder, source):
+        inst = ih.Installer(True)
+        self.assertFalse(inst.is_link(folder), folder)
+        self.assertEqual(inst.tree_hashes(folder), inst.tree_hashes(source))
+
+    def test_agy_gets_real_copies_that_follow_updates(self):
+        self.make_home_dirs()
+        root = self.plugin_copy()
+        rc, out = self.install_agy('--plugin-root', str(root))
+        self.assertEqual(rc, 0, out)
+        for name in ih.SKILL_NAMES:
+            self.assertIsCopyOf(self.agy_skill(name), root / 'skills' / name)
+            self.assertTrue((self.agy_skill(name) / ih.COPY_MARK).is_file())
+        hooks = json.loads((self.home / '.gemini/config/hooks.json').read_text(encoding='utf-8'))
+        command = hooks['herdr-flow']['SessionStart'][0]['command']
+        self.assertIn('plugin copy', command)
+        self.assertNotIn(ih.PLUGIN_ROOT.as_posix(), command)
+        # 원본에서 파일이 바뀌고 없어지면 복사본도 따라간다
+        source = root / 'skills' / 'herdr-flow-main'
+        (source / 'SKILL.md').write_text('new', encoding='utf-8')
+        (source / 'INSTALL.md').unlink()
+        rc, out = self.install_agy('--plugin-root', str(root))
+        self.assertEqual(rc, 0, out)
+        self.assertIn('(update)', out)
+        self.assertEqual(out.count('copy ok'), 1, out)
+        self.assertIsCopyOf(self.agy_skill(), source)
+        self.assertEqual(sorted(p.name for p in (self.home / '.gemini' / 'config').iterdir() if 'staging' in p.name), [])
+
+    def test_old_links_become_copies_without_touching_their_targets(self):
+        self.make_home_dirs()
+        root = self.plugin_copy()
+        for name in ih.SKILL_NAMES:
+            self.make_link(self.agy_skill(name), root / 'skills' / name)
+        before = {name: ih.Installer(True).tree_hashes(root / 'skills' / name) for name in ih.SKILL_NAMES}
+        rc, out = self.run_main(['--host', 'agy'], which=('agy',))
+        self.assertEqual(rc, 0, out)
+        self.assertIn('copy replace-link', out)
+        self.assertTrue(ih.Installer.is_link(self.agy_skill()))
+        # 링크가 지금 원본이 아닌 다른 사본의 스킬을 가리켜도 바꾼다
+        rc, out = self.install_agy()
+        self.assertEqual(rc, 0, out)
+        for name in ih.SKILL_NAMES:
+            self.assertIsCopyOf(self.agy_skill(name), ih.PLUGIN_ROOT / 'skills' / name)
+            self.assertEqual(ih.Installer(True).tree_hashes(root / 'skills' / name), before[name])
+
+    def test_agy_stops_on_folders_it_did_not_make(self):
+        self.make_home_dirs()
+        real = self.agy_skill()
+        real.mkdir(parents=True)
+        (real / 'SKILL.md').write_text('mine', encoding='utf-8')
+        rc, out = self.install_agy()
+        self.assertEqual(rc, 2, out)
+        self.assertIn('STOP:', out)
+        self.assertEqual((real / 'SKILL.md').read_text(encoding='utf-8'), 'mine')
+        self.assertFalse(os.path.lexists(self.agy_skill('herdr-flow-sub')))
+        self.assertFalse((self.home / '.gemini' / 'config' / 'hooks.json').exists())
+
+    def test_agy_stops_when_a_copy_was_edited(self):
+        self.make_home_dirs()
+        self.assertEqual(self.install_agy()[0], 0)
+        for edit in (lambda: (self.agy_skill() / 'SKILL.md').write_text('edited', encoding='utf-8'),
+                     lambda: (self.agy_skill() / 'notes.md').write_text('mine', encoding='utf-8')):
+            edit()
+            rc, out = self.install_agy()
+            self.assertEqual(rc, 2, out)
+            self.assertIn('STOP:', out)
+        self.assertEqual((self.agy_skill() / 'notes.md').read_text(encoding='utf-8'), 'mine')
+
+    def test_agy_stops_when_a_copy_holds_a_link(self):
+        self.make_home_dirs()
+        self.assertEqual(self.install_agy()[0], 0)
+        outside = self.home / 'outside'
+        outside.mkdir()
+        (outside / 'keep.txt').write_text('keep', encoding='utf-8')
+        self.make_link(self.agy_skill() / 'linked', outside)
+        rc, out = self.install_agy()
+        self.assertEqual(rc, 2, out)
+        self.assertEqual((outside / 'keep.txt').read_text(encoding='utf-8'), 'keep')
+
+    def test_a_folder_that_is_not_a_plugin_stops_before_any_change(self):
+        self.make_home_dirs()
+        rc, out = self.install_agy('--plugin-root', str(self.home / 'nothing'))
+        self.assertEqual(rc, 2, out)
+        self.assertIn('STOP:', out)
+        self.assertFalse(os.path.lexists(self.agy_skill()))
+
+    def test_legacy_only_leaves_the_copies(self):
+        self.make_home_dirs()
+        old = self.home / 'old-repo' / 'herdr-crew'
+        old.mkdir(parents=True)
+        (old / 'keep.txt').write_text('keep', encoding='utf-8')
+        self.make_link(self.agy_skill('herdr-crew'), old)
+        self.assertEqual(self.install_agy()[0], 0)
+        rc, out = self.run_main(['--apply', '--legacy-only', '--host', 'agy'], which=('agy',))
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.lexists(self.agy_skill('herdr-crew')))
+        self.assertEqual((old / 'keep.txt').read_text(encoding='utf-8'), 'keep')
+        for name in ih.SKILL_NAMES:
+            self.assertIsCopyOf(self.agy_skill(name), ih.PLUGIN_ROOT / 'skills' / name)
 
     # ---- 훅 문구 판별 ----
     def test_hook_command_matchers(self):

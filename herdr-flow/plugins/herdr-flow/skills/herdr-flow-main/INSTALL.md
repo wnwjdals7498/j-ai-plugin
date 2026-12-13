@@ -17,7 +17,7 @@ codex plugin add herdr-flow@j-ai-plugins
 
 ## 2. agy·여러 Claude 계정
 
-agy는 플러그인 마켓플레이스가 없고, 같은 PC의 Claude 계정이 여러 개면 계정마다 설정 폴더가 다르다. 이때 `hflow install-hosts`로 스킬 링크와 세션 시작 훅을 등록한다.
+agy는 플러그인 마켓플레이스가 없고, 같은 PC의 Claude 계정이 여러 개면 계정마다 설정 폴더가 다르다. 이때 `hflow install-hosts`로 스킬(Claude·Codex는 링크, agy는 복사본)과 세션 시작 훅을 등록한다.
 
 ```bash
 hflow install-hosts                 # dry-run: 바꿀 내용만 출력
@@ -26,7 +26,9 @@ python <플러그인 폴더>/scripts/hflow.py install-hosts   # hflow가 PATH에
 ```
 
 - 기본 대상은 Claude 계정(아래 3절 `local.json` 반영)과 agy다. 플러그인으로 이미 설치한 호스트에 또 등록하면 세션 시작 문구가 두 번 나오므로 그 호스트는 `--host`로 고른다(예: `--host agy`). Codex는 `--host codex`.
-- 등록하는 것: `<호스트 스킬 폴더>/herdr-flow-main`, `herdr-flow-sub` 링크와 SessionStart 훅. 훅은 `--python`으로 고른 Python(기본: 지금 실행 중인 것)을 쓴다.
+- 등록하는 것: `<호스트 스킬 폴더>/herdr-flow-main`, `herdr-flow-sub`(Claude·Codex는 링크, agy는 복사본)와 SessionStart 훅. 훅은 `--python`으로 고른 Python(기본: 지금 실행 중인 것)을 쓴다.
+- **agy는 복사본이다.** agy 1.5.30은 junction으로 건 스킬 폴더를 목록에 올리지 않았다(실제 폴더는 올린다). 복사본의 표지 `.herdr-flow-copy.json`에 파일별 sha256을 남긴다. **플러그인을 갱신하면 `--apply`를 다시 해야** 복사본이 따라온다. 표지가 없는 같은 이름 폴더, 내용을 고치거나 파일을 더한 복사본이 있으면 `STOP:`이다. 예전 링크는 링크만 지우고 복사본으로 바꾼다. 되돌리려면 두 복사본 폴더를 지우고 `hooks.json`의 `herdr-flow` 항목을 뺀다.
+- **원본 고정:** 스킬과 훅 경로는 이 명령을 실행한 플러그인 폴더에서 온다. 다른 폴더를 원본으로 하려면 `--plugin-root <플러그인 폴더>`(예: Claude에 설치된 플러그인 캐시)를 준다. 브랜치를 바꾸는 작업 폴더는 원본으로 쓰지 않는다.
 - **옛 herdr-crew는 건드리지 않는다.** 남아 있으면 알려 주기만 한다. 해제는 4절.
 - 훅 명령은 기록하기 전에 실제로 실행해 확인한다(Windows: Git Bash·cmd·PowerShell, 그 밖: sh). 하나라도 실패하면 `STOP:`이고 아무것도 바꾸지 않는다. Windows에서 Python 경로에 공백이 있으면 8.3 짧은 경로로 적고, 짧은 이름이 꺼진 볼륨이면 `--python`으로 공백 없는 경로를 준다.
 - **install-hosts는 보안 훅(PreToolUse, L1)을 등록하지 않는다.** 데몬 모드 서브는 데몬이 `--plugin-dir`로 플러그인을 직접 싣는다(`references/security.md`). 손으로 큐 작업을 돌리는 서브에 L1을 적용하려면 1절의 플러그인 설치나 `claude --plugin-dir <플러그인 폴더>`를 쓴다.
