@@ -190,7 +190,13 @@ def _refresh_prepared(
     tracker_env = connection_env(settings.tracker_conn, child_env)
     forge_env = connection_env(settings.forge_conn, child_env)
     _, forge_token = forge_credentials(settings.forge, forge_env)
-    if not (tracker_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip() or forge_token):
+    # `docs: outline`이면 Outline 키만 있어도 문서 대조를 위해 갱신한다.
+    docs_token = (
+        connection_env(settings.docs_conn, child_env).get("FORGE_LEDGER_OUTLINE_TOKEN", "").strip()
+        if settings.docs == "outline"
+        else ""
+    )
+    if not (tracker_env.get("FORGE_LEDGER_PLANE_TOKEN", "").strip() or forge_token or docs_token):
         return False
     state_dir = default_state_dir(child_env)
     path = str(repo_root.resolve())

@@ -6,16 +6,15 @@ from __future__ import annotations
 import json
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Optional, Sequence
-from urllib.parse import urlsplit
 
 _PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
 if not sys.path or sys.path[0] != _PLUGIN_ROOT:
     sys.path[:] = [_PLUGIN_ROOT, *(p for p in sys.path if p != _PLUGIN_ROOT)]
 
-from ledger import oscompat, stdio  # noqa: E402
+from ledger import hostmatch, oscompat, stdio  # noqa: E402
 from ledger.secrets import find_secrets  # noqa: E402
 from ledger.profiles import load_profiles  # noqa: E402
 
@@ -23,7 +22,6 @@ _FILE_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
 _DEFAULT_MCP_SERVERS = ("plane", "linear", "gitea", "gitlab", "outline")
 # 설정된 Outline 주소 변수. 설치 옵션은 세션 시작 훅이 앞의 것으로 옮기지만, 훅 환경에는 둘 다 있을 수 있다.
 _OUTLINE_URL_ENV = ("FORGE_LEDGER_OUTLINE_URL", "CLAUDE_PLUGIN_OPTION_OUTLINE_URL")
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _HOST_PATTERN_NAME = "outline_host"
 _UNDECODABLE_MESSAGE = "forge-ledger: 입력을 UTF-8로 읽지 못해 검사하지 못함"
 
@@ -54,20 +52,24 @@ def _format_block_message(names: list[str]) -> str:
 
 
 def configured_outline_hosts(env: Mapping[str, str], profile_urls: Sequence[str] = ()) -> tuple[str, ...]:
-    """설정된 Outline 주소에서 호스트 문자열(포트 포함·제외)을 모은다. 루프백 주소는 빼므로 값이 없으면 빈 튜플이다."""
-    hosts: list[str] = []
-    for url in (*(env.get(name, "") for name in _OUTLINE_URL_ENV), *profile_urls):
-        url = url.strip()
-        if not url:
-            continue
-        try:
-            parsed = urlsplit(url if "//" in url else "//" + url)
-            host, netloc = (parsed.hostname or "").lower(), parsed.netloc.rpartition("@")[2].lower()
-        except ValueError:
-            continue
-        if host and host not in _LOOPBACK_HOSTS:
-            hosts.extend(item for item in (host, netloc) if item and item not in hosts)
-    return tuple(hosts)
+    """설정된 Outline 주소에서 검사할 호스트를 모은다(포트 포함·제외). 같은 컴퓨터 주소와 빈 값은 뺀다."""
+    return hostmatch.extract_hosts([*(env.get(name, "") for name in _OUTLINE_URL_ENV), *profile_urls])
+
+
+def _string_values(value: Any) -> Iterator[str]:
+    """JSON 값 안의 문자열만 차례로 낸다. 키 이름(`documentId` 같은 도구 스키마)은 검사하지 않는다."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _string_values(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _string_values(item)
+
+
+def _mentions_host(texts: Iterator[str], hosts: Sequence[str]) -> bool:
+    return any(hostmatch.contains_host(text, host) for text in texts for host in hosts)
 
 
 def should_block(
@@ -84,13 +86,15 @@ def should_block(
         file_path = tool_input.get("file_path")
         if not isinstance(file_path, str) or not _is_ledger_path(file_path):
             return None
-        for text in _extract_file_texts(tool_input):
+        texts = _extract_file_texts(tool_input)
+        for text in texts:
             found.update(find_secrets(text))
+        if _mentions_host(iter(texts), outline_hosts):
+            found.add(_HOST_PATTERN_NAME)
     elif _matches_extra_server(tool_name, (*_DEFAULT_MCP_SERVERS, *extra_servers)):
         serialized = json.dumps(tool_input, ensure_ascii=False)
         found.update(find_secrets(serialized))
-        lowered = serialized.lower()
-        if any(host in lowered for host in outline_hosts):
+        if _mentions_host(_string_values(tool_input), outline_hosts):
             found.add(_HOST_PATTERN_NAME)
     else:
         return None
