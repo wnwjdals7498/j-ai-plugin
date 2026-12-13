@@ -38,7 +38,8 @@ class HostSupportTest(unittest.TestCase):
         self.assertTrue(problems)  # 스크립트가 아니라 -c가 실행돼 차단 신호가 없다
 
     def test_probe_does_not_depend_on_the_real_queue(self):
-        env = {'PATH': os.environ.get('PATH', ''), 'SYSTEMROOT': os.environ.get('SYSTEMROOT', '')}
+        env = {'PATH': os.environ.get('PATH', ''), 'SYSTEMROOT': os.environ.get('SYSTEMROOT', ''),
+               'SYSTEMDRIVE': os.environ.get('SYSTEMDRIVE', '')}
         self.assertEqual(guard_hosts.probe('claude', python=[sys.executable], env=env), [])
 
     def test_disable_all_hooks_setting_is_reported(self):
@@ -131,8 +132,10 @@ class RegistrationTest(unittest.TestCase):
             self.assertNotIn('python3', hook[key])
             self.assertIn('pre_tool_use.py', hook[key])
             self.assertTrue(hook[key].rstrip().endswith('codex)') or hook[key].rstrip().endswith('codex'))
-        self.assertIn('py -3', hook['commandWindows'])
-        self.assertIn('HFLOW_PYTHON', hook['commandWindows'])
+        self.assertIn('codex_hook.cmd', hook['commandWindows'])   # 실제 실행은 test_codex_hook_windows.py
+        launcher = (PLUGIN / 'hooks' / 'codex_hook.cmd').read_text(encoding='ascii')
+        self.assertIn('py -3', launcher)
+        self.assertIn('HFLOW_PYTHON', launcher)
 
     def test_session_start_hook_is_still_registered(self):
         self.assertIn('SessionStart', load('hooks/hooks.json')['hooks'])

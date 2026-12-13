@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import shutil
 import subprocess
 
 from . import proc
@@ -27,7 +26,7 @@ class GitError(Exception):
 
 
 def git_binary():
-    return shutil.which('git') or 'git'
+    return proc.which('git') or 'git'
 
 
 def _env(extra=None):

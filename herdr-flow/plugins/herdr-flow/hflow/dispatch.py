@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import collections
 
-from . import models
+from . import agent_settings, models
 from .util import home, now, parse_time, read_json
 
 # 작업 유형 -> herdr-crew 작업 종류(`tiers.json`의 tasks). 재시도 매핑은 아래 `HARD_AFTER`.
@@ -59,6 +59,10 @@ class CrewPicker:
         tiers = self.tiers()
         return {name: ('claude' if config.get('kind') == 'claude' else name) for name, config in tiers.get('agents', {}).items()}
 
+    def is_disabled(self, agent):
+        """사용자가 꺼 둔 에이전트인지. 설정 파일이 깨져 있으면 ValueError."""
+        return agent in self._load('disabled', agent_settings.disabled_agents)
+
     def pick(self, crew_task_name, avoid=()):
         tiers = self.tiers()
         catalog = self._load('catalog', lambda: read_json(home() / 'catalog.json', None))
@@ -69,12 +73,20 @@ class CrewPicker:
         ranked = models.rank(tiers, catalog.get('models') if isinstance(catalog, dict) else None, crew_task_name, False, tuple(avoid))
         if not ranked:
             return Wait('NO_CANDIDATE', '%s 작업을 맡을 수 있는 모델이 없다' % crew_task_name)
+        try:
+            disabled = self._load('disabled', agent_settings.disabled_agents)
+        except ValueError as exc:
+            return Wait('AGENT_SETTINGS', str(exc))
         usage = self._load('usage', lambda: models.usages(tiers))
         state = self._load('state', lambda: read_json(home() / 'state.json', {}))
         handoff = self._load('handoff', models.handoff_status)
-        live = self._load('live_models', lambda: models.get_live_models(tiers, ranked, state))
-        selected, fallback = models.select_candidates(ranked, None, usage, state, handoff, current=self.clock(), live_models=live)
+        live = self._load('live_models', lambda: models.get_live_models(tiers, [c for c in ranked if c['agent'] not in disabled], state))
+        selected, fallback = models.select_candidates(ranked, None, usage, state, handoff, current=self.clock(), live_models=live,
+                                                      disabled=disabled)
         if not selected:
+            if all(c['agent'] in disabled for c in ranked):
+                return Wait('ALL_DISABLED', '맡길 수 있는 에이전트가 모두 꺼져 있다(%s). `hflow crew agents enable <이름>`으로 켠다'
+                            % ', '.join(sorted({c['agent'] for c in ranked})))
             reasons = sorted({r for c in ranked for r in c.get('reasons', [])})
             return Wait('ALL_GATED', ','.join(reasons) or '모든 후보가 사용 불가')
         return Pick(selected['agent'], selected['model'], selected['key'], crew_task_name, fallback)

@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import support  # noqa: F401  (플러그인 폴더를 import 경로에 넣는다)
-from hflow import crew_cli, herdr_backend as backend, models, util
+from hflow import crew_cli, herdr_backend as backend, models, proc, util
 
 
 class CrewTest(unittest.TestCase):
@@ -19,6 +19,7 @@ class CrewTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         # Windows의 Path.home()은 HOME이 아니라 USERPROFILE을 본다. SYSTEMROOT는 Windows 하위 프로세스에 필요하다.
         env = {'HOME': self.tmp.name, 'USERPROFILE': self.tmp.name, 'HERDR_CREW_HOME': self.tmp.name + '/config'}
+        env.update({k: os.environ[k] for k in ('SYSTEMROOT', 'SYSTEMDRIVE') if k in os.environ})
         env.update({k: os.environ[k] for k in ('PATH', 'SYSTEMROOT') if k in os.environ})
         self.env = patch.dict(os.environ, env, clear=True)
         self.env.start()
@@ -262,6 +263,26 @@ class CrewTest(unittest.TestCase):
         import shlex
         self.assertEqual(shlex.split(backend.shell_command('posix', local['claude-co'], 'sonnet')),
                          ['HERDR_CREW_ROLE=sub', 'env', 'CLAUDE_CONFIG_DIR=' + company, 'claude', '--model', 'sonnet'])
+
+    def test_opencode_gets_standalone_only_when_it_has_the_option(self):
+        class Fake:
+            def __init__(self): self.calls = []
+            def run(self, args):
+                self.calls.append(args)
+                return {}
+        tiers = {'agents': {'opencode': {'kind': 'opencode', 'interactive_models': ['m']}}}
+        for has, tail in ((True, ['--', '--standalone']), (False, ['--pane', 'p1'])):
+            fake = Fake()
+            with patch.object(backend, 'opencode_has_standalone', return_value=has):
+                backend.launch_agent(fake, tiers, 'opencode', 'm', 'p1', name='n')
+            self.assertEqual(fake.calls[0][-2:], tail)
+        for text, expected in (('  --standalone  run alone', True), ('  --port', False)):
+            done = lambda *args, **kwargs: proc.CompletedProcess(args, 0, '', text)
+            self.assertEqual(backend.opencode_has_standalone(done), expected)
+
+        def missing(*args, **kwargs):
+            raise OSError('no opencode')
+        self.assertFalse(backend.opencode_has_standalone(missing))
 
     def test_pane_shell_and_launch_powershell(self):
         class Fake:

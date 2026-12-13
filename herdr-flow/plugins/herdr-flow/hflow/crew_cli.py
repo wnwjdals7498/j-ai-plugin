@@ -1,6 +1,6 @@
 """`hflow crew` 명령: herdr-crew `crew.py`와 같은 하위 명령·출력·종료 코드.
 
-status | models | refresh | pick | slot | launch | release | cooldown | rundir
+status | models | refresh | pick | slot | launch | release | cooldown | rundir | agents
 종료 코드: 0 정상, 2 잘못된 인자·설정, 3 카탈로그 STALE, 4 선택 불가·슬롯 없음·BLOCKED, 5 실행 오류.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 
+from . import agent_settings
 from . import herdr_backend as backend
 from . import models
 from .util import WINDOWS, home, now, parse_time, read_json, write_json
@@ -34,7 +35,7 @@ def parser_build():
     p = argparse.ArgumentParser(prog='hflow crew', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common(p)
     subs = p.add_subparsers(dest='cmd', required=True)
-    for name in ['status', 'models', 'refresh', 'pick', 'slot', 'launch', 'release', 'cooldown', 'rundir']:
+    for name in ['status', 'models', 'refresh', 'pick', 'slot', 'launch', 'release', 'cooldown', 'rundir', 'agents']:
         sub = subs.add_parser(name)
         add_common(sub, True)
         if name == 'refresh': sub.add_argument('--dry-run', action='store_true')
@@ -46,6 +47,8 @@ def parser_build():
         if name == 'launch':
             sub.add_argument('agent'); sub.add_argument('model'); sub.add_argument('--pane', required=True); sub.add_argument('--name'); sub.add_argument('--effort'); sub.add_argument('--timeout', type=int, default=60000)
         if name == 'release': sub.add_argument('target')
+        if name == 'agents':
+            sub.add_argument('action', nargs='?', choices=['list', 'enable', 'disable'], default='list'); sub.add_argument('names', nargs='*')
         if name == 'cooldown':
             sub.add_argument('agent', nargs='?'); sub.add_argument('--minutes', type=int); sub.add_argument('--reason', default=''); sub.add_argument('--clear', metavar='AGENT')
     return p
@@ -82,18 +85,27 @@ def run(args, herdr=None):
             emit({'error': 'STALE'} if args.json else 'STALE: refresh catalog', args.json); return 3
         if stale and not args.json: print('STALE: using available catalog or seed')
         ranked = models.rank(tiers, catalog.get('models') if catalog else None, args.task, args.secret, args.avoid, args.allow_user_only)
+        disabled = agent_settings.disabled_agents()
         usage = models.usages(tiers)
         state = read_json(home() / 'state.json', {})
-        live_models = models.get_live_models(tiers, ranked, state)
-        selected, fallback = models.select_candidates(ranked, main, usage, state, models.handoff_status(), live_models=live_models)
+        live_models = models.get_live_models(tiers, [c for c in ranked if c['agent'] not in disabled], state)
+        selected, fallback = models.select_candidates(ranked, main, usage, state, models.handoff_status(), live_models=live_models, disabled=disabled)
+        off = sorted({c['agent'] for c in ranked if c['agent'] in disabled})
         if args.json:
-            emit({'selected': selected, 'main_fallback': fallback, 'stale': stale, 'candidates': ranked}, True)
+            data = {'selected': selected, 'main_fallback': fallback, 'stale': stale, 'candidates': ranked}
+            if off: data['disabled'] = off
+            emit(data, True)
         elif selected:
             u = usage.get(selected['agent'], {})
             print(f"PICK {selected['key']} cost={selected['effective_cost']} perf={selected['perf']} 5h={u.get('five', 'unknown')}% week={u.get('week', 'unknown')}% reset={u.get('week_reset') or 'unknown'} reason={'MAIN_FALLBACK' if fallback else 'available'}")
             print('hflow crew launch ' + shlex.quote(selected['agent']) + ' ' + shlex.quote(selected['model']) + ' --pane <pane>')
             for c in ranked: print(f"{c['key']}: {'selected' if c is selected else ','.join(c['reasons']) or 'lower priority'}")
-        else: print('ALL_GATED')
+        else:
+            print('ALL_GATED')
+            if off:
+                for c in ranked: print(f"{c['key']}: {','.join(c['reasons'])}")
+                head = '맡길 수 있는 에이전트가 모두 꺼져 있다' if all(c['agent'] in disabled for c in ranked) else '꺼 둔 에이전트가 있다'
+                print(f"{head}({', '.join(off)}). `hflow crew agents`로 확인하고 `hflow crew agents enable <이름>`으로 켠다")
         return 0 if selected else 4
     elif args.cmd == 'status':
         catalog = read_json(home() / 'catalog.json', {})
@@ -123,6 +135,12 @@ def run(args, herdr=None):
             emit({'error': 'NO_SLOT', 'panes': exc.panes} if args.json else 'NO_SLOT ' + json.dumps(exc.panes, ensure_ascii=False), args.json); return 4
         emit({'pane': result} if args.json else result, args.json)
     elif args.cmd == 'launch':
+        # 사용자 지정이 규칙보다 우선한다: 이름으로 지정한 기동은 막지 않고 알리기만 한다.
+        try:
+            if args.agent in agent_settings.disabled_agents():
+                print(f'WARNING: {args.agent}은(는) 꺼 둔 에이전트다. 이름을 지정했으므로 띄운다(pick·데몬은 고르지 않는다)', file=sys.stderr)
+        except ValueError as exc:
+            print('WARNING: ' + str(exc), file=sys.stderr)
         def show(command):
             if not args.json: print(command, flush=True)
         state, name, commands = backend.launch_agent(herdr, tiers, args.agent, args.model, args.pane, args.name, args.effort,
@@ -150,6 +168,21 @@ def run(args, herdr=None):
         else: state[agent] = {'until': (now() + dt.timedelta(minutes=args.minutes)).isoformat(), 'reason': args.reason}
         write_json(home() / 'state.json', state)
         emit(state if args.json else f'cooldown {agent}: ' + ('cleared' if args.clear else state[agent]['until']), args.json)
+    elif args.cmd == 'agents':
+        if args.action == 'list':
+            if args.names: raise ValueError('list takes no names')
+            rows = agent_settings.overview(tiers)
+            if args.json: emit({'agents': rows, 'settings': str(agent_settings.settings_path())}, True)
+            else:
+                for row in rows: print(agent_settings.format_row(row, main))
+                print('바꾸기: hflow crew agents disable|enable <이름>...')
+        else:
+            disabled = agent_settings.set_enabled(tiers, args.names, args.action == 'enable')
+            if args.json: emit({'disabled': sorted(disabled)}, True)
+            else:
+                for name in args.names: print(f"{name}: use={'off' if name in disabled else 'on'}")
+                print('disabled: ' + (', '.join(sorted(disabled)) or '-'))
+                if set(tiers['agents']) <= disabled: print('WARNING: 모든 에이전트가 꺼졌다. pick과 데몬이 고를 것이 없다')
     elif args.cmd == 'rundir':
         path = backend.rundir()
         emit({'path': str(path)} if args.json else str(path), args.json)

@@ -214,6 +214,10 @@ class FakePicker:
         self.requests = []        # (crew_task, avoid)
         self.script = None        # callable(crew_task, avoid) -> Pick|Wait|None
         self.cooldowns = []
+        self.disabled = set()
+
+    def is_disabled(self, agent):
+        return agent in self.disabled
 
     def tiers(self):
         return {'agents': {a: {'kind': 'claude' if h == 'claude' else h} for a, h in self.agent_hosts.items()}, 'tiers': {}, 'tasks': {}}
@@ -228,7 +232,7 @@ class FakePicker:
             if result is not None:
                 return result
         for agent in self.agent_hosts:
-            if agent not in avoid:
+            if agent not in avoid and agent not in self.disabled:
                 return dispatch.Pick(agent, 'm1', '%s:m1' % agent, crew_task, False)
         return dispatch.Wait('NO_CANDIDATE', '후보 없음')
 

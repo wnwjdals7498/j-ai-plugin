@@ -25,7 +25,7 @@ class FakeClock:
 
 def clean_env(**extra):
     """실제 환경(서브 세션이면 HERDR_CREW_ROLE=sub 등)이 테스트에 새지 않게 한 최소 환경."""
-    env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'HOME', 'USERPROFILE') if key in os.environ}
+    env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'SYSTEMDRIVE', 'TEMP', 'TMP', 'HOME', 'USERPROFILE') if key in os.environ}
     env.update(extra)
     return env
 

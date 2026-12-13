@@ -34,6 +34,7 @@
 - **감시.** `watch_sub.sh`는 Python `hflow watch`로 바꿨다. 첫 줄 `DONE|QUESTION|LIMIT|PROMPT|GONE`은 같다. `--auto-approve`와 프로젝트 전용 정규식은 옮기지 않았다.
 - **훅.** 세션 시작 훅은 플러그인 훅이다. Claude는 `${user_config.python_path}`, Codex는 `HFLOW_PYTHON`(없으면 Windows `py -3`)으로 Python을 찾는다. `python3`을 가정하지 않는다.
 - **호스트 설치.** 플러그인으로 설치할 수 없는 agy와 다중 Claude 계정은 `hflow install-hosts`로 등록한다. 기본은 dry-run이고 `--apply`가 있어야 바꾼다. 설치는 옛 herdr-crew를 건드리지 않고, 해제는 `--legacy-only`에서만 한다(원본 폴더는 지우지 않는다). 훅 명령은 실제로 실행해 확인한 뒤에만 기록한다.
+- **opencode 설치.** `install-hosts --host opencode`(명시할 때만)는 스킬 링크와 플러그인 파일 하나를 만든다. 세션 시작 훅이 없어 플러그인이 모델 요청의 시스템 문맥에 안내를 넣는다. 설정 JSON과 전역 `AGENTS.md`는 고치지 않는다(전역 `AGENTS.md`를 만들면 OpenCode가 `~/.claude/CLAUDE.md`를 더는 읽지 않고, 정적 파일은 메인·서브를 가를 수 없다). 제거(`--remove`)는 opencode만 있다. L1 훅은 옮기지 않아 데몬 모드 서브 미지원을 유지한다.
 - **이중 훅 위험.** 옛 훅과 새 훅이 같은 호스트에 함께 있으면 세션 시작 문구가 두 번 나온다. 옛 것을 해제할 때까지 겹친다.
 
 ## 2단계(SQLite 큐)에서 정한 것
@@ -286,3 +287,18 @@ hf-s3에서 원본 코드로는 herdr 패널 방식이 끝까지 돌지 않았�
 - **D5 메인의 기록 의무**: 약한 모델이 "대신 결정하지 않는다"를 "기록하지 않는다"로 읽었다. 지시문이 `queue log`·`ack`를 판단과 무관한 의무로 적고, 시도하지 않은 명령을 못 했다고 쓰지 못하게 한다. ack가 없으면 데몬이 이벤트를 다시 넘기는 기존 보호는 그대로다.
 - **링크 경로(실동작에서 확인)**: 이 PC는 `C:\Users`가 `D:\Users`로 가는 링크라 `C:` 표기로 데몬을 띄우면 지시문의 경로(`C:`)와 `Edit(//d/...)` 규칙이 달라 메인의 보고서·명세 쓰기가 거부됐다(hf-s1 D3와 같다). 실제 `claude -p`로 확인: `C:` 표기 파일 쓰기는 `//d/` 규칙에도 `//c/` 규칙에도 맞지 않고 `D:` 표기만 통과한다. 규칙에 두 표기를 모두 넣는 방법은 소용없어서(시도해 확인) 데몬이 시작할 때 저장소 경로를 실제 경로로 풀게 했다. 지시문·권한 규칙·worktree 경로가 모두 같은 표기가 된다.
 - **herdr 백엔드 실동작**: 고친 원본 코드로 요구 문서부터 `QUEUE_DRAINED` 최종 보고까지 돌렸다(`hf-f5` 보고서). 메인 하나가 표지를 안 찍은 채 끝났고 `agent_status`로 완료를 알아챘으며, 메인이 PowerShell 도구로 `queue log`·`ack`를 불렀다. 사람 결정 재개(결정 문서 읽기)·시도 횟수 초기화·L2 허용 왕복도 확인했다.
+
+## 에이전트 켜고 끄기(`hflow crew agents`)
+
+- **저장 위치는 별도 파일 `agents.json`**: `local.json`은 사람이 손으로 쓰는 파일이라 명령이 다시 쓰지 않고, `tiers.json`·`catalog.json`은 주간 갱신이 고친다. 끄는 목록만 적어 새 에이전트는 기본이 사용이다.
+- **거르는 곳은 선택 단계**(`select_candidates`)다. 순위표·카탈로그에서는 빼지 않아 다시 켜면 `refresh` 없이 바로 뽑히고, `pick`이 빠진 이유(`disabled`)를 보일 수 있다. 꺼 둔 에이전트의 모델 목록 명령(`agy models`)은 `pick`에서 실행하지 않는다.
+- **이름을 지정한 `launch`는 막지 않고 경고만** 낸다: "사용자가 방식·모델을 직접 지정하면 그 지정이 이 규칙보다 우선한다"(`rules.md`). 자동 선택(`pick`·`MAIN_FALLBACK`·데몬)에서만 뺀다.
+- **깨진 설정은 전부 사용으로 보지 않는다**: 외부 무료 LLM처럼 일부러 끈 에이전트가 파일 오류 때문에 다시 뽑히면 안 된다.
+- `crew` 명령은 L1 훅에서 이미 메인 전용이라 데몬 서브는 이 설정을 바꿀 수 없다.
+
+## Codex의 Windows 훅 명령
+
+- **확인한 실행 방식**(rust-v0.177.4 `codex-rs/hooks/src/engine/command_runner.rs`, `core/src/session/mod.rs`, `shell-command/src/shell_detect.rs`): 기본은 PowerShell(`CODEX_POWERSHELL_PATH` > pwsh > powershell) `-NoProfile -Command`이고 Codex가 종료 코드 보존 줄을 덧붙인다. PowerShell이 없거나 로컬 환경이 하나가 아니면 `cmd /c "<명령>"`이다. 훅 프로세스에는 `PLUGIN_ROOT`가 있다.
+- **그래서**: `commandWindows`는 두 셸에서 같은 뜻인 `cmd /d /v:on /c "!PLUGIN_ROOT!\hooks\codex_hook.cmd" <스크립트> codex` 한 줄이고, `HFLOW_PYTHON` 분기는 `hooks/codex_hook.cmd`에 둔다. 이전 값은 cmd 문법(`if defined`)이라 PowerShell에서 늘 실패했다.
+- **`${PLUGIN_ROOT}`를 명령에 치환해 넣지 않는 이유**: PowerShell 5.1은 공백 없는 인자의 따옴표를 떼고 넘겨서, 경로에 `(`·`&`가 있으면 cmd가 잘라 읽는다. 지연 확장은 cmd가 줄을 해석한 뒤에 경로를 펼친다.
+- **시험**: `tests/test_codex_hook_windows.py`가 Codex와 같은 방식으로 실제 셸에서 실행한다. 문자열 포함만 보는 시험은 이 버그를 놓쳤다.

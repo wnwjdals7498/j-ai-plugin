@@ -65,14 +65,14 @@ class SpawnKwargsTest(unittest.TestCase):
 
     def test_run_popen_and_spawn_detached_pass_through_the_arguments(self):
         with mock.patch.object(proc.subprocess, 'Popen') as popen, mock.patch.object(proc.subprocess, 'run') as run:
-            proc.run(['a'], capture_output=True, timeout=3)
-            proc.popen(['b'], group=True, cwd='c')
-            proc.spawn_detached(['d'], stdout=proc.DEVNULL)
-        self.assertEqual(run.call_args[0], (['a'],))
+            proc.run(['./a'], capture_output=True, timeout=3)
+            proc.popen(['./b'], group=True, cwd='c')
+            proc.spawn_detached(['./d'], stdout=proc.DEVNULL)
+        self.assertEqual(run.call_args[0], (['./a'],))
         self.assertEqual((run.call_args[1]['capture_output'], run.call_args[1]['timeout']), (True, 3))
-        self.assertEqual(popen.call_args_list[0][0], (['b'],))
+        self.assertEqual(popen.call_args_list[0][0], (['./b'],))
         self.assertEqual(popen.call_args_list[0][1]['cwd'], 'c')
-        self.assertEqual(popen.call_args_list[1][0], (['d'],))
+        self.assertEqual(popen.call_args_list[1][0], (['./d'],))
         self.assertEqual(popen.call_args_list[1][1]['stdout'], proc.DEVNULL)
         if os.name == 'nt':
             for kwargs in (run.call_args[1], popen.call_args_list[0][1], popen.call_args_list[1][1]):
@@ -88,6 +88,46 @@ class SpawnKwargsTest(unittest.TestCase):
             self.assertTrue(proc.kill_tree(123, windows=True))
         self.assertEqual(run.call_args[0][0], ['taskkill', '/F', '/T', '/PID', '123'])
         self.assertFalse(proc.kill_tree('not-a-pid', windows=True))
+
+
+@WINDOWS_ONLY
+class CurrentFolderLookupTest(unittest.TestCase):
+    """맨이름 프로그램은 PATH에서만 찾는다(현재 폴더에 심은 파일을 실행하지 않는다)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work, self.tools = Path(tmp.name) / 'work', Path(tmp.name) / 'tools'
+        for folder in (self.work, self.tools):
+            folder.mkdir()
+            (folder / 'hfprobe.cmd').write_bytes(('@echo %s\r\n' % folder.name).encode('ascii'))
+        shutil.copyfile(os.path.join(os.environ['SystemRoot'], 'System32', 'whoami.exe'), self.work / 'hfexe.exe')
+        previous = os.getcwd()
+        self.addCleanup(os.chdir, previous)   # 정리는 역순이라 폴더를 지우기 전에 돌아온다
+        os.chdir(self.work)
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop('NoDefaultCurrentDirectoryInExePath', None)
+
+    def test_a_planted_program_is_not_found(self):
+        self.assertIsNone(proc.which('hfprobe'))
+        self.assertIsNone(proc.which('hfexe'))
+        for name in ('hfprobe', 'hfexe'):
+            with self.subTest(name), self.assertRaises(OSError):
+                proc.run([name], capture_output=True, timeout=30)
+
+    def test_the_program_on_path_wins_over_the_current_folder(self):
+        os.environ['PATH'] = os.pathsep.join(['.', str(self.tools), os.environ['PATH']])
+        self.assertEqual(os.path.normcase(proc.which('hfprobe')), os.path.normcase(str(self.tools / 'hfprobe.cmd')))
+        result = proc.run(['hfprobe'], capture_output=True, timeout=30)
+        self.assertEqual(result.stdout.strip(), b'tools', result.stderr)
+        child = proc.popen(['hfprobe'], stdout=proc.PIPE)
+        self.assertEqual(child.communicate(timeout=30)[0].strip(), b'tools')
+
+    def test_names_with_a_folder_and_command_strings_are_left_to_the_caller(self):
+        self.assertEqual(proc.run(['.\\hfprobe.cmd'], capture_output=True, timeout=30).stdout.strip(), b'work')
+        self.assertEqual(proc.run('.\\hfprobe.cmd', shell=True, capture_output=True, timeout=30).stdout.strip(), b'work')
 
 
 class PosixKillTreeTest(unittest.TestCase):

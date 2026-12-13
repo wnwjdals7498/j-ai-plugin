@@ -1,3 +1,4 @@
 # Windows 체크아웃 뒤에도 진입점이 실행되게 한다.
 plugins/herdr-flow/bin/hflow text eol=lf
 plugins/herdr-flow/bin/hflow.cmd text eol=crlf
+plugins/herdr-flow/hooks/codex_hook.cmd text eol=crlf

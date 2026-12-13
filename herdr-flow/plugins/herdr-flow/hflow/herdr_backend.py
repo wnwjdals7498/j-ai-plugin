@@ -5,7 +5,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -77,7 +76,7 @@ class HerdrError(RuntimeError):
 class Herdr:
     def run(self, args):
         try:
-            result = proc.run([shutil.which('herdr') or 'herdr'] + args, capture_output=True, check=False, **TEXT)
+            result = proc.run([proc.which('herdr') or 'herdr'] + args, capture_output=True, check=False, **TEXT)
         except OSError as exc:
             raise RuntimeError(str(exc)) from exc
         if result.returncode:
@@ -101,7 +100,7 @@ class Herdr:
     def run_text(self, args):
         """JSON으로 해석하지 않고 (종료 코드, stdout+stderr 합친 텍스트)를 돌려준다. 화면 읽기용."""
         try:
-            result = proc.run([shutil.which('herdr') or 'herdr'] + args, capture_output=True, check=False, **TEXT)
+            result = proc.run([proc.which('herdr') or 'herdr'] + args, capture_output=True, check=False, **TEXT)
         except OSError as exc:
             return 127, str(exc)
         return result.returncode, (result.stdout or '') + (result.stderr or '')
@@ -205,6 +204,15 @@ def allocate_slot(herdr, cwd, env=None):
     raise NoSlot(panes)
 
 
+def opencode_has_standalone(run=proc.run):
+    """OpenCode 2는 `--standalone`이어야 서버가 패널의 환경 변수를 받는다. 1.x에는 없는 옵션이라 도움말로 확인한다."""
+    try:
+        done = run([proc.which('opencode') or 'opencode', '--help'], capture_output=True, timeout=30, check=False, **TEXT)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return '--standalone' in (done.stdout or '') + (done.stderr or '')
+
+
 def launch_agent(herdr, tiers, agent, model, pane, name=None, effort=None, timeout_ms=60000, extra_env=None,
                  extra_args=None, on_command=None, clock=None, sleep=None, cwd=None):
     """패널에서 에이전트를 띄우고 준비될 때까지 기다린다. (결과, 이름, 실행한 herdr 명령들)을 돌려준다.
@@ -248,6 +256,8 @@ def launch_agent(herdr, tiers, agent, model, pane, name=None, effort=None, timeo
             return 'BLOCKED', name, commands
     else:
         cmd = ['agent', 'start', name, '--kind', config['kind'], '--pane', pane]
+        if agent == 'opencode' and opencode_has_standalone():
+            cmd += ['--', '--standalone']
         if agent == 'agy':
             cmd += ['--', '--model', model]
         if agent == 'codex':

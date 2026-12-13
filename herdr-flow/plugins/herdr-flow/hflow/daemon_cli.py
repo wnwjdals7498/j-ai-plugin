@@ -255,7 +255,7 @@ def render_status(info):
         lines.append('사람 결정 대기: %s %s%s → `hflow decide %s`' % (item['task_id'], item['summary'] or '', ' (결정 입력됨, 메인이 반영 중)' if item['has_decision'] else '', item['task_id']))
     for tid, reason in info['waiting'].items():
         detail = (info.get('waiting_detail') or {}).get(tid)
-        lines.append('배정 대기: %s (%s)%s' % (tid, reason, ' — %s' % detail if detail and reason == 'NO_CANDIDATE' else ''))
+        lines.append('배정 대기: %s (%s)%s' % (tid, reason, ' — %s' % detail if detail and reason in ('NO_CANDIDATE', 'ALL_DISABLED', 'AGENT_SETTINGS') else ''))
     for key, hold in (info.get('holds') or {}).items():
         lines.append('기다리는 중: %s %s — %s → 할 일: %s' % (key, hold['reason'], hold.get('detail', ''), hold.get('action') or '-'))
     for key, item in (info.get('parked') or {}).items():

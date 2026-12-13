@@ -83,14 +83,31 @@ CREW pick <task> [--secret] [--avoid <agent>]...
 - `pick`이 하는 일: 메인과 같은 에이전트를 맨 뒤로 보냄, 5시간 또는 주간 사용률 95% 이상·cooldown인 에이전트를 건너뜀, 주간 초기화 24시간 이내이고 50% 이상 남은 에이전트를 앞당김(cost 3 제외).
 - claude-co(회사 계정)와 claude-per(개인 계정)는 다른 에이전트다. 계정별 실행 명령·설정 폴더는 호스트마다 다를 수 있다([`INSTALL.md`](../INSTALL.md)의 `local.json`).
 - 메인 외 에이전트가 모두 차단이면 `MAIN_FALLBACK`으로 메인과 같은 에이전트를 쓴다. 전부 차단(종료 코드 4)이면 초기화 시각과 함께 사용자에게 보고하고 멈춘다.
+- `pick`은 사용자가 꺼 둔 에이전트를 고르지 않고 후보 줄에 `disabled`로 적는다(`MAIN_FALLBACK`에도 쓰지 않는다. 메인과 같은 에이전트도 꺼져 있으면 빠진다).
 - 선택 결과를 사용자 보고에 한 줄로 남긴다: `PICK` 줄의 에이전트:모델, 5h·주간 사용률, 초기화 시각.
 - 같은 작업이 같은 성능 등급에서 검증을 2번 통과하지 못하면 한 단계 위 task로 다시 `pick`한다(`lookup`·`edit` → `review` → `hard`).
 - 서브가 사용량 초과 오류(`rate_limit_exceeded`, `routing_exhausted`, usage limit 문구)를 내면 `CREW cooldown <agent> --minutes <초기화까지 분, 모르면 60>` 후 다시 `pick`한다.
 
+### 에이전트 켜고 끄기
+
+어떤 에이전트를 서브로 쓸지는 사용자가 고른다.
+
+```bash
+CREW agents                      # 에이전트별 설치·herdr 기동 가능·사용/미사용·사용량·차단 사유
+CREW agents disable <이름>...    # 끄기
+CREW agents enable <이름>...     # 켜기
+```
+
+- **사용자가 요청할 때만** 바꾼다. `pick` 결과가 마음에 들지 않거나 에이전트가 막혔다고 메인이 켜고 끄지 않는다(일시적인 한도는 `cooldown`이다). 고르게 할 때는 목록을 보여 주고 답을 받은 뒤 반영한다(Claude Code는 `/herdr-flow:agents`).
+- 설정은 설정 폴더의 `agents.json`(`{"disabled": [...]}`)에 저장된다. 플러그인 갱신·`CREW refresh`·`tiers.json` 수정과 무관하게 남고, 파일이 없으면 전부 사용이다. 파일이 깨져 있으면 `pick`은 오류를 내고 데몬은 배정을 기다린다(전부 사용으로 보지 않는다).
+- 모두 꺼져 고를 것이 없으면 `pick`은 `ALL_GATED`(종료 코드 4)와 꺼진 이름을 낸다. 사용자에게 알리고 멈춘다. 스스로 켜지 않는다.
+- 꺼 둔 에이전트라도 **사용자가 이름으로 지정하면** `CREW launch`로 띄운다(경고만 나온다). 지정이 없으면 띄우지 않는다.
+- 이미 떠 있는 서브는 하던 작업을 끝까지 둔다. 꺼 둔 에이전트의 서브에게 새 작업을 주지 않고 `pick`으로 다시 고른다.
+
 ## 5. 대체 순서
 
 1. herdr 서브 세션: `pick` 순위대로, 메인과 같은 에이전트는 마지막.
-2. herdr를 쓸 수 없음(0절 "그 외"): `handoff run`.
+2. herdr를 쓸 수 없음(0절 "그 외"): `handoff run`. `handoff`는 `agents.json`을 읽지 않는다. 먼저 `CREW agents`를 보고, 꺼 둔 에이전트가 있으면 `--only`(`codex`·`agy`·`claude`)로 켜 둔 실행자를 지정한다. 켜 둔 실행자가 없으면 사용자에게 알리고 멈춘다. `handoff config`는 사용자 요청 없이 바꾸지 않는다.
 3. 내장 서브에이전트(Claude Code `Agent` 도구, Codex 하위 에이전트, agy swarm·subagent)는 1·2가 모두 불가능할 때만 쓴다.
 
 ## 6. 서브 기동·지시·회수

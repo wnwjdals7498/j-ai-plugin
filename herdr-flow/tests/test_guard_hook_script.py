@@ -24,13 +24,13 @@ class HookScriptTest(GuardCase):
         return {'session_id': 's', 'cwd': str(self.wt), 'hook_event_name': 'PreToolUse', 'tool_name': tool, 'tool_input': tool_input}
 
     def test_plain_session_exits_zero_silently_even_with_garbage_input(self):
-        env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT') if key in os.environ}
+        env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'SYSTEMDRIVE') if key in os.environ}
         for raw in ('', 'garbage', json.dumps(self.call(command='git push'))):
             done = self.run_script(None, env=env, raw=raw)
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'', b''), raw[:20])
 
     def test_other_herdr_sub_sessions_are_untouched(self):
-        env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT') if key in os.environ}
+        env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'SYSTEMDRIVE') if key in os.environ}
         env.update(HERDR_ENV='1', HERDR_CREW_ROLE='sub')
         done = self.run_script(self.call(command='git push'), env=env)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'', b''))
@@ -122,7 +122,7 @@ class HookScriptTest(GuardCase):
         shutil.copy(SCRIPT, str(broken / 'hooks' / 'pre_tool_use.py'))
         (broken / 'hflow').mkdir()
         (broken / 'hflow' / '__init__.py').write_text('def (:\n', encoding='utf-8')
-        env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT') if key in os.environ}
+        env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'SYSTEMDRIVE') if key in os.environ}
         done = spawn.run([sys.executable, str(broken / 'hooks' / 'pre_tool_use.py'), 'claude'], input=b'{}', env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'', b''))
