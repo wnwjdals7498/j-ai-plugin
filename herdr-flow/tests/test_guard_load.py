@@ -80,7 +80,7 @@ class LoadProbeTest(unittest.TestCase):
         return [sys.executable, str(path)]
 
     def probe(self, body, **kwargs):
-        env = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP') if k in os.environ}
+        env = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT', 'SYSTEMDRIVE', 'TEMP', 'TMP') if k in os.environ}
         return guard_hosts.load_probe(self.fake(body) + ['--plugin-dir', str(PLUGIN)], env, str(self.tmp), **kwargs)
 
     LOADS = '''
@@ -108,7 +108,7 @@ class LoadProbeTest(unittest.TestCase):
         self.assertEqual(len(guard_hosts.load_probe([str(self.tmp / 'no-claude')], {}, str(self.tmp))), 1)
 
     def test_check_with_an_account_requires_the_load(self):
-        env = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP') if k in os.environ}
+        env = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT', 'SYSTEMDRIVE', 'TEMP', 'TMP') if k in os.environ}
         env['HFLOW_PYTHON'] = sys.executable
         loads = (self.fake(self.LOADS) + ['--plugin-dir', str(PLUGIN)], env, str(self.tmp))
         self.assertEqual(guard_hosts.check('claude', env=env, account=loads), [])

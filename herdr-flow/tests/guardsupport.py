@@ -107,7 +107,7 @@ class GuardCase(unittest.TestCase):
         return queue
 
     def env(self, **extra):
-        env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'HOME', 'USERPROFILE') if key in os.environ}
+        env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'SYSTEMDRIVE', 'TEMP', 'TMP', 'HOME', 'USERPROFILE') if key in os.environ}
         env.update(HFLOW_TASK=TASK, HFLOW_WORKER='w-1', HERDR_CREW_ROLE='sub', HFLOW_ROOT=str(self.wt),
                    HFLOW_DIR=str(self.repo / '.herdr-flow'))
         env.update(extra)

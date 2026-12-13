@@ -19,6 +19,7 @@ class AgentSettingsBase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         env = {'HOME': self.tmp.name, 'USERPROFILE': self.tmp.name, 'HERDR_CREW_HOME': self.tmp.name + '/config'}
+        env.update({k: os.environ[k] for k in ('SYSTEMROOT', 'SYSTEMDRIVE') if k in os.environ})
         env.update({k: os.environ[k] for k in ('PATH', 'SYSTEMROOT') if k in os.environ})
         patches = [patch.dict(os.environ, env, clear=True),
                    patch.object(models, 'usages', return_value={}),

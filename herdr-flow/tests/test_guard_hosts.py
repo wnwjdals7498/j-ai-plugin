@@ -38,7 +38,8 @@ class HostSupportTest(unittest.TestCase):
         self.assertTrue(problems)  # 스크립트가 아니라 -c가 실행돼 차단 신호가 없다
 
     def test_probe_does_not_depend_on_the_real_queue(self):
-        env = {'PATH': os.environ.get('PATH', ''), 'SYSTEMROOT': os.environ.get('SYSTEMROOT', '')}
+        env = {'PATH': os.environ.get('PATH', ''), 'SYSTEMROOT': os.environ.get('SYSTEMROOT', ''),
+               'SYSTEMDRIVE': os.environ.get('SYSTEMDRIVE', '')}
         self.assertEqual(guard_hosts.probe('claude', python=[sys.executable], env=env), [])
 
     def test_disable_all_hooks_setting_is_reported(self):
