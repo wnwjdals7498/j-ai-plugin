@@ -332,6 +332,7 @@ def note(t: WorkTracker, code: str, did: str, next_: str, now: datetime, git: Op
 
     `git`이 있으면 둘째 줄에 `branch=<브랜치> head=<7자> pushed=<yes|no|unknown>`을 적는다. 첫 줄은 그대로라 옛
     플러그인도 같은 인계로 읽는다. push하지 않았거나 확인하지 못했으면 경고한다.
+    원격이 없는 저장소는 호출하는 쪽이 `git`을 `None`으로 넘긴다(push할 곳이 없어 판정하지 않는다).
     """
     values = {"did": _line("did", did), "next": _line("next", next_)}
     for name, value in values.items():

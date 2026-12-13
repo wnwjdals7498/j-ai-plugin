@@ -250,10 +250,14 @@ def _git_pushed(path: Path, head: str, branch: Optional[str]) -> Optional[bool]:
 def _git_state(path: Path) -> Optional[work.GitState]:
     """작업 브랜치·HEAD·push 여부. git 저장소가 아니거나 커밋이 없으면 `None`이다(인계는 그대로 남긴다).
 
+    원격이 하나도 없는 저장소는 올릴 곳이 없으므로 push 판정도 경고도 하지 않는다(`None`, 인계는 첫 줄만 남는다).
+    원격 목록을 읽지 못한 경우는 원격이 없다고 단정하지 않고 판정을 이어 간다.
     브랜치 이름을 읽지 못하면 detached HEAD와 구분해 `(unknown)`, push 여부 `None`(확인 못함)으로 둔다.
     """
     head = _git_out(path, "rev-parse", "--verify", "HEAD")
     if not head:
+        return None
+    if _git_out(path, "remote") == "":
         return None
     named = _git_out(path, "rev-parse", "--abbrev-ref", "HEAD")
     if not named:
