@@ -1934,10 +1934,20 @@
   "rule": "unknown_command"
  },
  {
-  "name": "ps escalate: outside",
+  "name": "ps escalate: outside (Windows path)",
+  "os": "nt",
   "tool": "PowerShell",
   "input": {
    "command": "Get-Content C:\\Windows\\win.ini"
+  },
+  "expect": "escalate",
+  "rule": "read_outside"
+ },
+ {
+  "name": "ps escalate: outside",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-Content /etc/hostname"
   },
   "expect": "escalate",
   "rule": "read_outside"
@@ -2087,10 +2097,20 @@
   "rule": "main_only"
  },
  {
-  "name": "ps deny: remove bulk",
+  "name": "ps deny: remove bulk (Windows path)",
+  "os": "nt",
   "tool": "PowerShell",
   "input": {
    "command": "Remove-Item -Recurse src\\bulk"
+  },
+  "expect": "deny",
+  "rule": "bulk_delete"
+ },
+ {
+  "name": "ps deny: remove bulk",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Remove-Item -Recurse src/bulk"
   },
   "expect": "deny",
   "rule": "bulk_delete"

@@ -15,6 +15,8 @@ class FixtureCallsTest(GuardCase):
     def test_every_fixture(self):
         failures = []
         for case in CASES:
+            if case.get('os') not in (None, os.name):
+                continue          # Windows 경로 형식(드라이브·역슬래시) 전용 사례: POSIX에서는 상대 경로 이름일 뿐이라 같은 판정이 성립하지 않는다
             mapping = self.mapping
             ctx = self.context(cwd=subst(case.get('cwd', '{WT}'), mapping), shell=case.get('shell', 'auto'))
             call = policy.Call(case['tool'], subst(case['input'], mapping))
