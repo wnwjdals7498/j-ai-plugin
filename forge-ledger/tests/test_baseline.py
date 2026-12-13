@@ -171,6 +171,8 @@ class BaselineTest(unittest.TestCase):
                 "FORGE_LEDGER_PLANE_URL": self.plane.base_url,
                 "FORGE_LEDGER_GITEA_URL": self.gitea.base_url,
                 "FORGE_LEDGER_PLANE_WORKSPACE": "forge",
+                # Plane MCP 주소가 비면 세션 시작이 경고를 더한다. 기준 기록은 그 경고와 무관하므로 주소를 준다.
+                "CLAUDE_PLUGIN_OPTION_PLANE_MCP_URL": "http://mcp.invalid/mcp",
                 "GIT_CONFIG_NOSYSTEM": "1",
             }
         )

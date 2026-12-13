@@ -302,3 +302,10 @@ hf-s3에서 원본 코드로는 herdr 패널 방식이 끝까지 돌지 않았�
 - **그래서**: `commandWindows`는 두 셸에서 같은 뜻인 `cmd /d /v:on /c "!PLUGIN_ROOT!\hooks\codex_hook.cmd" <스크립트> codex` 한 줄이고, `HFLOW_PYTHON` 분기는 `hooks/codex_hook.cmd`에 둔다. 이전 값은 cmd 문법(`if defined`)이라 PowerShell에서 늘 실패했다.
 - **`${PLUGIN_ROOT}`를 명령에 치환해 넣지 않는 이유**: PowerShell 5.1은 공백 없는 인자의 따옴표를 떼고 넘겨서, 경로에 `(`·`&`가 있으면 cmd가 잘라 읽는다. 지연 확장은 cmd가 줄을 해석한 뒤에 경로를 펼친다.
 - **시험**: `tests/test_codex_hook_windows.py`가 Codex와 같은 방식으로 실제 셸에서 실행한다. 문자열 포함만 보는 시험은 이 버그를 놓쳤다.
+
+## Codex의 SessionStart 출력
+
+- **확인한 판정 규칙**(rust-v0.177.4 `codex-rs/hooks/src/events/session_start.rs`의 `parse_completed`, `engine/output_parser.rs`의 `looks_like_json`): 종료 코드 0의 stdout이 출력 형식에 맞는 JSON 객체가 아니면서 `{`·`[`로 시작하면 `hook returned invalid session start JSON output`으로 실패하고 문맥에 아무것도 들어가지 않는다.
+- **그래서**: codex 호스트만 `hookSpecificOutput.additionalContext` JSON으로 낸다. 안내문의 머리말 `[herdr-flow]`를 바꾸는 방법은 claude·agy·OpenCode의 출력까지 바뀌어 쓰지 않았다.
+- **시험**: `tests/codexsupport.py`가 판정 규칙을 흉내 낸다. `[herdr-flow]` 글이 들어 있는지만 보던 시험은 이 버그를 놓쳤다.
+- **PreToolUse는 맞다**: codex에는 허용이면 출력 없이 0, 차단이면 종료 코드 2와 stderr 사유만 낸다(`events/pre_tool_use.rs`).

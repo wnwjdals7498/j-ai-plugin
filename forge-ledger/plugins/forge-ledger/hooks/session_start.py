@@ -34,6 +34,11 @@ from ledger.worklog import LocalLog  # noqa: E402
 
 _REFRESH_AFTER = timedelta(seconds=600)
 _CHECK_COUNTER = itertools.count()
+_MCP_URL_OPTION = "CLAUDE_PLUGIN_OPTION_PLANE_MCP_URL"
+_MCP_URL_WARNING = (
+    "경고: Plane MCP가 설정되지 않아(plane_mcp_url 비어 있음) mcp__plane__* 도구를 쓸 수 없을 수 있습니다. "
+    "ledger 명령·훅·대시보드는 정상 동작합니다. 등록 방법: docs/profiles.md의 Plane MCP"
+)
 _HOOK_SELF_CHECK_WARNING = "경고: 비밀값 검사 훅(PreToolUse)이 동작하지 않습니다: {cause}. docs/windows.md 확인"
 
 _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
@@ -55,6 +60,10 @@ _OPTION_EXPORTS: tuple[tuple[str, str], ...] = (
 
 def _incomplete_pair(env: Mapping[str, str], url_key: str, secret_key: str) -> bool:
     return bool(env.get(url_key, "").strip()) != bool(env.get(secret_key, "").strip())
+
+
+def _missing_mcp_url(env: Mapping[str, str]) -> bool:
+    return not env.get(_MCP_URL_OPTION, "").strip()
 
 
 def _incomplete_gitlab_options(env: Mapping[str, str]) -> bool:
@@ -337,6 +346,8 @@ def main() -> int:
     stdio.restore_wrapper_env(os.environ)
     try:
         env = os.environ
+        if _missing_mcp_url(env):
+            print(_MCP_URL_WARNING)
         if _incomplete_gitlab_options(env):
             print("경고: GitLab 설치 옵션의 주소와 토큰을 함께 지정해야 기본 연결을 사용할 수 있습니다")
         if _incomplete_outline_options(env):

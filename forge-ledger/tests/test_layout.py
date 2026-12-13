@@ -115,10 +115,17 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(uc["plane_workspace"]["default"], "forge")
         for v in uc.values():
             self.assertTrue({"type", "title", "description"} <= set(v))
-        plane = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["plane"]
-        self.assertEqual(plane["url"], "${user_config.plane_mcp_url}")
-        self.assertEqual(plane["headers"]["Authorization"], "Bearer ${user_config.plane_api_key}")
-        self.assertEqual(plane["headers"]["X-Workspace-slug"], "${user_config.plane_workspace}")
+        # 비운 선택 항목을 참조하는 MCP 서버를 등록하면 Claude Code가 불러올 때마다 오류를 낸다. 자동 등록은 두지 않는다.
+        self.assertFalse((PLUGIN / ".mcp.json").exists())
+        self.assertNotIn("mcpServers", m)
+        mcp_url = uc["plane_mcp_url"]["description"]
+        self.assertIn("mcp__plane__*", mcp_url)
+        self.assertIn("직접 등록", mcp_url)
+        self.assertIn("경고가 사라진다", mcp_url)
+        self.assertIn("영향 없음", mcp_url)
+        self.assertIn("/http/api-key/mcp", mcp_url)
+        self.assertIn("claude mcp add", mcp_url)
+        self.assertIn("MCP", uc["plane_api_key"]["description"])
 
     def test_marketplace_points_to_plugin(self) -> None:
         mk = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
