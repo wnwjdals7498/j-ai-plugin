@@ -3,16 +3,69 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>forge-ledger 개요</title>
+  <title>forge-ledger 작업판</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header>
-    <h1>forge-ledger 개요</h1>
-    <p id="meta" class="muted">불러오는 중</p>
-  </header>
-  <p id="error" class="banner bad" role="alert" hidden></p>
-  <main id="repos"></main>
-  <script src="/static/app.js"></script>
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="i-play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l5 3.5-5 3.5z"/></symbol>
+  <symbol id="i-done" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7"/></symbol>
+  <symbol id="i-ready" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/></symbol>
+  <symbol id="i-block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
+  <symbol id="i-commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M3 12h5.5M15.5 12H21"/></symbol>
+  <symbol id="i-pr" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4"/><path d="M13 4l-2 2 2 2"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="7" r="2.5"/><path d="M6 7.5v9M18 9.5a6 6 0 0 1-6 6H8"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.5"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol>
+  <symbol id="i-repo" viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3"/></symbol>
+  <symbol id="i-graph" viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="5" rx="1"/><rect x="15" y="4" width="6" height="5" rx="1"/><rect x="9" y="15" width="6" height="5" rx="1"/><path d="M6 9v3h12V9M12 12v3"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="side" aria-label="저장소와 수집 상태">
+    <div class="brand"><svg class="i" aria-hidden="true"><use href="#i-graph"/></svg>forge-ledger <span>허브</span></div>
+    <nav><p class="lbl">저장소</p><div id="repos"></div></nav>
+    <section><p class="lbl">수집 상태 · <span id="synced"></span></p><div id="sources"></div></section>
+    <p class="foot">허브 DB만 읽는다. 네트워크 호출 없음.</p>
+  </aside>
+
+  <main>
+    <p id="error" class="banner bad" role="alert" hidden></p>
+    <div class="head">
+      <div><h1 id="title">작업판</h1><p id="headline">불러오는 중</p><div id="notes"></div></div>
+      <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="q" type="search" placeholder="작업 코드 · 문서 id · 커밋 해시" aria-label="추적 검색" autocomplete="off"><kbd>/</kbd></label>
+    </div>
+
+    <div class="kpis" id="kpis"></div>
+
+    <div class="grid">
+      <div class="stack">
+        <div class="board" id="board"></div>
+        <section class="graphbox">
+          <h2><svg class="i" aria-hidden="true"><use href="#i-graph"/></svg>선후 관계</h2>
+          <div class="scroll"><svg id="g" role="group" aria-label="끝나지 않은 작업의 선후 관계 그래프"></svg></div>
+          <div class="legend">
+            <span><i class="sw bad"></i>선행이 안 끝남</span>
+            <span><i class="sw dash"></i>선행이 끝남</span>
+            <span><svg class="i ok" aria-hidden="true"><use href="#i-play"/></svg>진행 중</span>
+            <span><svg class="i" aria-hidden="true"><use href="#i-ready"/></svg>바로 시작 가능</span>
+            <span><svg class="i bad" aria-hidden="true"><use href="#i-block"/></svg>막힘</span>
+            <span id="legend-done" hidden><svg class="i dim" aria-hidden="true"><use href="#i-done"/></svg>끝난 선행</span>
+            <span id="legend-hold" hidden><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>세 칸 밖(보류·관계 미수집)</span>
+          </div>
+        </section>
+      </div>
+      <aside class="panel" id="panel" aria-live="polite" aria-label="추적"></aside>
+    </div>
+  </main>
+</div>
+<script src="/static/app.js"></script>
 </body>
 </html>

@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional, TextIO
 from ledger import oscompat
 from ledger.hubstore import HubStore
 from ledger.hubsync import json_logger
-from ledger.hubview import health, repo_summary, summary, worklog_view
+from ledger.hubview import board_view, health, repo_summary, repos_overview, summary, trace_view, worklog_view
 
 API_MAX_DAYS = 62
 
@@ -32,6 +32,8 @@ _STATIC_ROUTES = {
     "/static/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 _REPO_PREFIX = "/api/v1/repos/"
+_REPO_ACTIONS = ("board", "trace")  # `/api/v1/repos/<소유자>/<이름>/<동작>`
+_TRACE_QUERY_MAX = 200
 _SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),
     ("X-Content-Type-Options", "nosniff"),
@@ -163,10 +165,22 @@ class _Handler(BaseHTTPRequestHandler):
             return _json_reply(summary(store, now, interval_s))
         if path == "/api/v1/health":
             return _json_reply(health(store, now, interval_s))
+        if path == "/api/v1/repos":
+            return _json_reply(repos_overview(store))
         if path.startswith(_REPO_PREFIX):
             wanted = [urllib.parse.unquote(part) for part in path[len(_REPO_PREFIX) :].split("/")]
+            action = wanted.pop() if len(wanted) == 3 and wanted[2] in _REPO_ACTIONS else ""
             for repo in store.repos():
-                if [repo.owner, repo.name] == wanted:
+                if [repo.owner, repo.name] != wanted:
+                    continue
+                if action == "board":
+                    return _json_reply(board_view(store, repo, now, interval_s))
+                if action == "trace":
+                    query = params.get("q", [""])[0].strip()
+                    if not query or len(query) > _TRACE_QUERY_MAX:
+                        return _error_reply(HTTPStatus.BAD_REQUEST)
+                    return _json_reply({"query": query, "results": trace_view(store, repo, query)})
+                if not action:
                     return _json_reply(repo_summary(store, repo, now, interval_s))
         return _error_reply(HTTPStatus.NOT_FOUND)
 
