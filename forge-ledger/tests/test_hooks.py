@@ -20,14 +20,10 @@ from hooks import pre_tool_use, session_start, stop
 from ledger import proc
 from hooks.pre_tool_use import should_block
 from hooks.session_start import build_exports, check_secret_hook, hub_summary, maybe_refresh, summary
-from ledger.adapters import ProjectInfo
 from ledger.cli import main as cli_main
 from ledger.config import LedgerConfig, PlaneProject, save_config
 from ledger.factory import connection_env
-from ledger.flows import Repo
 from ledger.history import HistoryEntry, append_entry
-from ledger.plane_tracker import PlaneTracker
-from ledger.records import AgentMemoryStore
 from ledger.settings import resolve_settings
 from ledger.worklog import LocalLog, new_entry
 from tests.fakes import FakePlaneServer
@@ -949,7 +945,9 @@ class HooksTest(unittest.TestCase):
         doc = {"title": "설계 문서", "revision": 3, "sha256": "b" * 64}
         store.apply_kind(source_id, repo_id, "doc", [EntityRow("doc", "docAAAA", "open", doc)], stamp)
         store.replace_links(
-            repo_id, "plane_doc", [LinkRow("work_doc", "work_item", "CORE-2", "doc", "docAAAA@2", "plane_doc", "sha256=" + "a" * 12)]
+            repo_id,
+            "plane_doc",
+            [LinkRow("work_doc", "work_item", "CORE-2", "doc", "docAAAA@2", "plane_doc", "sha256=" + "a" * 12)],
         )
 
     def test_session_start_prints_hub_warnings_from_db_only(self) -> None:
@@ -960,7 +958,9 @@ class HooksTest(unittest.TestCase):
         lines = r.stdout.splitlines()
         self.assertTrue(lines[0].startswith("forge-ledger 허브: o/n (마지막 수집 "), r.stdout)
         self.assertIn("  병렬 시작 가능 1건: CORE-1 병렬 작업", lines)
-        self.assertTrue(any(line.startswith("  경고: 불완전 동기화: 문서 본문을 일부만 읽음") for line in lines), r.stdout)
+        self.assertTrue(
+            any(line.startswith("  경고: 불완전 동기화: 문서 본문을 일부만 읽음") for line in lines), r.stdout
+        )
         self.assertTrue(any(line.startswith("  경고: 고정 문서 변경됨: CORE-2 docAAAA@2") for line in lines), r.stdout)
 
     def test_session_start_ignores_unresponsive_outline(self) -> None:
@@ -1210,7 +1210,11 @@ class HooksTest(unittest.TestCase):
 
     def test_outline_mcp_is_checked_by_default(self) -> None:
         key = "ol_api_" + "A" * 38
-        for tool in ("mcp__outline__documents_update", "mcp__plugin_forge-ledger_outline__create_document", "mcp__Outline"):
+        for tool in (
+            "mcp__outline__documents_update",
+            "mcp__plugin_forge-ledger_outline__create_document",
+            "mcp__Outline",
+        ):
             with self.subTest(tool=tool):
                 blocked = should_block({"tool_name": tool, "tool_input": {"text": f"본문 {key}"}})
                 self.assertIsNotNone(blocked)
@@ -1224,7 +1228,10 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(r.stderr, "forge-ledger: 비밀값(outline_token)이 있어 쓰기를 막았습니다\n")
 
     def test_outline_configured_host_is_blocked_in_mcp_input(self) -> None:
-        payload = {"tool_name": "mcp__outline__documents_update", "tool_input": {"text": "접속: https://Wiki.Team-Docs.invalid:8443/doc/x"}}
+        payload = {
+            "tool_name": "mcp__outline__documents_update",
+            "tool_input": {"text": "접속: https://Wiki.Team-Docs.invalid:8443/doc/x"},
+        }
         for url in ("https://wiki.team-docs.invalid:8443", "wiki.team-docs.invalid"):
             with self.subTest(url=url):
                 hosts = pre_tool_use.configured_outline_hosts({"FORGE_LEDGER_OUTLINE_URL": url})
@@ -1233,25 +1240,31 @@ class HooksTest(unittest.TestCase):
                 assert blocked is not None
                 self.assertIn("outline_host", blocked)
                 self.assertNotIn("team-docs", blocked)
-                self.assertIsNone(
-                    should_block({**payload, "tool_input": {"text": "주소 없음"}}, outline_hosts=hosts)
-                )
+                self.assertIsNone(should_block({**payload, "tool_input": {"text": "주소 없음"}}, outline_hosts=hosts))
         self.assertIsNone(should_block(payload))  # 설정된 호스트가 없으면 호스트 검사는 없다
         # 호스트가 없거나 루프백이면 검사 목록에 올리지 않는다(`localhost`가 들어간 모든 입력을 막지 않게).
         self.assertEqual(pre_tool_use.configured_outline_hosts({}), ())
         self.assertEqual(
             pre_tool_use.configured_outline_hosts(
-                {"FORGE_LEDGER_OUTLINE_URL": "http://localhost:3000", "CLAUDE_PLUGIN_OPTION_OUTLINE_URL": "http://127.0.0.1"}
+                {
+                    "FORGE_LEDGER_OUTLINE_URL": "http://localhost:3000",
+                    "CLAUDE_PLUGIN_OPTION_OUTLINE_URL": "http://127.0.0.1",
+                }
             ),
             (),
         )
         self.assertEqual(
-            pre_tool_use.configured_outline_hosts({"CLAUDE_PLUGIN_OPTION_OUTLINE_URL": "https://u:p" + "@wiki.example.org:9/x"}),
+            pre_tool_use.configured_outline_hosts(
+                {"CLAUDE_PLUGIN_OPTION_OUTLINE_URL": "https://u:p" + "@wiki.example.org:9/x"}
+            ),
             ("wiki.example.org", "wiki.example.org:9"),
         )
 
     def test_outline_host_block_through_hook_process_env_and_profile(self) -> None:
-        payload = {"tool_name": "mcp__outline__documents_info", "tool_input": {"id": "https://wiki.team-docs.invalid/doc/x"}}
+        payload = {
+            "tool_name": "mcp__outline__documents_info",
+            "tool_input": {"id": "https://wiki.team-docs.invalid/doc/x"},
+        }
         for name in ("FORGE_LEDGER_OUTLINE_URL", "CLAUDE_PLUGIN_OPTION_OUTLINE_URL"):
             with self.subTest(env=name):
                 r = run_hook("pre_tool_use.py", payload, env={name: "https://wiki.team-docs.invalid"})
