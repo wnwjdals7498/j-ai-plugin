@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -87,6 +88,80 @@ class SpawnKwargsTest(unittest.TestCase):
             self.assertTrue(proc.kill_tree(123, windows=True))
         self.assertEqual(run.call_args[0][0], ['taskkill', '/F', '/T', '/PID', '123'])
         self.assertFalse(proc.kill_tree('not-a-pid', windows=True))
+
+
+class PosixKillTreeTest(unittest.TestCase):
+    """POSIX `kill_tree`의 대상 선택. 시험은 killpg·kill·getpgid·getpgrp를 모두 대체해 실제 신호를 보내지 않는다.
+
+    (대체하지 않은 시험이 Linux에서 init 그룹·시험 러너 그룹에 SIGKILL을 보내 WSL 세션이 통째로 종료된 적이 있다.
+    Windows에는 이 함수들이 없어 create=True로 만든다.)
+    """
+    SELF_GROUP = 5000
+
+    def run_kill(self, pid, group=True, groups=None):
+        groups = groups or {}
+        calls = []
+        patches = [
+            mock.patch.object(os, 'killpg', lambda pgid, sig: calls.append(('killpg', pgid, sig)), create=True),
+            mock.patch.object(os, 'kill', lambda target, sig: calls.append(('kill', target, sig)), create=True),
+            mock.patch.object(os, 'getpgid', lambda target: groups.get(target, target), create=True),
+            mock.patch.object(os, 'getpgrp', lambda: self.SELF_GROUP, create=True),
+            mock.patch.object(signal, 'SIGKILL', 9, create=True),
+        ]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        return proc.kill_tree(pid, group=group, windows=False), calls
+
+    def test_a_child_in_its_own_group_is_killed_as_a_group(self):
+        result, calls = self.run_kill(4321, groups={4321: 4321})
+        self.assertTrue(result)
+        self.assertEqual([c[:2] for c in calls], [('killpg', 4321)])
+
+    def test_group_false_signals_only_that_process(self):
+        result, calls = self.run_kill(4321, group=False, groups={4321: 4321})
+        self.assertTrue(result)
+        self.assertEqual([c[:2] for c in calls], [('kill', 4321)])
+
+    def test_pid_one_and_below_get_no_signal(self):
+        for pid in (1, 0, -1, -9999):
+            for group in (True, False):
+                result, calls = self.run_kill(pid, group=group)
+                self.assertFalse(result, (pid, group))
+                self.assertEqual(calls, [], (pid, group))
+
+    def test_own_pid_gets_no_signal(self):
+        result, calls = self.run_kill(os.getpid(), groups={os.getpid(): self.SELF_GROUP})
+        self.assertFalse(result)
+        self.assertEqual(calls, [])
+
+    def test_a_child_in_the_callers_group_is_signalled_alone_not_by_group(self):
+        result, calls = self.run_kill(4321, groups={4321: self.SELF_GROUP})
+        self.assertTrue(result)
+        self.assertEqual([c[:2] for c in calls], [('kill', 4321)])
+
+    def test_a_child_whose_group_is_init_is_signalled_alone(self):
+        for pgid in (1, 0):
+            result, calls = self.run_kill(4321, groups={4321: pgid})
+            self.assertTrue(result)
+            self.assertEqual([c[:2] for c in calls], [('kill', 4321)], pgid)
+
+    def test_a_missing_process_is_reported_not_raised(self):
+        def gone(target):
+            raise ProcessLookupError(target)
+        with mock.patch.object(os, 'getpgid', gone, create=True), \
+                mock.patch.object(os, 'getpgrp', lambda: self.SELF_GROUP, create=True), \
+                mock.patch.object(signal, 'SIGKILL', 9, create=True), \
+                mock.patch.object(os, 'killpg', mock.Mock(), create=True) as killpg, \
+                mock.patch.object(os, 'kill', mock.Mock(), create=True) as kill:
+            self.assertFalse(proc.kill_tree(4321, windows=False))
+        killpg.assert_not_called()
+        kill.assert_not_called()
+
+    def test_non_numeric_pid_is_reported_not_raised(self):
+        result, calls = self.run_kill('not-a-pid')
+        self.assertFalse(result)
+        self.assertEqual(calls, [])
 
 
 @WINDOWS_ONLY

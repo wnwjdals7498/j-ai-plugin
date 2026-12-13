@@ -86,7 +86,11 @@ def spawn_detached(args, **kwargs):
 def kill_tree(pid, group=True, windows=None):
     """pid의 프로세스 트리를 강제로 끝낸다. 끝내기를 시도했으면 True, 시도조차 못 했으면 False(예외는 던지지 않는다).
 
-    POSIX에서 group이면 프로세스 그룹을 끊고, 아니면 그 프로세스만 끊는다.
+    POSIX에서 group이면 프로세스 그룹을 끊고, 아니면 그 프로세스만 끊는다. 다음은 신호를 보내지 않는다.
+    - pid가 1 이하(init·전체 그룹을 가리키는 값): 보내지 않고 False.
+    - pid가 호출자 자신: 보내지 않고 False.
+    - group이어도 대상의 그룹이 1 이하이거나 호출자 자신의 그룹이면 `killpg` 대신 그 pid에만 보낸다
+      (분리하지 않고 띄운 자식을 그룹째 끊으면 호출자와 그 부모 셸까지 죽는다).
     """
     windows = WINDOWS if windows is None else windows
     try:
@@ -94,10 +98,15 @@ def kill_tree(pid, group=True, windows=None):
             run(['taskkill', '/F', '/T', '/PID', str(int(pid))], capture_output=True, timeout=30)
         else:
             import signal
+            target = int(pid)
+            if target <= 1 or target == os.getpid():
+                return False
             if group:
-                os.killpg(os.getpgid(int(pid)), signal.SIGKILL)
-            else:
-                os.kill(int(pid), signal.SIGKILL)
+                pgid = os.getpgid(target)
+                if pgid > 1 and pgid != os.getpgrp():
+                    os.killpg(pgid, signal.SIGKILL)
+                    return True
+            os.kill(target, signal.SIGKILL)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
     return True
