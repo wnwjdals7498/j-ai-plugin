@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 
+import codexsupport
 import support
 from support import spawn
 from support import PLUGIN
@@ -114,9 +115,10 @@ class CodexWindowsCommandTest(unittest.TestCase):
         for shell in shells():
             with self.subTest(shell[0]):
                 result = self.run_hook(shell, 'SessionStart', PLUGIN, {'HERDR_ENV': '1', 'HFLOW_PYTHON': sys.executable})
-                self.assertEqual(result.returncode, 0, result.stderr.decode('mbcs', 'replace'))
-                self.assertIn('[herdr-flow] 이 세션은 herdr 안의 메인 세션이다', result.stdout.decode('utf-8'))
-                self.assertIn('호스트: codex', result.stdout.decode('utf-8'))
+                status, error, contexts = codexsupport.session_start(result.returncode, result.stdout)
+                self.assertEqual((status, error), ('completed', None), result.stderr.decode('mbcs', 'replace'))
+                self.assertIn('[herdr-flow] 이 세션은 herdr 안의 메인 세션이다', contexts[0])
+                self.assertIn('호스트: codex', contexts[0])
 
     def plant(self, folder, names):
         """작업 폴더에 가로채기용 파일을 심는다. 실행되면 표지를 찍고 0으로 끝난다(PreToolUse라면 차단이 풀린다)."""
