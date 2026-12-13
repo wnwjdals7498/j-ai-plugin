@@ -186,6 +186,8 @@ class RepoSummaryTest(_ViewCase):
                     "plane": {"state": "partial", "label": "일부 실패", "last_ok_at": _ago(minutes=9)},
                 },
                 "last_sync_at": _ago(minutes=3),
+                "parallel": [],
+                "warnings": [],
                 "pending": list(PENDING_1ST),
             },
         )

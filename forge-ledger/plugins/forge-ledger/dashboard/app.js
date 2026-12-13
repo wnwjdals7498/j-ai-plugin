@@ -4,7 +4,7 @@
 const REFRESH_MS = 60000;
 const LATER_TEXT = "1차에서 제공";
 const EMPTY_TEXT = "등록된 저장소 없음 — ledger sync로 등록하세요";
-const SOURCE_NAMES = { gitea: "Gitea", gitlab: "GitLab", plane: "Plane" };
+const SOURCE_NAMES = { gitea: "Gitea", gitlab: "GitLab", plane: "Plane", outline: "Outline" };
 const STATE_TONES = { ok: "good", stale: "warn", partial: "warn", failed: "bad" };
 const ALERT_STATES = ["stale", "failed"];
 

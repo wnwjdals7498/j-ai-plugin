@@ -432,7 +432,7 @@ repos:
             "FORGE_LEDGER_GITLAB_URL": "private-marker",
             "FORGE_LEDGER_GITLAB_TOKEN": secrets.token_hex(),
         }
-        self.gitea.status_queue = [401] * 4
+        self.gitea.status_queue = [401] * 5
         rc, out, err = self._cli("sync", env=env)
         self.assertEqual(rc, 2, err)
         self.assertIn(f"{bad} gitlab: failed (config)", out)
@@ -908,6 +908,8 @@ repos:
                     for kind in kinds:
                         bad = failed in (kind, "all") or (failed == "auxiliary" and kind == "pull")
                         fake.respond(paths[kind], 403 if bad else 200, {} if bad else data[kind])
+                    if failed == "all":  # 커밋 목록도 실패해야 모든 종류가 실패한 것이다
+                        fake.respond(base + "/repository/commits?per_page=50&page=1", 403, {})
                     if branch:
                         fake.respond(base + "/pipelines?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [])
                         fake.respond(paths["pull"], 403, {})
@@ -944,7 +946,7 @@ repos:
                 )
                 self.assertEqual(
                     (outcome.api_calls, len(fake.paths) - before_calls),
-                    (6, 6) if failure == "auxiliary" else (4, 4),
+                    (7, 7) if failure == "auxiliary" else (5, 5),  # 마지막 1회는 기본 브랜치 커밋 목록
                 )
                 [registered] = HubStore(state).repos()
                 if failure == "empty_project":
@@ -1246,7 +1248,7 @@ repos:
             sum(request[2].get("Authorization") == f"token {value}" for request in self.gitea.requests)
             for value in credentials
         ]
-        expected_counts = [4, 4, 4]
+        expected_counts = [5, 5, 5]
         self.assertEqual(counts_by_identity, expected_counts)
         for index, name in enumerate(("one", "two")):
             self.assertGreater(len(observed[name]), 0)
@@ -1393,7 +1395,7 @@ repos:
         self.assertEqual(load_registry(self.state_dir), [])
 
     def test_sync_failed_exit_two(self) -> None:
-        self.gitea.status_queue = [401] * 4
+        self.gitea.status_queue = [401] * 5
         code, out, err = self._cli("sync", "--repo", str(self.repo))
         self.assertEqual(code, 2, err)
         self.assertIn("o/n gitea: failed (auth)", out)

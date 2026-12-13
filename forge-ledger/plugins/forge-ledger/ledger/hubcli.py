@@ -15,7 +15,7 @@ from typing import Any, Callable, Mapping, Optional, TextIO
 from ledger.dashboard import DashboardApp, serve
 from ledger.flows import git_toplevel
 from ledger.errors import ServiceError, UnsupportedError, redact_connection_error
-from ledger.factory import connection_env, forge_credentials, make_forge, make_pm
+from ledger.factory import connection_env, forge_credentials, make_doc_hub, make_forge, make_pm
 from ledger.gitlab import InvalidGitLabUrl
 from ledger.hubstore import HubInUseError, HubStore, load_registry, save_registry
 from ledger.hubsync import (
@@ -39,14 +39,14 @@ from ledger.hubsync import (
     sync_lock,
     sync_paths,
 )
-from ledger.hubview import render_text, summary
+from ledger.hubview import render_text, render_trace, summary, trace
 from ledger.locations import path_key
 from ledger.logcli import make_worklog_store
 from ledger.ratelimit import bucket_name, default_state_dir
 from ledger.profiles import load_profiles
 from ledger.settings import RepoSettings
 
-HUB_COMMANDS = ("sync", "status", "dashboard")
+HUB_COMMANDS = ("sync", "status", "dashboard", "trace")
 
 _BUSY_TEXT = "다른 대조가 진행 중입니다"
 _DASHBOARD_DIR = Path(__file__).resolve().parent.parent / "dashboard"
@@ -64,8 +64,21 @@ def _utc_now() -> datetime:
 def add_hub_parsers(sub: argparse._SubParsersAction[Any], repo_parent: argparse.ArgumentParser) -> None:
     sync = sub.add_parser("sync", parents=[repo_parent], help="Gitea·Plane 상태를 허브에 대조")
     sync.add_argument("--quiet", action="store_true", help="표준 출력 없이 실행")
+    sync.add_argument(
+        "--full-commits",
+        action="store_true",
+        dest="full_commits",
+        help="직전 수집 지점을 무시하고 커밋과 작업 상세를 처음부터 다시 읽음(복원)",
+    )
     status = sub.add_parser("status", parents=[repo_parent], help="허브에 모은 요약 출력")
     status.add_argument("--json", action="store_true", dest="as_json", help="JSON 형식으로 출력")
+    trace_parser = sub.add_parser(
+        "trace",
+        parents=[repo_parent],
+        help="작업 코드·문서 urlId·커밋 sha로 연결된 항목을 허브 DB에서 조회(네트워크 없음)",
+    )
+    trace_parser.add_argument("target", help="작업 코드(PROJ-12), 문서 urlId, 커밋 sha(7자 이상)")
+    trace_parser.add_argument("--json", action="store_true", dest="as_json", help="JSON 형식으로 출력")
     dashboard = sub.add_parser("dashboard", help="로컬 대시보드(S1) 실행")
     dashboard.add_argument("--bind", help="열 주소(기본 FORGE_LEDGER_DASHBOARD_BIND, 없으면 127.0.0.1)")
     dashboard.add_argument("--port", type=int, default=0, help="포트(기본 0은 빈 포트)")
@@ -87,7 +100,14 @@ def _outcome_line(outcome: SyncOutcome) -> str:
 
 
 def _sync(
-    store: HubStore, paths: list[str], env: Mapping[str, str], now: _Now, err: TextIO, *, explicit: bool = False
+    store: HubStore,
+    paths: list[str],
+    env: Mapping[str, str],
+    now: _Now,
+    err: TextIO,
+    *,
+    explicit: bool = False,
+    full_commits: bool = False,
 ) -> list[SyncOutcome]:
     cache: dict[tuple[str, str, str, str], Any] = {}
 
@@ -108,6 +128,19 @@ def _sync(
             cache[pm_key] = make_pm("plane" if settings.profile == "default" else settings, env, workspace)
         return (*cache[forge_key], *cache[pm_key])
 
+    def docs_for(settings: RepoSettings) -> Any:
+        docs_env = connection_env(settings.docs_conn, env)
+        docs_url = docs_env.get("FORGE_LEDGER_OUTLINE_URL", "").strip()
+        docs_key = (
+            "outline",
+            docs_url,
+            "",
+            bucket_name(docs_url, docs_env.get("FORGE_LEDGER_OUTLINE_TOKEN", "").strip()),
+        )
+        if docs_key not in cache:
+            cache[docs_key] = make_doc_hub(settings, env)
+        return cache[docs_key]
+
     outcomes = sync_paths(
         store,
         paths,
@@ -118,6 +151,8 @@ def _sync(
         env=env,
         adapters_for=adapters_for,
         explicit=explicit,
+        docs_for=docs_for,
+        full_commits=full_commits,
     )
     pm = make_worklog_store(env)
     if pm is not None:
@@ -200,7 +235,7 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
         if target is not None and ref is None:
             paths = [path for path in paths if path_key(path) != path_key(str(target))]
             outcomes.append(missing_outcome or path_failure(str(target), now, json_logger(err)))
-        outcomes.extend(_sync(store, paths, env, now, err, explicit=bool(args.repo)))
+        outcomes.extend(_sync(store, paths, env, now, err, explicit=bool(args.repo), full_commits=args.full_commits))
     say("\n".join(map(_outcome_line, outcomes)) if outcomes else render_text({"repos": []}))
     failed = [outcome for outcome in outcomes if outcome.result == "failed"]
     if any(outcome.error_kind != "config" for outcome in failed):
@@ -211,6 +246,37 @@ def _run_sync(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: 
 def _run_status(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: TextIO) -> None:
     data = summary(HubStore(default_state_dir(env)), now())
     print(json.dumps(data, ensure_ascii=False) if args.as_json else render_text(data), file=out)
+
+
+def _trace_repos(store: HubStore, repo_arg: Optional[str]) -> list[Any]:
+    """조회할 저장소. 현재 폴더(또는 `--repo`)가 허브에 등록돼 있으면 그 저장소만, 아니면 등록된 전체다."""
+    try:
+        target = _register_target(repo_arg)
+    except Exception:  # git 저장소가 아니면 전체에서 찾는다
+        target = None
+    repo = None if target is None else store.find_repo_by_path(str(target))
+    return [repo] if repo is not None else store.repos()
+
+
+def _run_trace(args: argparse.Namespace, env: Mapping[str, str], out: TextIO, err: TextIO) -> int:
+    """DB만 읽는다. 서버를 부르지 않고 설정·토큰도 읽지 않는다."""
+    store = HubStore(default_state_dir(env))
+    repos = _trace_repos(store, args.repo)
+    if not repos:
+        print(render_text({"repos": []}), file=err)
+        return 1
+    results = [(repo, row) for repo in repos for row in trace(store, repo, args.target)]
+    if args.as_json:
+        print(
+            json.dumps([{"repo": f"{repo.owner}/{repo.name}", **row} for repo, row in results], ensure_ascii=False),
+            file=out,
+        )
+    elif results:
+        print("\n\n".join(render_trace(f"{repo.owner}/{repo.name}", row) for repo, row in results), file=out)
+    if not results:
+        print(f"연결된 항목 없음: {args.target} (ledger sync로 허브를 갱신해 보세요)", file=err)
+        return 1
+    return 0
 
 
 def _run_dashboard(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out: TextIO, err: TextIO) -> int:
@@ -260,6 +326,8 @@ def run_hub(
             return 0
         if args.command == "dashboard":
             return _run_dashboard(args, env, now, out, err)
+        if args.command == "trace":
+            return _run_trace(args, env, out, err)
         print("지원하지 않는 명령", file=err)
         return 1
     except UnsupportedError as exc:
