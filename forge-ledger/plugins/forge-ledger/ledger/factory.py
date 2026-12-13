@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional, Union
 
-from ledger.adapters import DocWatch, ForgeAdapter, PmAdapter
+from ledger.adapters import DocDetail, DocHubSource, DocSummary, DocWatch, ForgeAdapter, PmAdapter
 from ledger.errors import OutlineError
 from ledger.flows import SecretFound
 from ledger.gitea import GiteaClient, GiteaSettings
@@ -91,6 +91,43 @@ class OutlineDocWatch:
         # `ledger doc stamp`가 남기는 `[반영] <커밋 7자> <작업 코드> (<urlId>@<rev>)` 줄과 같은 머리말이다.
         head = f"[반영] {commit.strip().lower()[:7]} {work_code} ("
         return any(c.text.strip().startswith(head) for c in self._client.list_comments(self._doc(doc_id).id))
+
+
+class OutlineDocHub:
+    """허브가 Outline 컬렉션의 문서 메타데이터를 읽는 어댑터(읽기 전용). 호출 수는 `calls`로 센다."""
+
+    def __init__(self, client: OutlineClient) -> None:
+        self._client = client
+        self.calls = 0
+
+    def find_collection(self, name_or_id: str) -> tuple[str, str]:
+        try:
+            return self._client.find_collection(name_or_id)
+        finally:
+            self.calls = self._client.calls
+
+    def list_documents(self, collection_id: str) -> list[DocSummary]:
+        try:
+            docs = self._client.list_documents(collection_id)
+        finally:
+            self.calls = self._client.calls
+        return [DocSummary(d.url_id, d.id, d.title, d.revision, d.updated_at) for d in docs]
+
+    def get_document(self, doc_id: str) -> DocDetail:
+        try:
+            doc = self._client.get_document(doc_id)
+        finally:
+            self.calls = self._client.calls
+        return DocDetail(doc.url_id, doc.id, doc.title, doc.revision, doc.updated_at, doc.text)
+
+
+def make_doc_hub(settings: RepoSettings, env: Mapping[str, str]) -> tuple[Optional[DocHubSource], str]:
+    """허브의 문서 수집기와 서버 주소. 주소나 키가 없으면 `(None, 주소)`다."""
+    conn_env = connection_env(settings.docs_conn, env)
+    url = conn_env.get("FORGE_LEDGER_OUTLINE_URL", "").strip()
+    if not url or not conn_env.get("FORGE_LEDGER_OUTLINE_TOKEN", "").strip():
+        return None, url
+    return OutlineDocHub(make_outline_client(settings, env)), url
 
 
 def make_doc_watch(settings: RepoSettings, env: Mapping[str, str]) -> Optional[DocWatch]:

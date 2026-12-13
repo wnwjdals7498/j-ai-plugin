@@ -16,7 +16,7 @@ from ledger import filelock, oscompat, privacy
 from ledger.locations import path_key
 
 WORKSPACE_REPO_ID = 0
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DB_NAME = "hub.sqlite3"
 REGISTRY_NAME = "hub-repos.json"
 LOCK_NAME = "hub-sync.lock"
@@ -68,8 +68,25 @@ _SCHEMA = (
         finished_at TEXT,
         result TEXT NOT NULL DEFAULT '',
         api_calls INTEGER NOT NULL DEFAULT 0,
-        error_kind TEXT NOT NULL DEFAULT ''
+        error_kind TEXT NOT NULL DEFAULT '',
+        truncated INTEGER NOT NULL DEFAULT 0,
+        cursor TEXT NOT NULL DEFAULT ''
     )""",
+    # 작업·커밋·문서 사이의 관계. 원본은 Git 커밋(트레일러)·Plane(`[문서]` 댓글·관계·본문 `차단:` 줄)이다.
+    # kind: implements(커밋→작업)·for_doc(커밋→문서)·work_doc(작업→고정 문서)·blocks(선행 작업→후행 작업)
+    """CREATE TABLE link (
+        repo_id INTEGER NOT NULL REFERENCES repo(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        from_kind TEXT NOT NULL,
+        from_key TEXT NOT NULL,
+        to_kind TEXT NOT NULL,
+        to_key TEXT NOT NULL,
+        source TEXT NOT NULL,
+        extra TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (repo_id, kind, from_kind, from_key, to_kind, to_key, source)
+    )""",
+    "CREATE INDEX idx_link_to ON link(repo_id, to_kind, to_key)",
+    "CREATE INDEX idx_link_from ON link(repo_id, from_kind, from_key)",
 )
 
 
@@ -112,6 +129,19 @@ class RunRow:
     result: str
     api_calls: int
     error_kind: str
+    truncated: bool = False  # 상한에 닿아 일부를 읽지 못했다
+    cursor: str = ""  # 이어서 수집할 지점(forge는 마지막으로 읽은 최신 커밋, tracker는 처음 남은 작업)
+
+
+@dataclass(frozen=True)
+class LinkRow:
+    kind: str
+    from_kind: str
+    from_key: str
+    to_kind: str
+    to_key: str
+    source: str
+    extra: str = ""
 
 
 class HubInUseError(sqlite3.OperationalError):
@@ -315,6 +345,8 @@ class HubStore:
                 "DELETE FROM sync_run WHERE repo_id = ? AND source_id IN (SELECT id FROM source WHERE kind = 'forge')",
                 (repo_id,),
             )
+            # 커밋 엔터티가 지워지므로 그 커밋의 트레일러 관계도 함께 지운다.
+            conn.execute("DELETE FROM link WHERE repo_id = ? AND source = 'commit_trailer'", (repo_id,))
             conn.execute(
                 "UPDATE repo SET forge = ?, owner = ?, name = ?, default_branch = '', html_url = '' WHERE id = ?",
                 (new_forge, ref_owner, ref_name, repo_id),
@@ -351,11 +383,22 @@ class HubStore:
                 raise RuntimeError("허브 저장소 쓰기 실패")
             return cursor.lastrowid
 
-    def finish_run(self, run_id: int, result: str, api_calls: int, error_kind: str, now: str) -> None:
+    def finish_run(
+        self,
+        run_id: int,
+        result: str,
+        api_calls: int,
+        error_kind: str,
+        now: str,
+        *,
+        truncated: bool = False,
+        cursor: str = "",
+    ) -> None:
         with self._write() as conn:
             conn.execute(
-                "UPDATE sync_run SET result = ?, api_calls = ?, error_kind = ?, finished_at = ? WHERE id = ?",
-                (result, api_calls, error_kind, now, run_id),
+                "UPDATE sync_run SET result = ?, api_calls = ?, error_kind = ?, finished_at = ?, "
+                "truncated = ?, cursor = ? WHERE id = ?",
+                (result, api_calls, error_kind, now, int(truncated), cursor, run_id),
             )
 
     def apply_kind(
@@ -413,6 +456,135 @@ class HubStore:
                     "UPDATE entity SET state = 'closed', updated_at = ? WHERE id = ?",
                     [(now, found["id"]) for found in open_rows if found["ext_key"] not in seen],
                 )
+
+    def replace_links(
+        self,
+        repo_id: int,
+        source: str,
+        links: Sequence[LinkRow],
+        *,
+        column: str = "",
+        keys: Sequence[str] = (),
+    ) -> None:
+        """한 원본(source)의 관계를 한 트랜잭션으로 바꾼다.
+
+        `column`이 비어 있으면 이 저장소·원본의 관계를 모두 지우고 다시 넣는다. `from_key`·`to_key`를 주면 그 열이
+        `keys`에 있는 관계만 지우고 다시 넣는다(바뀐 작업만 다시 읽은 때).
+        """
+        if column not in ("", "from_key", "to_key"):
+            raise ValueError(f"지원하지 않는 열: {column}")
+        with self._write() as conn:
+            if not column:
+                conn.execute("DELETE FROM link WHERE repo_id = ? AND source = ?", (repo_id, source))
+            elif column == "from_key":
+                conn.executemany(
+                    "DELETE FROM link WHERE repo_id = ? AND source = ? AND from_key = ?",
+                    [(repo_id, source, key) for key in keys],
+                )
+            else:
+                conn.executemany(
+                    "DELETE FROM link WHERE repo_id = ? AND source = ? AND to_key = ?",
+                    [(repo_id, source, key) for key in keys],
+                )
+            self._insert_links(conn, repo_id, links)
+
+    def prune_links(self, repo_id: int, source: str, column: str, keep: set[str]) -> None:
+        """`column`(`from_key`·`to_key`) 값이 `keep`에 없는 이 원본의 관계를 지운다(사라진 작업의 관계 정리)."""
+        if column not in ("from_key", "to_key"):
+            raise ValueError(f"지원하지 않는 열: {column}")
+        with self._write() as conn:
+            if column == "from_key":
+                found = conn.execute(
+                    "SELECT DISTINCT from_key AS key FROM link WHERE repo_id = ? AND source = ?", (repo_id, source)
+                ).fetchall()
+                conn.executemany(
+                    "DELETE FROM link WHERE repo_id = ? AND source = ? AND from_key = ?",
+                    [(repo_id, source, row["key"]) for row in found if row["key"] not in keep],
+                )
+            else:
+                found = conn.execute(
+                    "SELECT DISTINCT to_key AS key FROM link WHERE repo_id = ? AND source = ?", (repo_id, source)
+                ).fetchall()
+                conn.executemany(
+                    "DELETE FROM link WHERE repo_id = ? AND source = ? AND to_key = ?",
+                    [(repo_id, source, row["key"]) for row in found if row["key"] not in keep],
+                )
+
+    def add_links(self, repo_id: int, links: Sequence[LinkRow]) -> None:
+        """이미 있는 관계는 그대로 두고 없는 것만 더한다(커밋은 바뀌지 않으므로 트레일러 관계는 쌓기만 한다)."""
+        with self._write() as conn:
+            self._insert_links(conn, repo_id, links)
+
+    @staticmethod
+    def _insert_links(conn: sqlite3.Connection, repo_id: int, links: Sequence[LinkRow]) -> None:
+        conn.executemany(
+            "INSERT OR REPLACE INTO link (repo_id, kind, from_kind, from_key, to_kind, to_key, source, extra) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (repo_id, link.kind, link.from_kind, link.from_key, link.to_kind, link.to_key, link.source, link.extra)
+                for link in links
+            ],
+        )
+
+    def links(
+        self,
+        repo_id: int,
+        *,
+        kind: Optional[str] = None,
+        from_kind: Optional[str] = None,
+        from_key: Optional[str] = None,
+        to_kind: Optional[str] = None,
+        to_key: Optional[str] = None,
+    ) -> list[LinkRow]:
+        """조건에 맞는 관계. 정렬이 정해져 있어 같은 내용이면 같은 순서다."""
+        # 값이 None이면 그 조건은 건너뛴다(`? IS NULL OR 열 = ?`). 열 이름을 문자열로 이어 붙이지 않는다.
+        with _open(self.path) as conn:
+            rows = conn.execute(
+                """SELECT kind, from_kind, from_key, to_kind, to_key, source, extra FROM link
+                WHERE repo_id = ?
+                  AND (? IS NULL OR kind = ?) AND (? IS NULL OR from_kind = ?) AND (? IS NULL OR from_key = ?)
+                  AND (? IS NULL OR to_kind = ?) AND (? IS NULL OR to_key = ?)
+                ORDER BY kind, from_kind, from_key, to_kind, to_key, source""",
+                (
+                    repo_id,
+                    kind,
+                    kind,
+                    from_kind,
+                    from_kind,
+                    from_key,
+                    from_key,
+                    to_kind,
+                    to_kind,
+                    to_key,
+                    to_key,
+                ),
+            ).fetchall()
+        return [
+            LinkRow(
+                row["kind"],
+                row["from_kind"],
+                row["from_key"],
+                row["to_kind"],
+                row["to_key"],
+                row["source"],
+                row["extra"],
+            )
+            for row in rows
+        ]
+
+    def find_entities(self, repo_id: int, kind: str, key_prefix: str = "") -> list[EntityView]:
+        """`ext_key`가 `key_prefix`로 시작하는 엔터티(모든 상태). 접두어가 비면 전부다."""
+        escaped = key_prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        with _open(self.path) as conn:
+            rows = conn.execute(
+                """SELECT e.ext_key, e.state, e.attrs, p.ext_key AS parent_ext_key
+                FROM entity AS e LEFT JOIN entity AS p ON p.id = e.parent_id
+                WHERE e.repo_id = ? AND e.kind = ? AND e.ext_key LIKE ? ESCAPE '\\' ORDER BY e.ext_key""",
+                (repo_id, kind, escaped + "%"),
+            ).fetchall()
+        return [
+            EntityView(row["ext_key"], row["state"], json.loads(row["attrs"]), row["parent_ext_key"]) for row in rows
+        ]
 
     def retire_worklog(self, source_id: int, seen: set[str], months: set[str], now: str) -> int:
         """조회한 달에서 사라진 기록만 삭제 상태로 바꾼다."""
@@ -487,6 +659,8 @@ class HubStore:
             result=row["result"],
             api_calls=row["api_calls"],
             error_kind=row["error_kind"],
+            truncated=bool(row["truncated"]),
+            cursor=row["cursor"],
         )
 
 

@@ -9,7 +9,7 @@ import re
 import socket
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Optional, Union, cast
+from typing import Mapping, Optional, Union, cast
 
 from ledger.adapters import (
     ActiveItem,
@@ -531,12 +531,13 @@ def render_next(
     *,
     limit: int = 1500,
     docs: Optional[DocWatch] = None,
+    doc_titles: Optional[Mapping[str, str]] = None,
 ) -> str:
     """점유와 착수 가능 항목, 최근 결정과 사실을 제한된 길이로 표시한다.
 
     착수 가능 항목은 우선순위(urgent → low → none) 순이다. 선행은 본문 `차단:` 줄로 먼저 거르고, 남은 위쪽
     `RELATION_LOOKUPS`건만 관계 API로 다시 확인한다(항목마다 서버를 1회 부른다). 점유 중인 항목에 고정된 문서가
-    있으면 `docs`로 본문 변경(D8)을 알린다.
+    있으면 `docs`로 본문 변경(D8)을 알리고, `doc_titles`(허브 DB의 문서 제목)가 있으면 제목을 곁들인다.
     """
     sections: list[list[str]] = [[], [], [], []]
     active_items = t.list_active_items(project)
@@ -560,8 +561,10 @@ def render_next(
         pins = _pins(comments)
         if pins:
             changed, failed = _changed_docs(docs, pins) if docs is not None else ({}, [])
+            titles = doc_titles or {}
             shown = ", ".join(
                 f"{pin.url_id}@{pin.revision}"
+                + (f" {titles[pin.url_id]}" if titles.get(pin.url_id) else "")
                 + (f"(변경됨 → @{changed[pin.url_id]})" if pin.url_id in changed else "")
                 + ("(확인 실패)" if pin.url_id in failed else "")
                 for pin in pins

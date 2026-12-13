@@ -13,7 +13,7 @@ from ledger.adapters import DocWatch, WorkTracker
 from ledger.check import CheckReport, run_check
 from ledger.doccli import add_doc_parser, run_doc
 from ledger.errors import ConflictError, ServiceError, UnsupportedError, redact_connection_error
-from ledger.hubcli import HUB_COMMANDS, add_hub_parsers, run_hub
+from ledger.hubcli import HUB_COMMANDS, add_hub_parsers, hub_doc_titles, run_hub
 from ledger.locations import native_path
 from ledger.logcli import add_log_parser, run_log
 from ledger.migrate_apply import load_checked, run_apply, run_preview
@@ -461,6 +461,7 @@ def main(
                     make_record_store(settings),
                     datetime.now(timezone.utc),
                     docs=_doc_watch(settings, effective_env),
+                    doc_titles=hub_doc_titles(repo.root, effective_env),
                 )
             )
             return 0

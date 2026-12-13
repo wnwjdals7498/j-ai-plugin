@@ -432,7 +432,7 @@ repos:
             "FORGE_LEDGER_GITLAB_URL": "private-marker",
             "FORGE_LEDGER_GITLAB_TOKEN": secrets.token_hex(),
         }
-        self.gitea.status_queue = [401] * 4
+        self.gitea.status_queue = [401] * 5
         rc, out, err = self._cli("sync", env=env)
         self.assertEqual(rc, 2, err)
         self.assertIn(f"{bad} gitlab: failed (config)", out)
@@ -908,6 +908,8 @@ repos:
                     for kind in kinds:
                         bad = failed in (kind, "all") or (failed == "auxiliary" and kind == "pull")
                         fake.respond(paths[kind], 403 if bad else 200, {} if bad else data[kind])
+                    if failed == "all":  # 커밋 목록도 실패해야 모든 종류가 실패한 것이다
+                        fake.respond(base + "/repository/commits?per_page=50&page=1", 403, {})
                     if branch:
                         fake.respond(base + "/pipelines?scope=tags&order_by=id&sort=desc&page=1&per_page=100", 200, [])
                         fake.respond(paths["pull"], 403, {})
@@ -944,7 +946,7 @@ repos:
                 )
                 self.assertEqual(
                     (outcome.api_calls, len(fake.paths) - before_calls),
-                    (6, 6) if failure == "auxiliary" else (4, 4),
+                    (7, 7) if failure == "auxiliary" else (5, 5),  # 마지막 1회는 기본 브랜치 커밋 목록
                 )
                 [registered] = HubStore(state).repos()
                 if failure == "empty_project":
@@ -1246,7 +1248,7 @@ repos:
             sum(request[2].get("Authorization") == f"token {value}" for request in self.gitea.requests)
             for value in credentials
         ]
-        expected_counts = [4, 4, 4]
+        expected_counts = [5, 5, 5]
         self.assertEqual(counts_by_identity, expected_counts)
         for index, name in enumerate(("one", "two")):
             self.assertGreater(len(observed[name]), 0)
@@ -1393,7 +1395,7 @@ repos:
         self.assertEqual(load_registry(self.state_dir), [])
 
     def test_sync_failed_exit_two(self) -> None:
-        self.gitea.status_queue = [401] * 4
+        self.gitea.status_queue = [401] * 5
         code, out, err = self._cli("sync", "--repo", str(self.repo))
         self.assertEqual(code, 2, err)
         self.assertIn("o/n gitea: failed (auth)", out)
@@ -1403,6 +1405,41 @@ repos:
         self.assertNotIn(self.gitea.base_url, err)
         self.assertNotIn(self.gitea_token, err)
         self.assertEqual(self._status()["o/n"]["sources"]["gitea"]["state"], "failed")
+
+    def _commit_requests(self, since: int) -> int:
+        return sum("/commits" in path for _, path, _ in self.gitea.requests[since:])
+
+    def test_sync_full_commits_rereads_history_and_trace_needs_no_server(self) -> None:
+        sha = "ab" * 20
+        self.gitea.commits = [
+            {
+                "sha": f"{n:040x}" if n != 60 else sha,
+                "html_url": "",
+                "commit": {
+                    "message": "feat: 커밋" + ("\n\nWork: HUB-7" if n == 60 else ""),
+                    "author": {"name": "작성자", "date": "2026-11-20T09:00:00+09:00"},
+                },
+                "parents": [],
+            }
+            for n in range(60, 0, -1)
+        ]
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
+        before = len(self.gitea.requests)
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo))[0], 0)
+        self.assertEqual(self._commit_requests(before), 1)  # 평시는 직전 커밋을 만나 첫 쪽에서 멈춘다
+        before = len(self.gitea.requests)
+        self.assertEqual(self._cli("sync", "--repo", str(self.repo), "--full-commits")[0], 0)
+        self.assertEqual(self._commit_requests(before), 2)  # 처음부터 끝까지 다시 읽는다(50건 쪽 2개)
+        before = len(self.gitea.requests)
+        code, out, err = self._cli("trace", "HUB-7", "--repo", str(self.repo))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("작업 HUB-7", out)
+        self.assertIn(f"{sha[:7]} feat: 커밋", out)
+        self.assertEqual(len(self.gitea.requests), before)  # trace는 서버를 부르지 않는다
+        code, out, err = self._cli("trace", "HUB-99", "--repo", str(self.repo))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("연결된 항목 없음", err)
+        self.assertEqual(len(self.gitea.requests), before)
 
     def test_sync_unresolvable_remote_exit_one(self) -> None:
         broken = self._git_repo("broken", "https://host/only")
