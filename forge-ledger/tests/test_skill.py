@@ -97,7 +97,7 @@ class SkillTest(unittest.TestCase):
         plugin_version = json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
         marketplace = json.loads((ROOT.parent / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
         marketplace_plugin_version = next(p["version"] for p in marketplace["plugins"] if p["name"] == "forge-ledger")
-        self.assertEqual(plugin_version, "0.4.0")
+        self.assertEqual(plugin_version, "0.4.1")
         self.assertEqual(marketplace_plugin_version, plugin_version)
         guide = (PLUGIN / "docs/profiles.md").read_text(encoding="utf-8")
         self.assertIn("ledger profile show", guide)
@@ -221,15 +221,8 @@ class SkillTest(unittest.TestCase):
         self.assertIn("ledger-migrate", text)
         self.assertEqual(find_secrets(text), [])
 
-    def test_mcp_config_uses_user_config(self) -> None:
-        mcp = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))
-        s = json.dumps(mcp)
-        for k in (
-            "${user_config.plane_mcp_url}",
-            "Bearer ${user_config.plane_api_key}",
-            "${user_config.plane_workspace}",
-        ):
-            self.assertIn(k, s)
+    def test_no_default_mcp_registration(self) -> None:
+        self.assertFalse((PLUGIN / ".mcp.json").exists())
 
     def test_commands_and_references_exist(self) -> None:
         for rel in ("references/flows.md", "references/gates.md", "references/review-prompt.md"):
@@ -262,7 +255,6 @@ class SkillTest(unittest.TestCase):
             SKILL / "references/review-prompt.md",
             COMMANDS / "plan.md",
             COMMANDS / "decide.md",
-            PLUGIN / ".mcp.json",
         ]
         for path in paths:
             text = path.read_text(encoding="utf-8")

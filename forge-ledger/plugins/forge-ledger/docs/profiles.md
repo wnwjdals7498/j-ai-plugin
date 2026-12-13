@@ -55,6 +55,27 @@ sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.p
 
 메모리 저장소를 등록하려면 위 예시처럼 프로필 파일의 `repos` 항목을 직접 작성하세요. GitLab 연결은 [GitLab 안내](gitlab.md)를 따르세요. Linear 연결이 필요한 명령은 아직 지원하지 않으며 종료 코드 5를 반환합니다. 설정 오류는 종료 코드 1을 반환합니다.
 
+## Plane MCP(선택)
+
+Plane MCP(Claude가 `mcp__plane__*` 도구로 Plane을 직접 읽고 쓰는 연결)는 선택 기능입니다. 플러그인이 자동으로 등록하지 않으므로 쓰려면 직접 등록합니다. 등록하지 않아도 `ledger` 명령·훅·대시보드는 Plane API를 직접 호출하므로 그대로 동작합니다. 영향을 받는 것은 Claude가 `mcp__plane__*` 도구로 Plane을 조작하는 일뿐입니다.
+
+설치 옵션 `plane_mcp_url`은 플러그인이 MCP를 등록하는 데 쓰이지 않습니다. 직접 등록한 주소를 적어 두는 곳이며, 비어 있으면 SessionStart가 세션마다 한 줄 경고를 냅니다(네트워크 호출 없음). 그래서 두 가지에 주의하세요.
+
+- 옵션만 채우고 아래 명령으로 등록하지 않으면 경고만 사라지고 `mcp__plane__*` 도구는 생기지 않습니다.
+- 이미 `claude mcp add`로 등록했다면 옵션에도 같은 주소를 적으세요. 경고가 사라집니다. MCP를 쓰지 않는다면 경고는 무시해도 됩니다.
+
+옵션에는 `https://<PLANE_HOST>/http/api-key/mcp`처럼 `/http/api-key/mcp`로 끝나는 주소를 적습니다.
+
+등록 명령(한 줄이라 bash·PowerShell 모두 그대로 붙여 넣을 수 있습니다. 자리표시를 실제 값으로 바꾸세요):
+
+```text
+claude mcp add --transport http --scope user plane "<PLANE_MCP_URL>" --header "Authorization: Bearer <PLANE_API_KEY>" --header "X-Workspace-slug: <PLANE_WORKSPACE>"
+```
+
+서버 이름은 `plane`으로 두세요. 비밀값 검사 훅이 서버 이름에 `plane`이 든 MCP 입력을 기본으로 검사합니다. 키가 셸 기록에 남는 점에 유의하세요.
+
+**0.4.1에서 달라진 점**: 이전에는 `plane_mcp_url`을 지정하면 플러그인이 MCP를 `plugin:forge-ledger:plane`으로 자동 등록했고 도구 이름은 `mcp__plugin_forge-ledger_plane__*`였습니다. 0.4.1부터는 자동 등록이 없으므로 위 명령으로 한 번 등록해야 하고, 도구 이름은 `mcp__plane__*`가 됩니다. 값을 비워 둔 사용자는 "Invalid MCP server config" 오류 대신 위 경고만 봅니다.
+
 ## Outline 문서 연결
 
 문서를 Outline에 두려면 프로필의 `docs` 연결과 저장소의 `.ledger/ledger.yml`을 함께 설정합니다. `docs`를 적지 않으면 `plane`이며 기존 동작과 같습니다.
