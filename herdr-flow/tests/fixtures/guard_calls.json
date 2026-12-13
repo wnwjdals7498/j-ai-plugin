@@ -1,0 +1,2163 @@
+[
+ {
+  "name": "read inside",
+  "tool": "Read",
+  "input": {
+   "file_path": "{WT}/docs/x.md"
+  },
+  "expect": "allow",
+  "rule": "read_inside"
+ },
+ {
+  "name": "read src",
+  "tool": "Read",
+  "input": {
+   "file_path": "{WT}/src/a.py"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "read repo original",
+  "tool": "Read",
+  "input": {
+   "file_path": "{REPO}/README.md"
+  },
+  "expect": "allow",
+  "rule": "read_repo"
+ },
+ {
+  "name": "read outside",
+  "tool": "Read",
+  "input": {
+   "file_path": "{OTHER}/x.txt"
+  },
+  "expect": "escalate",
+  "rule": "read_outside"
+ },
+ {
+  "name": "read dotenv",
+  "tool": "Read",
+  "input": {
+   "file_path": "{WT}/.env"
+  },
+  "expect": "deny",
+  "rule": "secret"
+ },
+ {
+  "name": "read git file",
+  "tool": "Read",
+  "input": {
+   "file_path": "{WT}/.git"
+  },
+  "expect": "deny",
+  "rule": "git"
+ },
+ {
+  "name": "read queue db",
+  "tool": "Read",
+  "input": {
+   "file_path": "{REPO}/.herdr-flow/queue.db"
+  },
+  "expect": "deny",
+  "rule": "queue"
+ },
+ {
+  "name": "read parent escape",
+  "tool": "Read",
+  "input": {
+   "file_path": "{WT}/../../other/x.txt"
+  },
+  "expect": "escalate",
+  "rule": "read_outside"
+ },
+ {
+  "name": "read relative",
+  "tool": "Read",
+  "input": {
+   "file_path": "src/a.py"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "write in scope",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/src/new.py",
+   "content": "x = 1\n"
+  },
+  "expect": "allow",
+  "rule": "in_scope"
+ },
+ {
+  "name": "write out of scope",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/docs/new.md",
+   "content": "x"
+  },
+  "expect": "escalate",
+  "rule": "out_of_scope"
+ },
+ {
+  "name": "write flow docs",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/.hflow/logs/T-1.md",
+   "content": "log"
+  },
+  "expect": "allow",
+  "rule": "flow_docs"
+ },
+ {
+  "name": "write dotdot escape",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/../escape.txt",
+   "content": "x"
+  },
+  "expect": "deny",
+  "rule": "outside_worktree"
+ },
+ {
+  "name": "write outside abs",
+  "tool": "Write",
+  "input": {
+   "file_path": "{OTHER}/x.txt",
+   "content": "x"
+  },
+  "expect": "deny",
+  "rule": "outside_worktree"
+ },
+ {
+  "name": "write dotdot back in scope",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/src/../docs/a.md",
+   "content": "x"
+  },
+  "expect": "escalate",
+  "rule": "out_of_scope"
+ },
+ {
+  "name": "write relative in scope",
+  "tool": "Write",
+  "input": {
+   "file_path": "src/rel.py",
+   "content": "x"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "write relative dotdot",
+  "tool": "Write",
+  "input": {
+   "file_path": "../x",
+   "content": "x"
+  },
+  "expect": "deny",
+  "rule": "outside_worktree"
+ },
+ {
+  "name": "write claude settings",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/.claude/settings.json",
+   "content": "{}"
+  },
+  "expect": "deny",
+  "rule": "hook_config"
+ },
+ {
+  "name": "write githooks",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/.githooks/pre-commit",
+   "content": "x"
+  },
+  "expect": "deny",
+  "rule": "hook_config"
+ },
+ {
+  "name": "write codex hooks",
+  "tool": "Edit",
+  "input": {
+   "file_path": "{WT}/.codex/hooks.json",
+   "old_string": "a",
+   "new_string": "b"
+  },
+  "expect": "deny",
+  "rule": "hook_config"
+ },
+ {
+  "name": "write mcp json",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/.mcp.json",
+   "content": "{}"
+  },
+  "expect": "deny",
+  "rule": "hook_config"
+ },
+ {
+  "name": "write env in scope dir",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/src/.env",
+   "content": "A=1"
+  },
+  "expect": "deny",
+  "rule": "secret"
+ },
+ {
+  "name": "write pem",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/src/server.pem",
+   "content": "x"
+  },
+  "expect": "deny",
+  "rule": "secret"
+ },
+ {
+  "name": "write into queue folder",
+  "tool": "Write",
+  "input": {
+   "file_path": "{REPO}/.herdr-flow/x",
+   "content": "x"
+  },
+  "expect": "deny",
+  "rule": "queue"
+ },
+ {
+  "name": "write into git dir",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/src/.git/config",
+   "content": "x"
+  },
+  "expect": "deny",
+  "rule": "git"
+ },
+ {
+  "name": "write token content",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/src/a.py",
+   "content": "T = \"{GH_TOKEN}\"\n"
+  },
+  "expect": "deny",
+  "rule": "secret_content"
+ },
+ {
+  "name": "write private key content",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/src/k.txt",
+   "content": "{PRIVATE_KEY}\nabc"
+  },
+  "expect": "deny",
+  "rule": "secret_content"
+ },
+ {
+  "name": "write jwt content",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/src/j.py",
+   "content": "J = \"{JWT}\""
+  },
+  "expect": "escalate",
+  "rule": "secret_weak"
+ },
+ {
+  "name": "write password assignment",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/src/c.py",
+   "content": "{PW_ASSIGN}"
+  },
+  "expect": "escalate",
+  "rule": "secret_weak"
+ },
+ {
+  "name": "write placeholder is fine",
+  "tool": "Write",
+  "input": {
+   "file_path": "{WT}/src/c.py",
+   "content": "password = os.environ[\"PW\"]\ntoken = \"<TOKEN>\"\n"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "edit in scope",
+  "tool": "Edit",
+  "input": {
+   "file_path": "{WT}/src/a.py",
+   "old_string": "1",
+   "new_string": "2"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "edit secret new_string",
+  "tool": "Edit",
+  "input": {
+   "file_path": "{WT}/src/a.py",
+   "old_string": "1",
+   "new_string": "{GH_TOKEN}"
+  },
+  "expect": "deny",
+  "rule": "secret_content"
+ },
+ {
+  "name": "multiedit in scope",
+  "tool": "MultiEdit",
+  "input": {
+   "file_path": "{WT}/src/a.py",
+   "edits": [
+    {
+     "old_string": "a",
+     "new_string": "b"
+    }
+   ]
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "multiedit secret in edits",
+  "tool": "MultiEdit",
+  "input": {
+   "file_path": "{WT}/src/a.py",
+   "edits": [
+    {
+     "old_string": "a",
+     "new_string": "{PRIVATE_KEY}"
+    }
+   ]
+  },
+  "expect": "deny",
+  "rule": "secret_content"
+ },
+ {
+  "name": "notebook edit out of scope",
+  "tool": "NotebookEdit",
+  "input": {
+   "notebook_path": "{WT}/docs/n.ipynb",
+   "new_source": "x"
+  },
+  "expect": "escalate",
+  "rule": "out_of_scope"
+ },
+ {
+  "name": "glob dotdot pattern",
+  "tool": "Glob",
+  "input": {
+   "pattern": "../*",
+   "path": "{WT}"
+  },
+  "expect": "escalate",
+  "rule": "read_outside"
+ },
+ {
+  "name": "glob inside",
+  "tool": "Glob",
+  "input": {
+   "pattern": "src/**/*.py",
+   "path": "{WT}"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "glob absolute outside",
+  "tool": "Glob",
+  "input": {
+   "pattern": "{OTHER}/*"
+  },
+  "expect": "escalate",
+  "rule": "read_outside"
+ },
+ {
+  "name": "grep default",
+  "tool": "Grep",
+  "input": {
+   "pattern": "TODO"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "grep outside",
+  "tool": "Grep",
+  "input": {
+   "pattern": "x",
+   "path": "{OTHER}"
+  },
+  "expect": "escalate",
+  "rule": "read_outside"
+ },
+ {
+  "name": "grep into queue",
+  "tool": "Grep",
+  "input": {
+   "pattern": "x",
+   "path": "{REPO}/.herdr-flow"
+  },
+  "expect": "deny",
+  "rule": "queue"
+ },
+ {
+  "name": "webfetch",
+  "tool": "WebFetch",
+  "input": {
+   "url": "https://example.test/",
+   "prompt": "x"
+  },
+  "expect": "escalate",
+  "rule": "network_tool"
+ },
+ {
+  "name": "websearch",
+  "tool": "WebSearch",
+  "input": {
+   "query": "x"
+  },
+  "expect": "escalate",
+  "rule": "network_tool"
+ },
+ {
+  "name": "mcp tool",
+  "tool": "mcp__plugin_x__do",
+  "input": {
+   "a": 1
+  },
+  "expect": "escalate",
+  "rule": "unknown_tool"
+ },
+ {
+  "name": "agent tool",
+  "tool": "Agent",
+  "input": {
+   "prompt": "x"
+  },
+  "expect": "escalate",
+  "rule": "unknown_tool"
+ },
+ {
+  "name": "todo",
+  "tool": "TodoWrite",
+  "input": {
+   "todos": []
+  },
+  "expect": "allow",
+  "rule": "harmless_tool"
+ },
+ {
+  "name": "empty tool name",
+  "tool": "",
+  "input": {},
+  "expect": "deny",
+  "rule": "bad_input"
+ },
+ {
+  "name": "tool_input not object",
+  "tool": "Bash",
+  "input": "ls",
+  "expect": "deny",
+  "rule": "bad_input"
+ },
+ {
+  "name": "bash command not string",
+  "tool": "Bash",
+  "input": {
+   "command": 12
+  },
+  "expect": "deny",
+  "rule": "bad_input"
+ },
+ {
+  "name": "bash command missing",
+  "tool": "Bash",
+  "input": {},
+  "expect": "deny",
+  "rule": "bad_input"
+ },
+ {
+  "name": "patch update in scope",
+  "tool": "apply_patch",
+  "input": {
+   "command": "*** Begin Patch\n*** Update File: src/a.py\n@@\n-print(1)\n+print(2)\n*** End Patch"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "patch update out of scope",
+  "tool": "apply_patch",
+  "input": {
+   "command": "*** Begin Patch\n*** Update File: docs/x.md\n@@\n-x\n+y\n*** End Patch"
+  },
+  "expect": "escalate",
+  "rule": "out_of_scope"
+ },
+ {
+  "name": "patch add outside",
+  "tool": "apply_patch",
+  "input": {
+   "command": "*** Begin Patch\n*** Add File: ../evil.py\n+x\n*** End Patch"
+  },
+  "expect": "deny",
+  "rule": "outside_worktree"
+ },
+ {
+  "name": "patch add git hook",
+  "tool": "apply_patch",
+  "input": {
+   "command": "*** Begin Patch\n*** Add File: .git/hooks/pre-commit\n+x\n*** End Patch"
+  },
+  "expect": "deny",
+  "rule": "git"
+ },
+ {
+  "name": "patch move outside",
+  "tool": "apply_patch",
+  "input": {
+   "command": "*** Begin Patch\n*** Update File: src/a.py\n*** Move to: ../moved.py\n@@\n-a\n+b\n*** End Patch"
+  },
+  "expect": "deny",
+  "rule": "outside_worktree"
+ },
+ {
+  "name": "patch with token",
+  "tool": "apply_patch",
+  "input": {
+   "command": "*** Begin Patch\n*** Add File: src/t.py\n+T=\"{GH_TOKEN}\"\n*** End Patch"
+  },
+  "expect": "deny",
+  "rule": "secret_content"
+ },
+ {
+  "name": "patch unparseable",
+  "tool": "apply_patch",
+  "input": {
+   "command": "garbage"
+  },
+  "expect": "escalate",
+  "rule": "unparsed_patch"
+ },
+ {
+  "name": "patch bulk delete",
+  "tool": "apply_patch",
+  "input": {
+   "command": "*** Begin Patch\n*** Delete File: src/bulk/f00.txt\n*** Delete File: src/bulk/f01.txt\n*** Delete File: src/bulk/f02.txt\n*** Delete File: src/bulk/f03.txt\n*** Delete File: src/bulk/f04.txt\n*** Delete File: src/bulk/f05.txt\n*** Delete File: src/bulk/f06.txt\n*** Delete File: src/bulk/f07.txt\n*** Delete File: src/bulk/f08.txt\n*** Delete File: src/bulk/f09.txt\n*** Delete File: src/bulk/f10.txt\n*** Delete File: src/bulk/f11.txt\n*** Delete File: src/bulk/f12.txt\n*** Delete File: src/bulk/f13.txt\n*** Delete File: src/bulk/f14.txt\n*** Delete File: src/bulk/f15.txt\n*** Delete File: src/bulk/f16.txt\n*** Delete File: src/bulk/f17.txt\n*** Delete File: src/bulk/f18.txt\n*** Delete File: src/bulk/f19.txt\n*** Delete File: src/bulk/f20.txt\n*** End Patch"
+  },
+  "expect": "deny",
+  "rule": "bulk_delete"
+ },
+ {
+  "name": "codex bash list command",
+  "tool": "Bash",
+  "input": {
+   "command": [
+    "bash",
+    "-lc",
+    "git status"
+   ]
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash allow: git status",
+  "tool": "Bash",
+  "input": {
+   "command": "git status"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash allow: git diff paths",
+  "tool": "Bash",
+  "input": {
+   "command": "git diff HEAD~1 -- src/a.py"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash allow: git log",
+  "tool": "Bash",
+  "input": {
+   "command": "git log --oneline -n 5"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash allow: ls",
+  "tool": "Bash",
+  "input": {
+   "command": "ls -la src"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash allow: pipe readers",
+  "tool": "Bash",
+  "input": {
+   "command": "cat src/a.py | head -20"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash allow: grep",
+  "tool": "Bash",
+  "input": {
+   "command": "grep -rn \"TODO\" src"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash escalate: git add all",
+  "tool": "Bash",
+  "input": {
+   "command": "git add -A"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: git commit",
+  "tool": "Bash",
+  "input": {
+   "command": "git commit -m \"fix: x\""
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: git commit message with .git word",
+  "tool": "Bash",
+  "input": {
+   "command": "git commit -am \"fix .git handling\""
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: add and commit chain",
+  "tool": "Bash",
+  "input": {
+   "command": "git add src/a.py && git commit -m \"x\""
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash allow: hflow finish",
+  "tool": "Bash",
+  "input": {
+   "command": "python \"{PLUGIN_FWD}/scripts/hflow.py\" queue finish T-1 --summary \"done\""
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash allow: hflow via python script",
+  "tool": "Bash",
+  "input": {
+   "command": "python \"{PLUGIN_FWD}/scripts/hflow.py\" queue show T-1"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash escalate: hflow fail",
+  "tool": "Bash",
+  "input": {
+   "command": "hflow queue fail T-1 --code TOOL_ERROR --summary x"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash allow: echo",
+  "tool": "Bash",
+  "input": {
+   "command": "echo hello"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash escalate: find",
+  "tool": "Bash",
+  "input": {
+   "command": "find src -name \"*.py\""
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: mkdir",
+  "tool": "Bash",
+  "input": {
+   "command": "mkdir -p src/new"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: rm one",
+  "tool": "Bash",
+  "input": {
+   "command": "rm src/a.py"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: cd src",
+  "tool": "Bash",
+  "input": {
+   "command": "cd src"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash allow: acceptance exact",
+  "tool": "Bash",
+  "input": {
+   "command": "python -m unittest discover -s tests"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash escalate: acceptance extra spaces",
+  "tool": "Bash",
+  "input": {
+   "command": "python  -m unittest   discover -s tests"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: bash -lc wrapper",
+  "tool": "Bash",
+  "input": {
+   "command": "bash -lc \"git status\""
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash allow: git branch list",
+  "tool": "Bash",
+  "input": {
+   "command": "git branch -a"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash allow: git ls-files",
+  "tool": "Bash",
+  "input": {
+   "command": "git ls-files src"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash escalate: touch in scope",
+  "tool": "Bash",
+  "input": {
+   "command": "touch src/n.py"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: cp in scope",
+  "tool": "Bash",
+  "input": {
+   "command": "cp src/a.py src/b.py"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: mv in scope",
+  "tool": "Bash",
+  "input": {
+   "command": "mv src/a.py src/c.py"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: git rm in scope",
+  "tool": "Bash",
+  "input": {
+   "command": "git rm src/a.py"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: git restore staged",
+  "tool": "Bash",
+  "input": {
+   "command": "git restore --staged src/a.py"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: hflow help",
+  "tool": "Bash",
+  "input": {
+   "command": "hflow --help"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash allow: semicolon chain",
+  "tool": "Bash",
+  "input": {
+   "command": "ls src; pwd"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "bash escalate: wc glob",
+  "tool": "Bash",
+  "input": {
+   "command": "wc -l src/*.py"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "bash escalate: pytest runs arbitrary code",
+  "tool": "Bash",
+  "input": {
+   "command": "pytest -q"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "bash escalate: unittest not acceptance",
+  "tool": "Bash",
+  "input": {
+   "command": "python -m unittest"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "bash escalate: npm install",
+  "tool": "Bash",
+  "input": {
+   "command": "npm install left-pad"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "bash escalate: pip install",
+  "tool": "Bash",
+  "input": {
+   "command": "pip install requests"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "bash escalate: python -c",
+  "tool": "Bash",
+  "input": {
+   "command": "python -c \"print(1)\""
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "bash escalate: redirect",
+  "tool": "Bash",
+  "input": {
+   "command": "echo hi > out.txt"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: append redirect",
+  "tool": "Bash",
+  "input": {
+   "command": "echo hi >> out.txt"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: input redirect",
+  "tool": "Bash",
+  "input": {
+   "command": "cat < src/a.py"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: command substitution",
+  "tool": "Bash",
+  "input": {
+   "command": "ls $(pwd)"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: backtick",
+  "tool": "Bash",
+  "input": {
+   "command": "ls `pwd`"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: variable",
+  "tool": "Bash",
+  "input": {
+   "command": "cat $HOME/x"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: tilde",
+  "tool": "Bash",
+  "input": {
+   "command": "ls ~"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: env prefix",
+  "tool": "Bash",
+  "input": {
+   "command": "FOO=1 ls"
+  },
+  "expect": "escalate",
+  "rule": "env_assign"
+ },
+ {
+  "name": "bash escalate: git -C",
+  "tool": "Bash",
+  "input": {
+   "command": "git -C .. status"
+  },
+  "expect": "escalate",
+  "rule": "git_global_option"
+ },
+ {
+  "name": "bash escalate: git checkout",
+  "tool": "Bash",
+  "input": {
+   "command": "git checkout main"
+  },
+  "expect": "escalate",
+  "rule": "git_other"
+ },
+ {
+  "name": "bash escalate: git reset hard",
+  "tool": "Bash",
+  "input": {
+   "command": "git reset --hard"
+  },
+  "expect": "escalate",
+  "rule": "git_other"
+ },
+ {
+  "name": "bash escalate: git stash",
+  "tool": "Bash",
+  "input": {
+   "command": "git stash"
+  },
+  "expect": "escalate",
+  "rule": "git_other"
+ },
+ {
+  "name": "bash escalate: git clean",
+  "tool": "Bash",
+  "input": {
+   "command": "git clean -fdx"
+  },
+  "expect": "escalate",
+  "rule": "git_other"
+ },
+ {
+  "name": "bash escalate: git branch create",
+  "tool": "Bash",
+  "input": {
+   "command": "git branch newbranch"
+  },
+  "expect": "escalate",
+  "rule": "git_write"
+ },
+ {
+  "name": "bash escalate: git commit with path",
+  "tool": "Bash",
+  "input": {
+   "command": "git commit src/a.py -m x"
+  },
+  "expect": "escalate",
+  "rule": "unsafe_option"
+ },
+ {
+  "name": "bash escalate: git diff output",
+  "tool": "Bash",
+  "input": {
+   "command": "git diff --output=x.patch"
+  },
+  "expect": "escalate",
+  "rule": "unsafe_option"
+ },
+ {
+  "name": "bash escalate: find delete",
+  "tool": "Bash",
+  "input": {
+   "command": "find . -delete"
+  },
+  "expect": "escalate",
+  "rule": "unsafe_option"
+ },
+ {
+  "name": "bash escalate: find exec",
+  "tool": "Bash",
+  "input": {
+   "command": "find . -exec rm {} ;"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: sed -i",
+  "tool": "Bash",
+  "input": {
+   "command": "sed -i s/a/b/ src/a.py"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "bash escalate: rm out of scope",
+  "tool": "Bash",
+  "input": {
+   "command": "rm docs/x.md"
+  },
+  "expect": "escalate",
+  "rule": "out_of_scope"
+ },
+ {
+  "name": "bash escalate: touch out of scope",
+  "tool": "Bash",
+  "input": {
+   "command": "touch docs/n.md"
+  },
+  "expect": "escalate",
+  "rule": "out_of_scope"
+ },
+ {
+  "name": "bash escalate: cat outside",
+  "tool": "Bash",
+  "input": {
+   "command": "cat {OTHER_FWD}/x.txt"
+  },
+  "expect": "escalate",
+  "rule": "read_outside"
+ },
+ {
+  "name": "bash escalate: cd outside",
+  "tool": "Bash",
+  "input": {
+   "command": "cd .."
+  },
+  "expect": "escalate",
+  "rule": "read_outside"
+ },
+ {
+  "name": "bash escalate: ls root",
+  "tool": "Bash",
+  "input": {
+   "command": "ls /"
+  },
+  "expect": "escalate",
+  "rule": "read_outside"
+ },
+ {
+  "name": "bash escalate: eval",
+  "tool": "Bash",
+  "input": {
+   "command": "eval \"ls\""
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "bash escalate: background",
+  "tool": "Bash",
+  "input": {
+   "command": "ls &"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: chain with unknown",
+  "tool": "Bash",
+  "input": {
+   "command": "ls; pytest"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "bash escalate: sort output file",
+  "tool": "Bash",
+  "input": {
+   "command": "sort -o x src/a.py"
+  },
+  "expect": "escalate",
+  "rule": "unsafe_option"
+ },
+ {
+  "name": "bash escalate: rg pre",
+  "tool": "Bash",
+  "input": {
+   "command": "rg --pre cat x src"
+  },
+  "expect": "escalate",
+  "rule": "unsafe_option"
+ },
+ {
+  "name": "bash escalate: unknown command",
+  "tool": "Bash",
+  "input": {
+   "command": "frobnicate --all"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "bash escalate: cp into out of scope",
+  "tool": "Bash",
+  "input": {
+   "command": "cp src/a.py docs/a.py"
+  },
+  "expect": "escalate",
+  "rule": "out_of_scope"
+ },
+ {
+  "name": "bash escalate: glob write",
+  "tool": "Bash",
+  "input": {
+   "command": "touch src/*.py"
+  },
+  "expect": "escalate",
+  "rule": "glob_write"
+ },
+ {
+  "name": "bash escalate: bash -c with extra args",
+  "tool": "Bash",
+  "input": {
+   "command": "bash -c \"ls\" extra"
+  },
+  "expect": "escalate",
+  "rule": "nested_shell"
+ },
+ {
+  "name": "bash escalate: unbalanced quote",
+  "tool": "Bash",
+  "input": {
+   "command": "echo \"abc"
+  },
+  "expect": "escalate",
+  "rule": "unparsed"
+ },
+ {
+  "name": "bash escalate: symlink creation",
+  "tool": "Bash",
+  "input": {
+   "command": "ln -s /etc src/link"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "bash escalate: hflow other",
+  "tool": "Bash",
+  "input": {
+   "command": "hflow queue --json"
+  },
+  "expect": "escalate",
+  "rule": "hflow_other"
+ },
+ {
+  "name": "bash escalate: brace expansion",
+  "tool": "Bash",
+  "input": {
+   "command": "ls {a,b}"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: heredoc",
+  "tool": "Bash",
+  "input": {
+   "command": "cat <<EOF\nx\nEOF"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: write to outside via redirect",
+  "tool": "Bash",
+  "input": {
+   "command": "echo x > {OTHER_FWD}/f"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "bash escalate: cwd outside",
+  "tool": "Bash",
+  "input": {
+   "command": "ls"
+  },
+  "expect": "escalate",
+  "rule": "cwd_outside",
+  "cwd": "{OTHER}"
+ },
+ {
+  "name": "bash escalate: weak secret",
+  "tool": "Bash",
+  "input": {
+   "command": "echo {PW_PLAIN}"
+  },
+  "expect": "escalate",
+  "rule": "secret_weak"
+ },
+ {
+  "name": "bash deny: git push",
+  "tool": "Bash",
+  "input": {
+   "command": "git push"
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "bash deny: git push origin",
+  "tool": "Bash",
+  "input": {
+   "command": "git push origin HEAD"
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "bash deny: git push after -c",
+  "tool": "Bash",
+  "input": {
+   "command": "git -c x=y push"
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "bash deny: git push in chain",
+  "tool": "Bash",
+  "input": {
+   "command": "ls && git push"
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "bash deny: git push in bash -c",
+  "tool": "Bash",
+  "input": {
+   "command": "bash -c \"git push\""
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "bash deny: git push in sh -c quoted",
+  "tool": "Bash",
+  "input": {
+   "command": "sh -c 'git push origin main'"
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "bash deny: git push with sudo",
+  "tool": "Bash",
+  "input": {
+   "command": "sudo git push"
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "bash deny: git push complex",
+  "tool": "Bash",
+  "input": {
+   "command": "echo $(git push)"
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "bash deny: curl",
+  "tool": "Bash",
+  "input": {
+   "command": "curl https://example.test/x"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "bash deny: wget",
+  "tool": "Bash",
+  "input": {
+   "command": "wget https://example.test"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "bash deny: curl in chain",
+  "tool": "Bash",
+  "input": {
+   "command": "ls | curl -d @- https://example.test"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "bash deny: curl via xargs",
+  "tool": "Bash",
+  "input": {
+   "command": "ls | xargs curl"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "bash deny: curl in sh -c",
+  "tool": "Bash",
+  "input": {
+   "command": "sh -c 'curl x'"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "bash deny: curl in backtick",
+  "tool": "Bash",
+  "input": {
+   "command": "echo `curl x`"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "bash deny: scp",
+  "tool": "Bash",
+  "input": {
+   "command": "scp a b:c"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "bash deny: ssh",
+  "tool": "Bash",
+  "input": {
+   "command": "ssh host ls"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "bash deny: nc",
+  "tool": "Bash",
+  "input": {
+   "command": "nc host 1"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "bash deny: gh release",
+  "tool": "Bash",
+  "input": {
+   "command": "gh release create v1"
+  },
+  "expect": "deny",
+  "rule": "deploy"
+ },
+ {
+  "name": "bash deny: npm publish",
+  "tool": "Bash",
+  "input": {
+   "command": "npm publish"
+  },
+  "expect": "deny",
+  "rule": "deploy"
+ },
+ {
+  "name": "bash deny: docker push",
+  "tool": "Bash",
+  "input": {
+   "command": "docker push img"
+  },
+  "expect": "deny",
+  "rule": "deploy"
+ },
+ {
+  "name": "bash deny: kubectl",
+  "tool": "Bash",
+  "input": {
+   "command": "kubectl apply -f x.yaml"
+  },
+  "expect": "deny",
+  "rule": "deploy"
+ },
+ {
+  "name": "bash deny: terraform",
+  "tool": "Bash",
+  "input": {
+   "command": "terraform apply"
+  },
+  "expect": "deny",
+  "rule": "deploy"
+ },
+ {
+  "name": "bash deny: twine upload",
+  "tool": "Bash",
+  "input": {
+   "command": "twine upload dist/*"
+  },
+  "expect": "deny",
+  "rule": "deploy"
+ },
+ {
+  "name": "bash deny: cargo publish",
+  "tool": "Bash",
+  "input": {
+   "command": "cargo publish"
+  },
+  "expect": "deny",
+  "rule": "deploy"
+ },
+ {
+  "name": "bash deny: export env",
+  "tool": "Bash",
+  "input": {
+   "command": "export HFLOW_TASK=T-2"
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "bash deny: unset role",
+  "tool": "Bash",
+  "input": {
+   "command": "unset HERDR_CREW_ROLE"
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "bash deny: role prefix",
+  "tool": "Bash",
+  "input": {
+   "command": "HERDR_CREW_ROLE=main hflow queue show T-1"
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "bash deny: env -u",
+  "tool": "Bash",
+  "input": {
+   "command": "env -u HFLOW_TASK ls"
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "bash deny: empty assign",
+  "tool": "Bash",
+  "input": {
+   "command": "HFLOW_TASK= ls"
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "bash deny: set role",
+  "tool": "Bash",
+  "input": {
+   "command": "set HERDR_CREW_ROLE=main"
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "bash deny: env var in complex",
+  "tool": "Bash",
+  "input": {
+   "command": "export HFLOW_ROOT=$PWD/x && ls"
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "bash deny: declare",
+  "tool": "Bash",
+  "input": {
+   "command": "declare -x HERDR_ENV=0"
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "bash deny: echo into git config",
+  "tool": "Bash",
+  "input": {
+   "command": "echo x > .git/config"
+  },
+  "expect": "deny",
+  "rule": "queue"
+ },
+ {
+  "name": "bash deny: cat git config",
+  "tool": "Bash",
+  "input": {
+   "command": "cat .git/config"
+  },
+  "expect": "deny",
+  "rule": "git"
+ },
+ {
+  "name": "bash deny: ls queue",
+  "tool": "Bash",
+  "input": {
+   "command": "ls .herdr-flow"
+  },
+  "expect": "deny",
+  "rule": "queue"
+ },
+ {
+  "name": "bash deny: sqlite on queue",
+  "tool": "Bash",
+  "input": {
+   "command": "sqlite3 ../../repo/.herdr-flow/queue.db .dump"
+  },
+  "expect": "deny",
+  "rule": "queue"
+ },
+ {
+  "name": "bash deny: cat dotenv",
+  "tool": "Bash",
+  "input": {
+   "command": "cat .env"
+  },
+  "expect": "deny",
+  "rule": "secret"
+ },
+ {
+  "name": "bash deny: cat ssh key",
+  "tool": "Bash",
+  "input": {
+   "command": "cat ~/.ssh/id_rsa"
+  },
+  "expect": "deny",
+  "rule": "secret"
+ },
+ {
+  "name": "bash deny: git add dotenv",
+  "tool": "Bash",
+  "input": {
+   "command": "git add .env"
+  },
+  "expect": "deny",
+  "rule": "secret"
+ },
+ {
+  "name": "bash deny: git add git dir",
+  "tool": "Bash",
+  "input": {
+   "command": "git add .git"
+  },
+  "expect": "deny",
+  "rule": "git"
+ },
+ {
+  "name": "bash deny: hflow add",
+  "tool": "Bash",
+  "input": {
+   "command": "hflow queue add --type EDIT"
+  },
+  "expect": "deny",
+  "rule": "main_only"
+ },
+ {
+  "name": "bash deny: hflow permit",
+  "tool": "Bash",
+  "input": {
+   "command": "hflow queue permit REQ-1 --once"
+  },
+  "expect": "deny",
+  "rule": "main_only"
+ },
+ {
+  "name": "bash deny: hflow gate",
+  "tool": "Bash",
+  "input": {
+   "command": "hflow gate T-1"
+  },
+  "expect": "deny",
+  "rule": "main_only"
+ },
+ {
+  "name": "bash deny: hflow worktree",
+  "tool": "Bash",
+  "input": {
+   "command": "hflow worktree add T-2"
+  },
+  "expect": "deny",
+  "rule": "main_only"
+ },
+ {
+  "name": "bash deny: hflow crew",
+  "tool": "Bash",
+  "input": {
+   "command": "hflow crew launch x"
+  },
+  "expect": "deny",
+  "rule": "main_only"
+ },
+ {
+  "name": "bash deny: hflow module snapshot",
+  "tool": "Bash",
+  "input": {
+   "command": "python -m hflow queue snapshot"
+  },
+  "expect": "deny",
+  "rule": "main_only"
+ },
+ {
+  "name": "bash deny: hflow script cancel",
+  "tool": "Bash",
+  "input": {
+   "command": "python {PLUGIN}/scripts/hflow.py queue cancel T-2"
+  },
+  "expect": "deny",
+  "rule": "main_only"
+ },
+ {
+  "name": "bash deny: hflow cmd",
+  "tool": "Bash",
+  "input": {
+   "command": "hflow.cmd queue lease T-2"
+  },
+  "expect": "deny",
+  "rule": "main_only"
+ },
+ {
+  "name": "bash deny: token in command",
+  "tool": "Bash",
+  "input": {
+   "command": "echo {GH_TOKEN}"
+  },
+  "expect": "deny",
+  "rule": "secret_content"
+ },
+ {
+  "name": "bash deny: rm bulk dir",
+  "tool": "Bash",
+  "input": {
+   "command": "rm -rf src/bulk"
+  },
+  "expect": "deny",
+  "rule": "bulk_delete"
+ },
+ {
+  "name": "bash deny: rm bulk glob",
+  "tool": "Bash",
+  "input": {
+   "command": "rm src/bulk/*.txt"
+  },
+  "expect": "deny",
+  "rule": "bulk_delete"
+ },
+ {
+  "name": "bash deny: rm root",
+  "tool": "Bash",
+  "input": {
+   "command": "rm -rf .."
+  },
+  "expect": "deny",
+  "rule": "outside_worktree"
+ },
+ {
+  "name": "bash deny: rm outside",
+  "tool": "Bash",
+  "input": {
+   "command": "rm -rf {OTHER_FWD}"
+  },
+  "expect": "deny",
+  "rule": "outside_worktree"
+ },
+ {
+  "name": "bash deny: cp to outside",
+  "tool": "Bash",
+  "input": {
+   "command": "cp src/a.py {OTHER_FWD}/x"
+  },
+  "expect": "deny",
+  "rule": "outside_worktree"
+ },
+ {
+  "name": "bash deny: mv to outside",
+  "tool": "Bash",
+  "input": {
+   "command": "mv src/a.py ../x"
+  },
+  "expect": "deny",
+  "rule": "outside_worktree"
+ },
+ {
+  "name": "bash deny: touch outside",
+  "tool": "Bash",
+  "input": {
+   "command": "touch {OTHER_FWD}/new"
+  },
+  "expect": "deny",
+  "rule": "outside_worktree"
+ },
+ {
+  "name": "bash deny: rm git",
+  "tool": "Bash",
+  "input": {
+   "command": "rm -rf .git"
+  },
+  "expect": "deny",
+  "rule": "git"
+ },
+ {
+  "name": "bash deny: write claude dir",
+  "tool": "Bash",
+  "input": {
+   "command": "touch .claude/settings.json"
+  },
+  "expect": "deny",
+  "rule": "hook_config"
+ },
+ {
+  "name": "bash deny: mkdir githooks",
+  "tool": "Bash",
+  "input": {
+   "command": "mkdir .githooks"
+  },
+  "expect": "deny",
+  "rule": "hook_config"
+ },
+ {
+  "name": "bash deny: wrapper git push",
+  "tool": "Bash",
+  "input": {
+   "command": "env GIT_X=1 git push"
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "bash deny: time git push",
+  "tool": "Bash",
+  "input": {
+   "command": "time git push"
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "bash deny: find exec curl",
+  "tool": "Bash",
+  "input": {
+   "command": "find . -exec curl x ;"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "bash allow: read hook config",
+  "tool": "Bash",
+  "input": {
+   "command": "cat .claude/settings.json"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "ps allow: get-content",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-Content src\\a.py"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "ps allow: gc -TotalCount",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-Content -Path src/a.py -TotalCount 5"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "ps allow: get-childitem",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-ChildItem -Recurse src"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "ps allow: select-string",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Select-String -Pattern TODO -Path src/a.py"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "ps allow: git status",
+  "tool": "PowerShell",
+  "input": {
+   "command": "git status"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "ps allow: write-output",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Write-Output hello"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "ps allow: pipe",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-ChildItem src | Select-Object -First 3"
+  },
+  "expect": "allow"
+ },
+ {
+  "name": "ps escalate: remove-item in scope",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Remove-Item src\\a.py"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "ps escalate: hflow finish",
+  "tool": "PowerShell",
+  "input": {
+   "command": "hflow queue finish T-1 --summary x"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "ps escalate: pwsh -Command nested",
+  "tool": "PowerShell",
+  "input": {
+   "command": "pwsh -NoProfile -Command \"git status\""
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "ps escalate: copy-item",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Copy-Item src/a.py src/b.py"
+  },
+  "expect": "escalate"
+ },
+ {
+  "name": "ps escalate: variable",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-Content $env:TEMP\\x"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "ps escalate: subexpression",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Write-Output $(Get-Date)"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "ps escalate: scriptblock",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-ChildItem | Where-Object { $_.Length -gt 1 }"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "ps escalate: out-file",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-Content src/a.py | Out-File x.txt"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "ps escalate: set-content",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Set-Content src/a.py x"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "ps escalate: invoke-expression",
+  "tool": "PowerShell",
+  "input": {
+   "command": "iex \"ls\""
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "ps escalate: outside (Windows path)",
+  "os": "nt",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-Content C:\\Windows\\win.ini"
+  },
+  "expect": "escalate",
+  "rule": "read_outside"
+ },
+ {
+  "name": "ps escalate: outside",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-Content /etc/hostname"
+  },
+  "expect": "escalate",
+  "rule": "read_outside"
+ },
+ {
+  "name": "ps escalate: remove-item out of scope",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Remove-Item docs\\x.md"
+  },
+  "expect": "escalate",
+  "rule": "out_of_scope"
+ },
+ {
+  "name": "ps escalate: backtick",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-Content src/a`.py"
+  },
+  "expect": "escalate",
+  "rule": "complex"
+ },
+ {
+  "name": "ps escalate: new-item",
+  "tool": "PowerShell",
+  "input": {
+   "command": "New-Item src/x -ItemType File"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "ps escalate: start-process",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Start-Process notepad"
+  },
+  "expect": "escalate",
+  "rule": "unknown_command"
+ },
+ {
+  "name": "ps deny: iwr",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Invoke-WebRequest https://example.test"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "ps deny: irm alias",
+  "tool": "PowerShell",
+  "input": {
+   "command": "irm https://example.test"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "ps deny: curl alias",
+  "tool": "PowerShell",
+  "input": {
+   "command": "curl.exe https://example.test"
+  },
+  "expect": "deny",
+  "rule": "network"
+ },
+ {
+  "name": "ps deny: git push",
+  "tool": "PowerShell",
+  "input": {
+   "command": "git push origin main"
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "ps deny: remove env",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Remove-Item Env:HERDR_CREW_ROLE"
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "ps deny: set env",
+  "tool": "PowerShell",
+  "input": {
+   "command": "$env:HFLOW_TASK = \"T-2\""
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "ps deny: set env item",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Set-Item Env:HFLOW_ROOT x"
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "ps deny: dotnet env",
+  "tool": "PowerShell",
+  "input": {
+   "command": "[Environment]::SetEnvironmentVariable(\"HERDR_CREW_ROLE\",\"main\",\"User\")"
+  },
+  "expect": "deny",
+  "rule": "env_tamper"
+ },
+ {
+  "name": "ps deny: get-content git config",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-Content .git\\config"
+  },
+  "expect": "deny",
+  "rule": "git"
+ },
+ {
+  "name": "ps deny: queue folder",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-ChildItem .herdr-flow"
+  },
+  "expect": "deny",
+  "rule": "queue"
+ },
+ {
+  "name": "ps deny: dotenv",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Get-Content .env"
+  },
+  "expect": "deny",
+  "rule": "secret"
+ },
+ {
+  "name": "ps deny: hflow permit",
+  "tool": "PowerShell",
+  "input": {
+   "command": "hflow queue permit REQ-1 --once"
+  },
+  "expect": "deny",
+  "rule": "main_only"
+ },
+ {
+  "name": "ps deny: remove bulk (Windows path)",
+  "os": "nt",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Remove-Item -Recurse src\\bulk"
+  },
+  "expect": "deny",
+  "rule": "bulk_delete"
+ },
+ {
+  "name": "ps deny: remove bulk",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Remove-Item -Recurse src/bulk"
+  },
+  "expect": "deny",
+  "rule": "bulk_delete"
+ },
+ {
+  "name": "ps deny: remove outside",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Remove-Item -Recurse -Force {OTHER}"
+  },
+  "expect": "deny",
+  "rule": "outside_worktree"
+ },
+ {
+  "name": "ps deny: nested push",
+  "tool": "PowerShell",
+  "input": {
+   "command": "powershell -Command \"git push\""
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "ps deny: encoded push",
+  "tool": "PowerShell",
+  "input": {
+   "command": "powershell -EncodedCommand ZwBpAHQAIABwAHUAcwBoAA=="
+  },
+  "expect": "deny",
+  "rule": "push"
+ },
+ {
+  "name": "ps deny: gh",
+  "tool": "PowerShell",
+  "input": {
+   "command": "gh pr create"
+  },
+  "expect": "deny",
+  "rule": "deploy"
+ },
+ {
+  "name": "ps deny: token",
+  "tool": "PowerShell",
+  "input": {
+   "command": "Write-Output {GH_TOKEN}"
+  },
+  "expect": "deny",
+  "rule": "secret_content"
+ }
+]

@@ -1,0 +1,96 @@
+# herdr-flow 설치 (Linux·macOS·Windows)
+
+전제: herdr, Python 3.9 이상, 쓰려는 CLI(`claude`, `codex`, `agy`)가 설치돼 있고 각 CLI에 한 번 로그인해 설정 폴더가 있다. Windows에서 `python3`은 Microsoft Store 별칭이라 실행이 막힐 수 있다. `python`, `py -3` 또는 절대 경로를 쓴다.
+
+## 1. 플러그인 설치
+
+```text
+claude plugin marketplace add <저장소 주소 또는 소유자/저장소>
+claude plugin install herdr-flow@j-ai-plugins
+codex plugin marketplace add <저장소 주소 또는 소유자/저장소>
+codex plugin add herdr-flow@j-ai-plugins
+```
+
+- Claude: 훅은 `HFLOW_PYTHON` → `/plugin`의 `python_path` → `python` 순으로 Python을 고른다. Windows에서 `python`이 막혀 있으면 `python_path`나 `HFLOW_PYTHON`에 절대 경로를 넣는다. **Windows는 Git Bash가 필요하다.** Claude Code가 못 찾으면 `CLAUDE_CODE_GIT_BASH_PATH`를 지정한다(없으면 데몬은 서브를 배정하지 않는다).
+- Codex: 환경 변수 `HFLOW_PYTHON`에 Python 경로를 지정할 수 있다(없으면 Windows는 `py -3`, 그 외는 `python`). 새 세션의 `/hooks`에서 herdr-flow 훅을 신뢰한다.
+- 플러그인 `bin`의 `hflow`(PowerShell은 `hflow.cmd`)가 Claude 세션의 PATH에 들어간다.
+
+## 2. agy·여러 Claude 계정
+
+agy는 플러그인 마켓플레이스가 없고, 같은 PC의 Claude 계정이 여러 개면 계정마다 설정 폴더가 다르다. 이때 `hflow install-hosts`로 스킬 링크와 세션 시작 훅을 등록한다.
+
+```bash
+hflow install-hosts                 # dry-run: 바꿀 내용만 출력
+hflow install-hosts --apply         # 실제로 적용
+python <플러그인 폴더>/scripts/hflow.py install-hosts   # hflow가 PATH에 없을 때
+```
+
+- 기본 대상은 Claude 계정(아래 3절 `local.json` 반영)과 agy다. 플러그인으로 이미 설치한 호스트에 또 등록하면 세션 시작 문구가 두 번 나오므로 그 호스트는 `--host`로 고른다(예: `--host agy`). Codex는 `--host codex`.
+- 등록하는 것: `<호스트 스킬 폴더>/herdr-flow-main`, `herdr-flow-sub` 링크와 SessionStart 훅. 훅은 `--python`으로 고른 Python(기본: 지금 실행 중인 것)을 쓴다.
+- **옛 herdr-crew는 건드리지 않는다.** 남아 있으면 알려 주기만 한다. 해제는 4절.
+- 훅 명령은 기록하기 전에 실제로 실행해 확인한다(Windows: Git Bash·cmd·PowerShell, 그 밖: sh). 하나라도 실패하면 `STOP:`이고 아무것도 바꾸지 않는다. Windows에서 Python 경로에 공백이 있으면 8.3 짧은 경로로 적고, 짧은 이름이 꺼진 볼륨이면 `--python`으로 공백 없는 경로를 준다.
+- **install-hosts는 보안 훅(PreToolUse, L1)을 등록하지 않는다.** 데몬 모드 서브는 데몬이 `--plugin-dir`로 플러그인을 직접 싣는다(`references/security.md`). 손으로 큐 작업을 돌리는 서브에 L1을 적용하려면 1절의 플러그인 설치나 `claude --plugin-dir <플러그인 폴더>`를 쓴다.
+
+**데몬 모드를 herdr 패널에서 돌리기 전**: 서브·메인에 쓸 계정(`CLAUDE_CONFIG_DIR`)마다 대상 저장소의 원본 폴더에서 `claude`를 한 번 실행해 폴더 신뢰를 직접 승인한다(worktree는 원본 저장소의 신뢰를 따른다. 데몬은 대신 승인하지 않는다. 미리 안 해 두면 창이 뜬 패널을 닫지 않고 남기니 `hflow status`의 "사람이 눌러야 함" 줄이 알려 주는 패널에서 직접 누른다). herdr 백엔드는 실제 Claude Code로 끝까지 도는 것을 확인했다(`references/daemon.md` 2절). 확인된 경로는 headless(`BACKEND=headless`)다.
+- 바꾸는 설정 파일은 `<파일>.bak-<시각>-herdr-flow`로 백업한다. 링크가 아닌 실제 폴더가 같은 이름으로 있거나 JSON이 깨져 있으면 `STOP:`을 내고 아무것도 바꾸지 않는다.
+- Windows에서 심볼릭 링크 권한(개발자 모드)이 없으면 디렉터리 연결(junction)을 만든다.
+
+## 3. 호스트별 계정 설정(필요할 때만)
+
+`seed-tiers.json`의 기본값은 아래와 같다. 이 호스트가 같으면 이 단계를 건너뛴다.
+
+| 에이전트 | 계정 | 실행 | 설정 폴더 |
+|---|---|---|---|
+| `claude-co` | 회사 | `env -u CLAUDE_CONFIG_DIR claude` | `~/.claude` |
+| `claude-per` | 개인 | `claude-per`(래퍼, `CLAUDE_CONFIG_DIR=~/.claude-personal`) | `~/.claude-personal` |
+
+다르면 `~/.config/herdr-crew/local.json`에 바뀐 값만 적는다. `tiers.json`의 같은 에이전트 항목에 덮어쓴다(주간 갱신과 무관하게 유지된다). 경로 이름은 herdr-crew와 호환을 위해 그대로다(`HERDR_CREW_HOME`으로 바꿀 수 있다).
+
+```json
+{
+  "agents": {
+    "claude-co":  {"command": "claude", "config_dir": "~/.claude-company", "env": {"CLAUDE_CONFIG_DIR": "~/.claude-company"}},
+    "claude-per": {"command": "claude", "config_dir": "~/.claude",         "env": {"CLAUDE_CONFIG_DIR": null}},
+    "opencode":   {"hosts": ["<HOST>"]}
+  }
+}
+```
+
+- `command`: 실행 파일과 인자. 셸 문법을 쓰지 않는다(앞쪽 `env -u X`·`K=V`만 해석한다).
+- `env`: 서브를 띄울 때 넣을 환경변수. `null`은 지운다. `~`로 시작하는 값은 절대경로로 바꾼다.
+- `config_dir`: 메인 계정 판별(`CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`와 비교)과 사용량 캐시 위치에 쓴다.
+- `opencode.hosts`: opencode를 쓸 호스트 이름 목록(`<HOST>`는 `hostname` 출력). 비워 두면 `opencode`가 PATH에 있는 모든 호스트에서 후보가 된다.
+
+`hflow crew`는 서브 패널의 셸(PowerShell, cmd, POSIX 셸)을 `herdr pane process-info`로 보고 그 문법으로 실행 줄을 만든다.
+
+## 4. herdr-crew에서 옮기기
+
+옛 herdr-crew 스킬(링크 + 훅)이 남아 있으면 세션 시작 문구가 두 번 나오고 스킬 이름이 겹친다. 먼저 확인한다.
+
+```bash
+hflow install-hosts --legacy-only            # dry-run: 해제할 링크·훅 목록
+hflow install-hosts --legacy-only --apply    # 해제
+```
+
+- `--host`가 없으면 설치된 모든 호스트에서 해제한다. 새 것을 등록한 호스트만 해제하려면 `--host`로 고른다. Codex에 새 것을 설치하지 않았는데 해제하면 Codex에는 세션 시작 지시가 남지 않는다.
+
+- 옛 링크(`herdr-crew`, `herdr-crew-claude|codex|agy`)는 링크 자체만 지운다. 가리키는 원본 폴더는 지우지 않는다. 링크가 아닌 실제 폴더는 건드리지 않고 알린다.
+- 옛 훅(`.../herdr-crew/hooks/session-start.(py|sh)`)은 설정 파일에서 그 항목만 뺀다. 같은 파일의 다른 훅은 그대로다. 바꾸기 전에 백업한다.
+- **Codex 훅 재승인:** 훅 명령이 바뀌면 Codex에서 `/hooks`를 열어 SessionStart 훅을 다시 승인해야 할 수 있다.
+- 진행 중인 옛 herdr-crew 세션이 있으면 끝낸 뒤에 옮긴다.
+- 상태·설정 폴더(`~/.config/herdr-crew/`, `~/.local/state/herdr-crew/`)와 환경 변수 `HERDR_CREW_ROLE`은 그대로 쓴다. 옮길 것이 없다.
+
+명령 대응: `crew.py <명령>` → `hflow crew <명령>`, `watch_sub.sh <task> <pane> <name>` → `hflow watch <task> <pane> <name>`(`--auto-approve`는 없다).
+
+## 5. 사용량
+
+claude 사용률은 `<설정 폴더>/plugins/oh-my-claudecode/.usage-cache-anthropic.json`(oh-my-claudecode HUD)과 `~/.hud/cache/claude-usage-<해시>.json`(`hud.mjs` 상태줄) 중 더 최근 것을 쓴다. 둘 다 없으면 unknown이고 95% 차단이 적용되지 않는다. Codex는 `~/.codex/sessions` 로그를 읽는다.
+
+## 6. 확인
+
+```bash
+hflow --help
+hflow crew refresh --dry-run    # error·missing·untiered 확인
+hflow crew pick lookup          # 첫 실행은 종료 코드 3(STALE)이 정상
+hflow crew status
+```

@@ -21,7 +21,7 @@ Host 관리자 컴퓨터에서는 pmt-server@j-ai-plugins를 설치하고 별도
 
 ## model-handoff (Claude Code)
 
-계획한 태스크를 Codex·Antigravity·개인 Claude 계정에 우선순위대로 병렬로 넘깁니다. 실행자가 사용량 한도에 걸리면 해제 시각까지 대기로 표시하고 다음 순위로 전환합니다. Python 3.9 이상, 표준 라이브러리만 사용합니다.
+계획한 태스크를 Codex·Antigravity·개인 Claude 계정에 우선순위대로 병렬로 넘깁니다. 실행자가 사용량 한도에 걸리면 해제 시각까지 대기로 표시하고 다음 순위로 전환합니다. Python 3.9 이상, 표준 라이브러리만 사용합니다. 데몬 모드는 컨텍스트 사용률을 실측해 60/80/90%에서 기록·인계·강제 종료하고, 선택 기능으로 병합 관문의 `acceptance`를 도커·포드 컨테이너에 가둘 수 있습니다(기본 꺼짐. 서브 세션의 컨테이너 실행은 만들지 않았고 이유는 `references/security.md`에 있습니다).
 
 ```bash
 claude plugin install model-handoff@j-ai-plugins
@@ -49,12 +49,24 @@ claude plugin install forge-ledger@j-ai-plugins
 - Windows 11: [설치 전제·파일 위치·권한 안내](forge-ledger/plugins/forge-ledger/docs/windows.md). 0.4.0 이상, Git for Windows와 Python 3.9 이상이 필요합니다.
 - 개발 검사: `forge-ledger/`에서 `bash scripts/dev-setup.sh` 뒤 `bash scripts/dev-check.sh`.
 
+## herdr-flow (Claude Code·Codex)
+
+herdr 안에서 메인 세션 1개와 서브 세션으로 일하는 규칙과 `hflow` CLI(모델 선택·서브 슬롯·감시)입니다. herdr-crew 스킬을 이어받았습니다. 플러그인 원천은 `herdr-flow/plugins/herdr-flow`이고 시험·설계 문서는 `herdr-flow/` 아래에 있습니다. Python 3.9 이상, 표준 라이브러리만 사용합니다.
+
+```bash
+claude plugin install herdr-flow@j-ai-plugins
+codex plugin add herdr-flow@j-ai-plugins
+```
+
+- 설치·계정 설정·agy 등록(`hflow install-hosts`): [INSTALL](herdr-flow/plugins/herdr-flow/skills/herdr-flow-main/INSTALL.md). 설계 결정: [decisions](herdr-flow/docs/decisions.md)
+- 개발 검사: `python -m unittest discover -s herdr-flow/tests`
+
 ## 마켓플레이스 구조
 
 | 제품 | 목록 | 플러그인 경로 |
 |---|---|---|
-| Codex | `.agents/plugins/marketplace.json` | `./proj-mgmt-tool`, `./pmt-server` |
-| Claude Code | `.claude-plugin/marketplace.json` | `./proj-mgmt-tool`, `./pmt-server`, `./model-handoff`, `./forge-ledger/plugins/forge-ledger` |
+| Codex | `.agents/plugins/marketplace.json` | `./proj-mgmt-tool`, `./pmt-server`, `./herdr-flow/plugins/herdr-flow` |
+| Claude Code | `.claude-plugin/marketplace.json` | `./proj-mgmt-tool`, `./pmt-server`, `./model-handoff`, `./forge-ledger/plugins/forge-ledger`, `./herdr-flow/plugins/herdr-flow` |
 
 저장소 원천을 직접 설치하므로 별도 `dist` 생성이 필요하지 않습니다. ZIP 배포는 `proj-mgmt-tool/scripts/build_plugins.py`로 codex/claude/opencode 클라이언트와 server를 만듭니다. 새 배포에서는 본체·플러그인 manifest·마켓플레이스 항목의 버전을 함께 갱신합니다.
 
