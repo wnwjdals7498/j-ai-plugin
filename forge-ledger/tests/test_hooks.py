@@ -695,7 +695,9 @@ class HooksTest(unittest.TestCase):
         )
 
     def test_session_start_warns_once_when_plane_mcp_url_is_empty(self) -> None:
-        warning = "경고: Plane MCP가 설정되지 않아(plane_mcp_url 비어 있음) mcp__plane__* 도구를 쓸 수 없을 수 있습니다."
+        warning = (
+            "경고: Plane MCP가 설정되지 않아(plane_mcp_url 비어 있음) mcp__plane__* 도구를 쓸 수 없을 수 있습니다."
+        )
         for value in (None, "", "  "):
             with self.subTest(value=value):
                 opts = {k: v for k, v in self.opts.items() if k != "CLAUDE_PLUGIN_OPTION_PLANE_MCP_URL"}
