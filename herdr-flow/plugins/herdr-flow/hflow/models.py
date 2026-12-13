@@ -216,7 +216,7 @@ def rank(tiers, models, task, secret=False, avoid=(), allow_user_only=False):
 
 def handoff_status():
     try:
-        done = proc.run([shutil.which('handoff') or 'handoff', 'status'], capture_output=True, timeout=10, check=False, **TEXT)
+        done = proc.run([proc.which('handoff') or 'handoff', 'status'], capture_output=True, timeout=10, check=False, **TEXT)
     except (OSError, subprocess.TimeoutExpired):
         return {}
     return {m.group(1): m.group(2) for line in done.stdout.splitlines() if (m := re.match(r'^\s*\d+\.\s+(\S+)\s+(\S+)', line))}
@@ -272,8 +272,8 @@ def binary_aliases(path):
 def find_executable(agent, config):
     """설치 감지: 실행 파일 경로. 없거나 claude 계열의 계정 설정 폴더가 없으면 None."""
     if config.get('kind') != 'claude':
-        return shutil.which(agent)
-    executable = shutil.which(launch_spec(config)[1][0])
+        return proc.which(agent)
+    executable = proc.which(launch_spec(config)[1][0])
     if executable and config.get('config_dir') and not expand(config['config_dir']).is_dir():
         return None
     return executable
@@ -293,7 +293,7 @@ def extract_models(tiers):
         models[agent] = []
         try:
             if agent.startswith('claude-'):
-                binary = shutil.which('claude')
+                binary = proc.which('claude')
                 if not binary:
                     raise OSError('claude executable not found')
                 models[agent] = binary_aliases(binary)

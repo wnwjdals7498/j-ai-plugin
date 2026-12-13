@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import uuid
 from pathlib import Path
@@ -77,7 +76,7 @@ class Runtime:
         return 'Runtime(%s, %s)' % (self.name, self.path)
 
 
-def find_runtime(choice, which=shutil.which):
+def find_runtime(choice, which=proc.which):
     """`choice`(auto|docker|podman)에 맞는 런타임 실행 파일. 없으면 None."""
     names = RUNTIMES if choice == 'auto' else (choice,)
     for name in names:
@@ -218,7 +217,7 @@ class Sandbox:
     런타임 확인 결과는 `ttl`초 동안 재사용한다(나중에 도커를 켜면 다시 확인해 container로 돌아온다).
     """
 
-    def __init__(self, params, *, which=shutil.which, run=proc.run, clock=None, ttl=300, host_runner=None, on_event=None,
+    def __init__(self, params, *, which=proc.which, run=proc.run, clock=None, ttl=300, host_runner=None, on_event=None,
                  popen=proc.popen):
         self.settings = Settings(params)
         self._which, self._run, self._popen = which, run, popen

@@ -7,10 +7,14 @@ Windows에서 콘솔 창이 뜨는 원인: 콘솔이 없는 프로세스(`DETACH
   가지므로 터미널을 닫아도 살아 있고, 데몬이나 그 자식(claude 등)이 이 모듈 밖에서 콘솔 자식을 띄워도 그 숨은 콘솔을 물려받아
   새 창이 생기지 않는다.
 POSIX에서는 `start_new_session`으로 분리하고 나머지는 그대로 둔다.
+
+Windows의 `CreateProcess`와 `shutil.which`는 맨이름(`git`)을 현재 폴더에서도 찾는다. 현재 폴더는 남이 파일을 둘 수 있는 작업 폴더라
+여기서 맨이름을 PATH의 절대 경로 항목에서만 찾아 넘긴다. 실행할 경로가 필요하면 `shutil.which` 대신 `which`를 쓴다.
 """
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 
 WINDOWS = os.name == 'nt'
@@ -68,19 +72,57 @@ def spawn_kwargs(kwargs=None, group=False, detach=False, windows=None):
     return kw
 
 
+def _rooted(path):
+    return path.startswith(('/', '\\')) or os.path.isabs(path)
+
+
+def which(name, windows=None):
+    """`shutil.which`에서 현재 폴더(와 상대 PATH 항목)의 결과를 뺀다. POSIX와 경로가 든 이름은 그대로다."""
+    found = shutil.which(name)
+    windows = WINDOWS if windows is None else windows
+    if not windows or found is None or os.path.dirname(name) or _rooted(found):
+        return found
+    extensions = [e for e in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(';') if e]
+    if os.path.splitext(name)[1].upper() in [e.upper() for e in extensions]:
+        extensions = ['']
+    for folder in os.environ.get('PATH', '').split(os.pathsep):
+        folder = folder.strip('"')
+        if not _rooted(folder):
+            continue
+        for extension in extensions:
+            candidate = os.path.join(folder, name + extension)
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+def _argv(args, kwargs, windows=None):
+    """Windows에서 첫 인자가 맨이름이면 PATH에서 찾은 경로로 바꾼다. 명령 문자열·`shell=True`는 셸이 해석하므로 그대로다."""
+    windows = WINDOWS if windows is None else windows
+    if not windows or kwargs.get('shell') or kwargs.get('executable') or isinstance(args, (str, bytes, os.PathLike)):
+        return args
+    args = list(args)
+    name = os.fspath(args[0])
+    if os.path.dirname(name) or os.path.splitdrive(name)[0]:
+        return args
+    # 못 찾으면 System32 경로를 준다. 맨이름 그대로 넘기면 CreateProcess가 현재 폴더를 뒤진다(없으면 FileNotFoundError).
+    args[0] = which(name, windows) or os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', name)
+    return args
+
+
 def run(args, group=False, **kwargs):
     """`subprocess.run`과 같다. Windows에서 콘솔 창을 만들지 않는다."""
-    return subprocess.run(args, **spawn_kwargs(kwargs, group=group))
+    return subprocess.run(_argv(args, kwargs), **spawn_kwargs(kwargs, group=group))
 
 
 def popen(args, group=False, **kwargs):
     """`subprocess.Popen`과 같다. `group=True`면 트리째 끊을 수 있게 새 그룹으로 띄운다."""
-    return subprocess.Popen(args, **spawn_kwargs(kwargs, group=group))
+    return subprocess.Popen(_argv(args, kwargs), **spawn_kwargs(kwargs, group=group))
 
 
 def spawn_detached(args, **kwargs):
     """부모와 터미널이 끝나도 살아 있는 프로세스를 띄운다. Windows에서도 창이 없다."""
-    return subprocess.Popen(args, **spawn_kwargs(kwargs, detach=True))
+    return subprocess.Popen(_argv(args, kwargs), **spawn_kwargs(kwargs, detach=True))
 
 
 def kill_tree(pid, group=True, windows=None):
