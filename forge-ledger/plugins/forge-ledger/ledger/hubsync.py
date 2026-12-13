@@ -290,29 +290,90 @@ class SyncOptions:
     detail_budget: int = HUB_DETAIL_BUDGET  # 1회 대조에서 작업·문서 한 건씩 부르는 호출의 최대 수
 
 
-_TRAILER_LINE_RE = re.compile(r"^(Work|Doc):[ \t]*(.*?)[ \t]*$")
-_PARAGRAPH_RE = re.compile(r"\n[ \t]*\n")
+# git이 직접 만든 트레일러 줄(이 머리말이 있으면 "알려진 트레일러"로 본다)
+_GIT_PREFIXES = ("Signed-off-by: ", "(cherry picked from commit ")
+
+
+def _separator(line: str) -> int:
+    """`git interpret-trailers`의 `find_separator`: 토큰(영숫자·`-`) 뒤 공백을 지나 `:`가 오면 그 위치, 아니면 -1."""
+    blank_seen = False
+    for index, char in enumerate(line):
+        if char == ":":
+            return index
+        if not blank_seen and (char.isascii() and char.isalnum() or char == "-"):
+            continue
+        if index > 0 and char in " \t":
+            blank_seen = True
+            continue
+        return -1
+    return -1
+
+
+def _trailer_block(lines: list[str]) -> list[str]:
+    """메시지 줄에서 트레일러 블록(마지막 문단)을 git과 같은 규칙으로 찾는다. 없으면 빈 목록이다.
+
+    첫 문단(제목)은 트레일러가 될 수 없다. 블록의 모든 줄이 트레일러이거나, 알려진 트레일러가 있고 트레일러 줄이
+    아닌 줄의 1/3 이상이 트레일러이면 블록이다. 들여쓴 줄은 앞 줄에 이어진다.
+    """
+    end_of_title = next((i for i, line in enumerate(lines) if not line.strip()), len(lines))
+    only_blank = True
+    recognized = False
+    trailer_lines = non_trailer_lines = continuation = 0
+    for index in range(len(lines) - 1, end_of_title - 1, -1):
+        line = lines[index]
+        if not line.strip():
+            if only_blank:
+                continue
+            non_trailer_lines += continuation
+            if (recognized and trailer_lines * 3 >= non_trailer_lines) or (trailer_lines and not non_trailer_lines):
+                return lines[index + 1 :]
+            return []
+        only_blank = False
+        if line.startswith(_GIT_PREFIXES):
+            trailer_lines += 1
+            continuation = 0
+            recognized = True
+        elif _separator(line) >= 1 and not line[0].isspace():
+            trailer_lines += 1
+            continuation = 0
+        elif line[0].isspace():
+            continuation += 1
+        else:
+            non_trailer_lines += 1 + continuation
+            continuation = 0
+    return []
 
 
 def commit_trailers(message: str) -> tuple[list[str], list[str]]:
-    """커밋 메시지 마지막 문단의 `Work:`·`Doc:` 값. 형식이 틀린 값은 건너뛴다.
+    """커밋 메시지의 `Work:`·`Doc:` 트레일러 값. 형식이 틀린 값은 건너뛴다.
 
-    git을 부르지 않는 읽기 전용 판독이라 수천 건을 읽어도 느리지 않다. 제목만 있는 메시지에는 트레일러가 없다.
+    `trailers.parse_commit_trailers`(`git interpret-trailers --parse --unfold`)와 같은 판정을 git을 부르지 않고
+    한다(수천 건을 읽어도 느리지 않다). 시험에서 같은 입력 표로 두 함수의 결과를 비교한다. 저장소의 `trailer.*`
+    설정은 반영하지 않는다.
     """
-    text = message.replace("\r\n", "\n").replace("\r", "\n").strip()
-    paragraphs = _PARAGRAPH_RE.split(text)
+    text = message.replace("\r\n", "\n").replace("\r", "\n")
+    parsed: list[list[str]] = []  # [토큰, 값]. 들여쓴 줄은 직전 트레일러 값에 공백 하나로 이어 붙인다
+    for line in _trailer_block(text.split("\n")):
+        if not line.strip():
+            continue
+        if line[0].isspace():
+            if parsed:
+                parsed[-1][1] = f"{parsed[-1][1]} {line.strip()}".strip()
+            continue
+        if line.startswith(_GIT_PREFIXES) and _separator(line) < 1:
+            parsed.append(["", ""])  # 값이 없는 git 줄. 뒤의 들여쓴 줄을 받지 않게 자리만 둔다
+            continue
+        position = _separator(line)
+        if position >= 1:
+            parsed.append([line[:position].rstrip(), line[position + 1 :].strip()])
+        else:
+            parsed.append(["", ""])
     works: list[str] = []
     docs: list[str] = []
-    if len(paragraphs) < 2:
-        return works, docs
-    for line in paragraphs[-1].split("\n"):
-        found = _TRAILER_LINE_RE.match(line)
-        if found is None:
-            continue
-        key, value = found.group(1), found.group(2)
-        if key == "Work" and WORK_CODE_RE.fullmatch(value) and value not in works:
+    for token, value in parsed:
+        if token == "Work" and WORK_CODE_RE.fullmatch(value) and value not in works:
             works.append(value)
-        elif key == "Doc" and DOC_REF_RE.fullmatch(value) and value not in docs:
+        elif token == "Doc" and DOC_REF_RE.fullmatch(value) and value not in docs:
             docs.append(value)
     return works, docs
 
@@ -428,6 +489,61 @@ def _item_order(attrs: Mapping[str, Any]) -> tuple[int, str, int]:
     return (int(closed), str(attrs["project"]), int(number) if number.isdecimal() else 0)
 
 
+def _meta_tables(
+    pm: PmAdapter, project_id: str, items: Sequence[Mapping[str, Any]], meta: Mapping[str, Any], reread: bool
+) -> tuple[dict[str, str], dict[str, str], list[str], int]:
+    """상태 id→그룹, 라벨 id→이름 표. 모르는 id가 나왔거나 `reread`(전수 복원)일 때만 서버에서 다시 읽는다.
+
+    (상태 표, 라벨 표, 표를 읽고도 없던 id, 서버 호출 수)를 돌려준다.
+    """
+    states: dict[str, str] = {} if reread else dict(meta.get("states", {}))
+    labels: dict[str, str] = {} if reread else dict(meta.get("labels", {}))
+    missing: list[str] = [] if reread else list(meta.get("missing", []))  # 표를 읽고도 없던 id. 다시 읽어도 소용없다
+    used_states = {str(item["state"]) for item in items if item.get("state")}
+    used_labels = {str(label) for item in items for label in item.get("labels") or []}
+    calls = 0
+    if reread or used_states - states.keys() - set(missing):
+        states = {str(row["id"]): state_kind(str(row.get("group", ""))) or "" for row in pm.list_states(project_id)}
+        missing = [value for value in missing if value not in states]
+        missing.extend(sorted(used_states - states.keys()))
+        calls += 1
+    if reread or used_labels - labels.keys() - set(missing):
+        labels = {str(row["id"]): str(row.get("name", "")) for row in pm.list_labels(project_id)}
+        missing = [value for value in missing if value not in labels]
+        missing.extend(sorted(used_labels - labels.keys() - set(missing)))
+        calls += 1
+    return states, labels, sorted(set(missing)), calls
+
+
+def _body_links(
+    items_by_project: Mapping[str, Sequence[Mapping[str, Any]]], code_of: Mapping[str, str]
+) -> list[LinkRow]:
+    """본문 `차단:` 줄의 선행을 `blocks` 관계로. 선행은 저장소의 모든 프로젝트 항목에서 찾는다."""
+    all_items = [item for items in items_by_project.values() for item in items]
+    by_source = _by_source(all_items)
+    by_code = {code: item for key, items in items_by_project.items() for code, item in _by_code(key, items).items()}
+    links: list[LinkRow] = []
+    for item in all_items:
+        code = code_of[str(item["id"])]
+        for blocker_key in body_blocker_keys(str(item.get("description_html", ""))):
+            matches = list(by_source.get(blocker_key, ())) or ([by_code[blocker_key]] if blocker_key in by_code else [])
+            known = len(matches) == 1 and str(matches[0]["id"]) in code_of
+            blocker = code_of[str(matches[0]["id"])] if known else blocker_key
+            if blocker != code:
+                links.append(
+                    LinkRow(
+                        "blocks",
+                        "work_item",
+                        blocker,
+                        "work_item",
+                        code,
+                        "plane_body_blocker",
+                        "" if known else "unresolved",
+                    )
+                )
+    return links
+
+
 def _collect_items(
     store: HubStore,
     repo_id: int,
@@ -440,53 +556,43 @@ def _collect_items(
     """작업 항목을 모아 `work_item` 엔터티와 `blocks`·`work_doc` 관계를 만든다.
 
     항목 목록은 프로젝트마다 한 번 읽는다(본문 `차단:` 줄도 여기서 나온다). 상태·라벨 이름은 DB에 둔 표를 쓰고, 모르는
-    id가 나올 때만 다시 읽는다. 관계 API와 댓글은 항목마다 1회 호출이라 바뀌었거나 아직 읽지 않은 항목에만 부르고,
-    1회 대조의 호출 수를 `options.detail_budget`으로 제한한다. 남은 항목은 `truncated`로 알리고 다음 대조가 이어받는다.
+    id가 나올 때만(전수 복원이면 항상) 다시 읽는다. 관계 API와 댓글은 항목마다 1회 호출이라 바뀌었거나 아직 읽지 않은
+    항목에만 부르고, 1회 대조의 호출 수를 `options.detail_budget`으로 제한한다. 남은 항목은 `truncated`로 알리고 다음
+    대조가 이어받는다. 관계(`relations_at`)와 댓글(`pins_at`)은 읽은 시점을 따로 적어, 한쪽만 실패하거나 한쪽 수집이
+    나중에 켜져도 읽지 못한 쪽만 다시 읽는다.
     """
     budget = options.detail_budget
     spent = 0
     prior_items = {view.ext_key: view.attrs for view in store.entities(repo_id, "work_item")}
     prior_meta = {view.ext_key: view.attrs for view in store.entities(repo_id, "tracker_meta")}
-    rows: list[EntityRow] = []
     meta_rows: list[EntityRow] = []
     code_of: dict[str, str] = {}  # 항목 id → 작업 코드
-    body_links: list[LinkRow] = []
-    pending: list[tuple[tuple[int, str, int], str, str]] = []  # (순서, 프로젝트 id, 작업 코드)
-    attrs_by_code: dict[str, dict[str, Any]] = {}
+    items_by_project: dict[str, list[Mapping[str, Any]]] = {}
+    tables: dict[str, tuple[dict[str, str], dict[str, str]]] = {}
     for key in ref.tracker_keys:
         if key not in ids:
             continue
-        project_id = ids[key]
-        items = [item for item in pm.list_items(project_id) if item.get("id") and item.get("sequence_id")]
-        meta = prior_meta.get(key, {})
-        states: dict[str, str] = dict(meta.get("states", {}))
-        labels: dict[str, str] = dict(meta.get("labels", {}))
-        missing: list[str] = list(meta.get("missing", []))  # 표를 읽고도 없던 id. 다시 읽어도 소용없으므로 기억한다
-        used_states = {str(item["state"]) for item in items if item.get("state")}
-        used_labels = {str(label) for item in items for label in item.get("labels") or []}
-        if used_states - states.keys() - set(missing):
-            states = {str(row["id"]): state_kind(str(row.get("group", ""))) or "" for row in pm.list_states(project_id)}
-            missing = [value for value in missing if value not in states]
-            missing.extend(sorted(used_states - states.keys()))
-            spent += 1
-        if used_labels - labels.keys() - set(missing):
-            labels = {str(row["id"]): str(row.get("name", "")) for row in pm.list_labels(project_id)}
-            missing = [value for value in missing if value not in labels]
-            missing.extend(sorted(used_labels - labels.keys() - set(missing)))
-            spent += 1
+        items: list[Mapping[str, Any]] = [
+            item for item in pm.list_items(ids[key]) if item.get("id") and item.get("sequence_id")
+        ]
+        items_by_project[key] = items
+        states, labels, missing, calls = _meta_tables(
+            pm, ids[key], items, prior_meta.get(key, {}), options.full_commits
+        )
+        spent += calls
+        tables[key] = (states, labels)
         meta_rows.append(
-            EntityRow(
-                "tracker_meta", key, "open", {"states": states, "labels": labels, "missing": sorted(set(missing))}
-            )
+            EntityRow("tracker_meta", key, "open", {"states": states, "labels": labels, "missing": missing})
         )
         for item in items:
             code_of[str(item["id"])] = f"{key}-{item['sequence_id']}"
-        by_source = _by_source(items)
-        by_code = _by_code(key, items)
-        for item in items:
+    pending: list[tuple[tuple[int, str, int], str, str]] = []  # (순서, 프로젝트 id, 작업 코드)
+    attrs_by_code: dict[str, dict[str, Any]] = {}
+    for key, project_items in items_by_project.items():
+        states, labels = tables[key]
+        for item in project_items:
             code = code_of[str(item["id"])]
             before = prior_items.get(code, {})
-            parent = code_of.get(str(item.get("parent") or ""), "")
             attrs: dict[str, Any] = {
                 "id": str(item["id"]),
                 "code": code,
@@ -495,32 +601,19 @@ def _collect_items(
                 "state": states.get(str(item.get("state")), ""),
                 "priority": item_priority(item),
                 "labels": [labels[str(label)] for label in item.get("labels") or [] if str(label) in labels],
-                "parent": parent,
+                "parent": code_of.get(str(item.get("parent") or ""), ""),
                 "updated_at": str(item.get("updated_at", "")),
-                # 상세(관계·댓글)를 읽은 시점의 updated_at. `--full-commits`는 비워 모두 다시 읽게 한다.
-                "detail_at": "" if options.full_commits else str(before.get("detail_at", "")),
+                # 관계·댓글을 읽은 시점의 updated_at. `--full-commits`는 비워 모두 다시 읽게 한다.
+                # 댓글 수집이 꺼진 동안(`docs: plane`)에는 읽은 적 없는 것으로 둔다.
+                "relations_at": "" if options.full_commits else str(before.get("relations_at", "")),
+                "pins_at": ""
+                if options.full_commits or not options.collect_doc_pins
+                else str(before.get("pins_at", "")),
             }
             attrs_by_code[code] = attrs
-            if attrs["detail_at"] != _detail_stamp(attrs["updated_at"]):
-                pending.append((_item_order(attrs), project_id, code))
-            for blocker_key in body_blocker_keys(str(item.get("description_html", ""))):
-                matches = list(by_source.get(blocker_key, ())) or (
-                    [by_code[blocker_key]] if blocker_key in by_code else []
-                )
-                known = len(matches) == 1 and str(matches[0]["id"]) in code_of
-                blocker = code_of[str(matches[0]["id"])] if known else blocker_key
-                if blocker != code:
-                    body_links.append(
-                        LinkRow(
-                            "blocks",
-                            "work_item",
-                            blocker,
-                            "work_item",
-                            code,
-                            "plane_body_blocker",
-                            "" if known else "unresolved",
-                        )
-                    )
+            stamp = _detail_stamp(attrs["updated_at"])
+            if attrs["relations_at"] != stamp or (options.collect_doc_pins and attrs["pins_at"] != stamp):
+                pending.append((_item_order(attrs), ids[key], code))
     pending.sort()
     relation_links: dict[str, list[LinkRow]] = {}
     pin_links: dict[str, list[LinkRow]] = {}
@@ -530,22 +623,23 @@ def _collect_items(
     cursor = ""
     for _, project_id, code in pending:
         attrs = attrs_by_code[code]
-        need = int(relations_ok) + int(options.collect_doc_pins)
+        stamp = _detail_stamp(attrs["updated_at"])
+        want_relations = relations_ok and attrs["relations_at"] != stamp
+        want_pins = options.collect_doc_pins and attrs["pins_at"] != stamp
+        need = int(want_relations) + int(want_pins)
         if need == 0:
+            cursor = cursor or code  # 관계를 읽지 못해 이번에는 건너뛴 항목. 다음 대조에서 다시 읽는다
             continue
         if spent + need > budget:
             truncated = True
             cursor = cursor or code
             continue
-        done = True
         item_id = str(attrs["id"])
-        found_relations: list[LinkRow] = []
-        found_pins: list[LinkRow] = []
-        if relations_ok:
+        if want_relations:
             spent += 1
             try:
                 blocked_by = _relation_ids(pm.list_relations(project_id, item_id).get("blocked_by"))
-                found_relations = [
+                relation_links[code] = [
                     LinkRow(
                         "blocks",
                         "work_item",
@@ -558,11 +652,14 @@ def _collect_items(
                     for blocker_id in blocked_by
                     if code_of.get(blocker_id) != code
                 ]
-            except ServiceError as exc:  # 관계를 못 읽으면 이번 대조에서는 다시 부르지 않는다
+                attrs["relations_at"] = stamp
+            except (
+                ServiceError
+            ) as exc:  # 관계를 못 읽으면 이번 대조에서는 다시 부르지 않는다. 읽지 못한 항목은 그대로 둔다
                 relations_ok = False
                 error = error or _error_kind(exc)
-                done = False
-        if options.collect_doc_pins and done:
+                cursor = cursor or code
+        if want_pins:
             spent += 1
             try:
                 comments = [
@@ -574,32 +671,27 @@ def _collect_items(
                     )
                     for row in pm.list_comments(project_id, item_id)
                 ]
-                for pin in _pins(comments):
-                    found_pins.append(
-                        LinkRow(
-                            "work_doc",
-                            "work_item",
-                            code,
-                            "doc",
-                            f"{pin.url_id}@{pin.revision}",
-                            "plane_doc_comment",
-                            f"sha256={pin.sha12}",
-                        )
+                pin_links[code] = [
+                    LinkRow(
+                        "work_doc",
+                        "work_item",
+                        code,
+                        "doc",
+                        f"{pin.url_id}@{pin.revision}",
+                        "plane_doc_comment",
+                        f"sha256={pin.sha12}",
                     )
+                    for pin in _pins(comments)
+                ]
+                attrs["pins_at"] = stamp
             except ServiceError as exc:
                 error = error or _error_kind(exc)
-                done = False
-        if done:
-            relation_links[code] = found_relations
-            pin_links[code] = found_pins
-            attrs["detail_at"] = _detail_stamp(attrs["updated_at"])
-        elif not cursor:
-            cursor = code
+                cursor = cursor or code
     codes = set(attrs_by_code)
     rows = [EntityRow("work_item", code, "open", attrs) for code, attrs in sorted(attrs_by_code.items())]
     apply("tracker_meta", meta_rows)
     apply("work_item", rows)
-    store.replace_links(repo_id, "plane_body_blocker", body_links)
+    store.replace_links(repo_id, "plane_body_blocker", _body_links(items_by_project, code_of))
     store.replace_links(
         repo_id,
         "plane_relation",
@@ -617,6 +709,8 @@ def _collect_items(
             keys=list(pin_links),
         )
         store.prune_links(repo_id, "plane_doc_comment", "from_key", codes)
+    else:
+        store.replace_links(repo_id, "plane_doc_comment", [])  # 문서 수집이 꺼졌으면 남은 고정 기록도 비운다
     return SourceResult("partial" if error else "ok", error, truncated, cursor)
 
 
@@ -659,7 +753,14 @@ def _sync_tracker(
     try:
         item_result = _collect_items(store, repo_id, ref, options, pm, ids, apply)
     except Exception as exc:  # 작업 항목 수집 실패는 프로젝트·cycle 반영을 되돌리지 않는다
-        item_result = SourceResult("partial", _error_kind(exc))
+        # 못 읽은 항목은 그대로이므로 직전의 잘림 표시·이어갈 지점을 지우지 않는다.
+        previous = store.last_good_run(repo_id, "tracker")
+        item_result = SourceResult(
+            "partial",
+            _error_kind(exc),
+            previous is not None and previous.truncated,
+            "" if previous is None else previous.cursor,
+        )
 
     if any(key not in ids for key in ref.tracker_keys):
         return SourceResult("partial", "not_found", item_result.truncated, item_result.cursor)
@@ -672,36 +773,53 @@ def _sync_docs(store: HubStore, repo_id: int, options: SyncOptions, docs: DocHub
     """Outline 컬렉션의 문서 목록과 본문 sha256을 모은다. 댓글은 읽지 않는다.
 
     `revision`이 바뀌었거나 본문 해시가 아직 없는 문서만 본문을 읽는다(1회 대조의 호출은 `detail_budget`까지).
+    본문을 읽은 문서는 그 응답의 `revision`·제목·수정 시각을 저장해 해시와 판이 어긋나지 않게 한다. 한 문서의 본문을
+    읽지 못해도 나머지는 저장하고, 읽지 못한 문서는 해시를 비워 다음 대조가 이어받는다.
     """
     try:
         collection_id, collection_name = docs.find_collection(options.docs_collection)
         summaries = docs.list_documents(collection_id)
+    except Exception as exc:
+        return SourceResult("failed", _error_kind(exc))
+    try:
         prior = {view.ext_key: view.attrs for view in store.entities(repo_id, "doc")}
         rows: list[EntityRow] = []
         spent = 0
         cursor = ""
+        error = ""
         for summary in sorted(summaries, key=lambda item: item.doc_id):
             before = prior.get(summary.doc_id, {})
-            sha = str(before.get("sha256", "")) if before.get("revision") == summary.revision else ""
-            if not sha:
-                if spent < options.detail_budget:
-                    spent += 1
-                    sha = text_sha256(docs.get_document(summary.doc_id).text)
-                else:
-                    cursor = cursor or summary.doc_id
             attrs = {
                 "uuid": summary.uuid,
                 "title": summary.title,
                 "revision": summary.revision,
-                "sha256": sha,
+                "sha256": str(before.get("sha256", "")) if before.get("revision") == summary.revision else "",
                 "updated_at": summary.updated_at,
             }
+            if not attrs["sha256"]:
+                if spent < options.detail_budget:
+                    spent += 1
+                    try:
+                        detail = docs.get_document(summary.doc_id)
+                    except ServiceError as exc:
+                        error = error or _error_kind(exc)
+                        cursor = cursor or summary.doc_id
+                    else:
+                        attrs = {
+                            "uuid": detail.uuid,
+                            "title": detail.title,
+                            "revision": detail.revision,
+                            "sha256": text_sha256(detail.text),
+                            "updated_at": detail.updated_at,
+                        }
+                else:
+                    cursor = cursor or summary.doc_id
             rows.append(EntityRow("doc", summary.doc_id, "open", attrs))
         apply("docs_collection", [EntityRow("docs_collection", collection_id, "open", {"name": collection_name})])
         apply("doc", rows)
     except Exception as exc:
         return SourceResult("failed", _error_kind(exc))
-    return SourceResult("ok", "", bool(cursor), cursor)
+    return SourceResult("partial" if error else "ok", error, bool(cursor), cursor)
 
 
 def _emit(
@@ -1058,6 +1176,8 @@ def sync_repo(
         )
     elif not workspace:
         _close_tracker_rows(store, repo_id, ref, pm_url, now, log)
+    if not options.docs_collection:
+        _close_docs_rows(store, repo_id, now)
     if options.docs_collection:
         outcomes.append(
             _run_source(
@@ -1078,17 +1198,29 @@ def sync_repo(
     return outcomes
 
 
+def _close_docs_rows(store: HubStore, repo_id: int, now: _Now) -> None:
+    """`docs: outline`를 끈 저장소에 남은 문서 행을 닫는다. Outline을 부르지 않고 `sync_run`도 남기지 않는다."""
+    source_id = store.last_source_id(repo_id, "docs")
+    if source_id is None:
+        return
+    for kind in ("doc", "docs_collection"):
+        if store.entities(repo_id, kind):
+            _apply(store, source_id, repo_id, now, kind, [])
+
+
 def _close_tracker_rows(store: HubStore, repo_id: int, ref: RepoRef, pm_url: str, now: _Now, log: _Log) -> None:
     """`ledger.yml`이 모두 없어진 저장소에 남은 Plane 행을 닫는다.
 
     Plane을 부르지 않고 `sync_run`도 남기지 않는다. 닫을 때만 로그 한 줄을 남긴다.
     """
-    kinds = ("cycle", "tracker_project")
+    kinds = ("cycle", "tracker_project", "work_item", "tracker_meta")
     if not any(store.entities(repo_id, kind) for kind in kinds):
         return
     source_id = store.source_id("tracker", pm_url)
     for kind in kinds:
         _apply(store, source_id, repo_id, now, kind, [])
+    for link_source in ("plane_body_blocker", "plane_relation", "plane_doc_comment"):
+        store.replace_links(repo_id, link_source, [])  # 닫은 작업을 가리키는 선후·고정 문서 관계도 비운다
     extra = {"repo": f"{ref.owner}/{ref.name}", "error_kind": "no_ledger"}
     _emit(log, now, ref.tracker, "skipped", 0, "", 0, extra)
 
@@ -1121,6 +1253,7 @@ def _record_missing_path(
             for role, name, url, eligible in (
                 ("forge", repo.forge, forge_url, repo.forge in ("gitea", "gitlab") and bool(forge_url)),
                 ("tracker", repo.tracker, pm_url, repo.tracker == "plane" and bool(repo.tracker_workspace)),
+                ("docs", "outline", "", False),  # 문서 소스는 이미 대조한 적이 있을 때만 기록한다
             ):
                 source_id = store.last_source_id(repo.id, role)
                 if source_id is None and standard and eligible:

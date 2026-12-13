@@ -150,6 +150,8 @@ def parallel_ready(store: HubStore, repo_id: int) -> list[dict[str, Any]]:
         labels = attrs.get("labels", [])
         if attrs["state"] != "unstarted" or "paused" in labels or code in parents:
             continue
+        if not attrs.get("relations_at"):
+            continue  # 관계 API를 아직 읽지 못한 항목은 선행을 알 수 없다(복원·전수 수집 중)
         before = blockers.get(code, [])
         if any(items.get(blocker, {}).get("state") not in _DONE_KINDS for blocker in before):
             continue
@@ -385,17 +387,28 @@ def _trace_work(store: HubStore, repo: RepoRow, code: str, titles: dict[str, str
         "known": code in items,
         "commits": [_commit_row(store, repo.id, sha) for sha in commits],
         "docs": _uniq(docs, "ref"),
-        "blocked_by": [
-            _work_row(items, link.from_key, link.extra == "unresolved")
-            for link in store.links(repo.id, kind="blocks", to_kind="work_item", to_key=code)
-        ],
-        "blocks": [_work_row(items, link.to_key) for link in store.links(repo.id, kind="blocks", from_key=code)],
+        # 본문 `차단:`과 관계 API가 같은 선후 관계를 각각 남기므로 작업 코드로 한 번만 보인다(확인된 쪽 우선).
+        "blocked_by": _uniq(
+            sorted(
+                (
+                    _work_row(items, link.from_key, link.extra == "unresolved")
+                    for link in store.links(repo.id, kind="blocks", to_kind="work_item", to_key=code)
+                ),
+                key=lambda row: row["unresolved"],
+            ),
+            "code",
+        ),
+        "blocks": _uniq(
+            [_work_row(items, link.to_key) for link in store.links(repo.id, kind="blocks", from_key=code)], "code"
+        ),
     }
 
 
 def _trace_doc(store: HubStore, repo: RepoRow, url_id: str, titles: dict[str, str]) -> dict[str, Any]:
     items = _work_items(store, repo.id)
-    doc = next((view for view in store.entities(repo.id, "doc", None) if view.ext_key == url_id), None)
+    docs = [view for view in store.entities(repo.id, "doc", None) if view.ext_key == url_id]
+    # 서버 주소가 바뀌면 옛 소스의 닫힌 행이 남는다. 열린 행을 먼저 쓴다.
+    doc = next((view for view in docs if view.state == "open"), docs[0] if docs else None)
     pinned = [
         {**_work_row(items, link.from_key), "ref": link.to_key}
         for link in store.links(repo.id, kind="work_doc", to_kind="doc")

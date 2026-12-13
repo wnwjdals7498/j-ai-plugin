@@ -345,6 +345,8 @@ class HubStore:
                 "DELETE FROM sync_run WHERE repo_id = ? AND source_id IN (SELECT id FROM source WHERE kind = 'forge')",
                 (repo_id,),
             )
+            # 커밋 엔터티가 지워지므로 그 커밋의 트레일러 관계도 함께 지운다.
+            conn.execute("DELETE FROM link WHERE repo_id = ? AND source = 'commit_trailer'", (repo_id,))
             conn.execute(
                 "UPDATE repo SET forge = ?, owner = ?, name = ?, default_branch = '', html_url = '' WHERE id = ?",
                 (new_forge, ref_owner, ref_name, repo_id),

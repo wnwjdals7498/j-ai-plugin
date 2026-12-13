@@ -99,6 +99,19 @@ def _outcome_line(outcome: SyncOutcome) -> str:
     return f"{line} ({outcome.error_kind})" if outcome.error_kind else line
 
 
+def _docs_cache_key(settings: RepoSettings, env: Mapping[str, str]) -> tuple[str, str, str, str]:
+    """문서 어댑터를 나눠 쓰는 단위. 같은 주소·키라도 평문 `http://` 허용 호스트가 다르면 나눈다(가드 우회 방지)."""
+    docs_env = connection_env(settings.docs_conn, env)
+    docs_url = docs_env.get("FORGE_LEDGER_OUTLINE_URL", "").strip()
+    token = docs_env.get("FORGE_LEDGER_OUTLINE_TOKEN", "").strip()
+    return (
+        "outline",
+        docs_url,
+        ",".join(sorted(settings.docs_conn.allow_plaintext_hosts)),
+        bucket_name(docs_url, token),
+    )
+
+
 def _sync(
     store: HubStore,
     paths: list[str],
@@ -129,14 +142,7 @@ def _sync(
         return (*cache[forge_key], *cache[pm_key])
 
     def docs_for(settings: RepoSettings) -> Any:
-        docs_env = connection_env(settings.docs_conn, env)
-        docs_url = docs_env.get("FORGE_LEDGER_OUTLINE_URL", "").strip()
-        docs_key = (
-            "outline",
-            docs_url,
-            "",
-            bucket_name(docs_url, docs_env.get("FORGE_LEDGER_OUTLINE_TOKEN", "").strip()),
-        )
+        docs_key = _docs_cache_key(settings, env)
         if docs_key not in cache:
             cache[docs_key] = make_doc_hub(settings, env)
         return cache[docs_key]
@@ -249,13 +255,19 @@ def _run_status(args: argparse.Namespace, env: Mapping[str, str], now: _Now, out
 
 
 def _trace_repos(store: HubStore, repo_arg: Optional[str]) -> list[Any]:
-    """조회할 저장소. 현재 폴더(또는 `--repo`)가 허브에 등록돼 있으면 그 저장소만, 아니면 등록된 전체다."""
+    """조회할 저장소. 현재 폴더(또는 `--repo`)가 허브에 등록돼 있으면 그 저장소만이다.
+
+    `--repo`를 주었는데 등록돼 있지 않으면 빈 목록이다(다른 저장소 결과를 대신 보이지 않는다). 현재 폴더만 알 수
+    없을 때(git 저장소가 아니거나 미등록)는 등록된 전체에서 찾는다.
+    """
     try:
         target = _register_target(repo_arg)
-    except Exception:  # git 저장소가 아니면 전체에서 찾는다
+    except Exception:  # 경로를 읽지 못함
         target = None
     repo = None if target is None else store.find_repo_by_path(str(target))
-    return [repo] if repo is not None else store.repos()
+    if repo is not None:
+        return [repo]
+    return [] if repo_arg else store.repos()
 
 
 def hub_doc_titles(repo_root: Path, env: Mapping[str, str]) -> dict[str, str]:
@@ -276,7 +288,7 @@ def _run_trace(args: argparse.Namespace, env: Mapping[str, str], out: TextIO, er
     store = HubStore(default_state_dir(env))
     repos = _trace_repos(store, args.repo)
     if not repos:
-        print(render_text({"repos": []}), file=err)
+        print("허브에 등록되지 않은 저장소입니다" if args.repo else render_text({"repos": []}), file=err)
         return 1
     results = [(repo, row) for repo in repos for row in trace(store, repo, args.target)]
     if args.as_json:
