@@ -288,8 +288,13 @@ class SyncOptions:
     docs_collection: str = ""  # `docs: outline`일 때 컬렉션 이름. 비면 문서를 수집하지 않는다
     collect_doc_pins: bool = False  # 작업 댓글의 `[문서]` 기록을 읽는다(`docs: outline`일 때만)
     detail_budget: int = HUB_DETAIL_BUDGET  # 1회 대조에서 작업·문서 한 건씩 부르는 호출의 최대 수
+    # 이 복제본이 문서를 쓰지 않을 때(`docs: plane`), 남은 문서 행·고정 문서 관계를 정리해도 되는가. 같은 저장소의 다른
+    # 복제본이 `docs: outline`이면 그쪽 결과이므로 False다. 문서 대조를 생략한 경우(`collect_doc_pins`만 켜짐)는 정리하지 않는다.
+    clean_docs: bool = True
 
 
+# git의 공백은 ASCII 공백·탭뿐이다(`str.isspace`는 NBSP·전각 공백 등도 공백으로 본다)
+_BLANKS = " \t"
 # git이 직접 만든 트레일러 줄(이 머리말이 있으면 "알려진 트레일러"로 본다)
 _GIT_PREFIXES = ("Signed-off-by: ", "(cherry picked from commit ")
 
@@ -315,13 +320,13 @@ def _trailer_block(lines: list[str]) -> list[str]:
     첫 문단(제목)은 트레일러가 될 수 없다. 블록의 모든 줄이 트레일러이거나, 알려진 트레일러가 있고 트레일러 줄이
     아닌 줄의 1/3 이상이 트레일러이면 블록이다. 들여쓴 줄은 앞 줄에 이어진다.
     """
-    end_of_title = next((i for i, line in enumerate(lines) if not line.strip()), len(lines))
+    end_of_title = next((i for i, line in enumerate(lines) if not line.strip(_BLANKS)), len(lines))
     only_blank = True
     recognized = False
     trailer_lines = non_trailer_lines = continuation = 0
     for index in range(len(lines) - 1, end_of_title - 1, -1):
         line = lines[index]
-        if not line.strip():
+        if not line.strip(_BLANKS):
             if only_blank:
                 continue
             non_trailer_lines += continuation
@@ -333,10 +338,10 @@ def _trailer_block(lines: list[str]) -> list[str]:
             trailer_lines += 1
             continuation = 0
             recognized = True
-        elif _separator(line) >= 1 and not line[0].isspace():
+        elif _separator(line) >= 1 and line[0] not in _BLANKS:
             trailer_lines += 1
             continuation = 0
-        elif line[0].isspace():
+        elif line[0] in _BLANKS:
             continuation += 1
         else:
             non_trailer_lines += 1 + continuation
@@ -353,10 +358,11 @@ def commit_trailers(message: str) -> tuple[list[str], list[str]]:
     """
     text = message.replace("\r\n", "\n").replace("\r", "\n")
     parsed: list[list[str]] = []  # [토큰, 값]. 들여쓴 줄은 직전 트레일러 값에 공백 하나로 이어 붙인다
-    for line in _trailer_block(text.split("\n")):
-        if not line.strip():
+    # 주석 줄(`#`)은 git 기본 동작처럼 건너뛴다.
+    for line in _trailer_block([item for item in text.split("\n") if not item.startswith("#")]):
+        if not line.strip(_BLANKS):
             continue
-        if line[0].isspace():
+        if line[0] in _BLANKS:
             if parsed:
                 parsed[-1][1] = f"{parsed[-1][1]} {line.strip()}".strip()
             continue
@@ -365,7 +371,8 @@ def commit_trailers(message: str) -> tuple[list[str], list[str]]:
             continue
         position = _separator(line)
         if position >= 1:
-            parsed.append([line[:position].rstrip(), line[position + 1 :].strip()])
+            # 값의 앞뒤 공백은 2단계 판독(`str.strip`)과 같게 자른다
+            parsed.append([line[:position].rstrip(_BLANKS), line[position + 1 :].strip()])
         else:
             parsed.append(["", ""])
     works: list[str] = []
@@ -480,6 +487,13 @@ def _sync_forge(
 def _detail_stamp(updated_at: str) -> str:
     """상세를 읽었다는 표지. `updated_at`이 비어 있는 항목도 읽은 것으로 구분되도록 `-`를 쓴다."""
     return updated_at or "-"
+
+
+def _pins_at(options: SyncOptions, before: Mapping[str, Any]) -> str:
+    """댓글을 읽은 시점 표지. 문서를 쓰지 않는 복제본(정리 대상)은 읽은 적 없는 것으로 비우고, 다른 복제본이 읽은 것은 둔다."""
+    if options.collect_doc_pins:
+        return "" if options.full_commits else str(before.get("pins_at", ""))
+    return "" if options.clean_docs else str(before.get("pins_at", ""))
 
 
 def _item_order(attrs: Mapping[str, Any]) -> tuple[int, str, int]:
@@ -606,9 +620,7 @@ def _collect_items(
                 # 관계·댓글을 읽은 시점의 updated_at. `--full-commits`는 비워 모두 다시 읽게 한다.
                 # 댓글 수집이 꺼진 동안(`docs: plane`)에는 읽은 적 없는 것으로 둔다.
                 "relations_at": "" if options.full_commits else str(before.get("relations_at", "")),
-                "pins_at": ""
-                if options.full_commits or not options.collect_doc_pins
-                else str(before.get("pins_at", "")),
+                "pins_at": _pins_at(options, before),
             }
             attrs_by_code[code] = attrs
             stamp = _detail_stamp(attrs["updated_at"])
@@ -709,7 +721,7 @@ def _collect_items(
             keys=list(pin_links),
         )
         store.prune_links(repo_id, "plane_doc_comment", "from_key", codes)
-    else:
+    elif options.clean_docs:
         store.replace_links(repo_id, "plane_doc_comment", [])  # 문서 수집이 꺼졌으면 남은 고정 기록도 비운다
     return SourceResult("partial" if error else "ok", error, truncated, cursor)
 
@@ -913,6 +925,28 @@ def _repo_tracker_workspace(store: HubStore, ref: RepoRef, env: Mapping[str, str
             return settings.hub_workspace
     # 다른 경로의 설정을 판정하지 못했다면 이전 값을 보존한다.
     return repo.tracker_workspace if unreadable else ""
+
+
+def _docs_outline_elsewhere(store: HubStore, ref: RepoRef, env: Mapping[str, str]) -> bool:
+    """같은 저장소의 다른 복제본 중 `docs: outline`인 것이 있는가. 설정을 읽지 못한 복제본은 이전 대조 기록으로 판단한다."""
+    repo = next(
+        (row for row in store.repos() if (row.forge, row.owner, row.name) == (ref.forge, ref.owner, ref.name)), None
+    )
+    if repo is None:
+        return False
+    had_docs = store.last_source_id(repo.id, "docs") is not None
+    for path in repo.local_paths:
+        if path_key(path) == path_key(ref.path) or not os.path.isdir(path):
+            continue
+        try:
+            other = resolve_settings(Path(path), env, exact_root=True)
+        except (ValueError, OSError):
+            if had_docs:
+                return True
+            continue
+        if other.docs == "outline":
+            return True
+    return False
 
 
 def _check_previous_sources(
@@ -1176,7 +1210,7 @@ def sync_repo(
         )
     elif not workspace:
         _close_tracker_rows(store, repo_id, ref, pm_url, now, log)
-    if not options.docs_collection:
+    if not options.docs_collection and options.clean_docs and not options.collect_doc_pins:
         _close_docs_rows(store, repo_id, now)
     if options.docs_collection:
         outcomes.append(
@@ -1348,6 +1382,7 @@ def sync_paths(
             links_since_commit=settings.links_since_commit,
             docs_collection=settings.docs_collection if settings.docs == "outline" and docs_for is not None else "",
             collect_doc_pins=settings.docs == "outline",
+            clean_docs=settings.docs != "outline" and not _docs_outline_elsewhere(store, ref, env),
         )
         docs, docs_url, docs_failure = None, "", ""
         if options.docs_collection and docs_for is not None:

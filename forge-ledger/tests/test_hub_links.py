@@ -17,16 +17,16 @@ from typing import Any, Optional
 from unittest.mock import patch
 
 from ledger.adapters import CycleInfo, DocDetail, DocSummary, ProjectInfo
-from ledger.config import PlaneProject
+from ledger.config import LedgerConfig, PlaneProject, save_config
 from ledger.errors import ServiceError
 from ledger.gitea import GiteaClient, GiteaSettings
 from ledger.hubcli import run_hub
 from ledger.hubstore import SCHEMA_VERSION, EntityRow, HubStore, LinkRow
-from ledger.hubsync import RepoRef, SyncOptions, _record_missing_path, commit_trailers, sync_repo
+from ledger.hubsync import RepoRef, SyncOptions, _record_missing_path, commit_trailers, sync_paths, sync_repo
 from ledger.hubview import doc_change_warnings, parallel_ready, render_session, repo_summary, trace
 from ledger.plane import PlaneUnavailable
 from tests.hub_fakes import FakeGiteaServer
-from tests.platform_support import home_env
+from tests.platform_support import home_env, state_env
 
 TOKEN = "tok" + "e" * 30
 STATE_IDS = {"s-todo": "unstarted", "s-doing": "started", "s-done": "completed", "s-cancel": "cancelled"}
@@ -262,6 +262,21 @@ class TrailerParseTest(unittest.TestCase):
         "trailing blanks": "feat: x\n\nWork: HUB-11\n\n\n",
         "tab continuation": f"feat: x\n\nDoc:\t\n\t{DOC_B}@2\n",
         "bad separator name": "feat: x\n\nWork items: HUB-12\n",
+        # `#` 주석 줄은 git 기본 동작(commentChar)처럼 건너뛴다
+        "comment line before trailer": "feat: x\n\n# comment\nWork: HUB-1\n",
+        "comment line between trailers": f"feat: x\n\nWork: HUB-2\n# 주석\nDoc: {DOC_A}@5\n",
+        "comment line in title": "# 주석\nfeat: x\n\nWork: HUB-3\n",
+        "comment only paragraph": "feat: x\n\n# 주석 하나\n# 주석 둘\n",
+        "comment line as blank separator": "feat: x\n# 주석\nWork: HUB-4\n",
+        # git의 공백은 ASCII 공백·탭뿐이다(NBSP·전각 공백·VT·FF는 공백이 아니다)
+        "nbsp-only line is not blank": "feat: x\n\u00a0\nWork: HUB-5\n",
+        "ideographic space line is not blank": "feat: x\n\u3000\nWork: HUB-6\n",
+        "vt line is not blank": "feat: x\n\x0b\nWork: HUB-7\n",
+        "ff line is not blank": "feat: x\n\x0c\nWork: HUB-8\n",
+        "nbsp value": "feat: x\n\nWork:\u00a0HUB-9\n",
+        "nbsp before colon": "feat: x\n\nWork\u00a0: HUB-10\n",
+        "nbsp continuation": f"feat: x\n\nDoc:\n\u00a0{DOC_A}@5\n",
+        "space-only blank line": "feat: x\n \t \nWork: HUB-11\n",
     }
 
     def test_same_result_as_git_interpret_trailers(self) -> None:
@@ -986,6 +1001,97 @@ class ReviewFixesTest(_HubCase):
         outcomes = _record_missing_path(self.store, str(self.tmp / "work"), _now, lambda _: None, {})
         self.assertEqual(sorted(o.source for o in outcomes), ["gitea", "outline", "plane"])
         self.assertTrue(all((o.result, o.error_kind) == ("skipped", "path_missing") for o in outcomes))
+
+
+class MultiCloneDocsTest(_HubCase):
+    """같은 저장소의 복제본마다 `docs` 설정이 다를 때, `docs: outline`이 아닌 복제본의 대조가 문서 결과를 지우지 않는다."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.outline.set_doc(DOC_A, 6, "바뀐 본문", "설계 문서")
+        self.plane.add_item(1)
+        self.plane.comments["id-1"] = [_pin(DOC_A, 5, "b" * 12)]
+        self.clone_a = self._clone("a", docs="outline")
+
+    def _clone(self, name: str, *, docs: Optional[str]) -> Path:
+        root = self.tmp / name
+        root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "remote", "add", "origin", "git@host:o/n.git"], cwd=root, check=True, capture_output=True
+        )
+        if docs is not None:
+            config = LedgerConfig(
+                method_version=1,
+                workspace="ws",
+                projects=[PlaneProject("HUB", "허브", True)],
+                docs=docs,
+                outline_collection="문서" if docs == "outline" else "",
+            )
+            save_config(config, root / ".ledger" / "ledger.yml")
+        return root
+
+    def run_paths(self, *clones: Path, docs_for: bool = True, store: Optional[HubStore] = None) -> None:
+        sync_paths(
+            store or self.store,
+            [str(clone) for clone in clones],
+            lambda: (self.forge, self.gitea.base_url),
+            lambda _: (self.plane, "http://pm.invalid"),  # type: ignore[arg-type, return-value]
+            _now,
+            self.events.append,
+            env=state_env(self.tmp),
+            docs_for=(lambda _: (self.outline, "http://docs.invalid")) if docs_for else None,  # type: ignore[arg-type, return-value]
+        )
+
+    def open_docs(self) -> list[str]:
+        return [v.ext_key for v in self.store.entities(self.repo_id(), "doc")]
+
+    def assert_docs_intact(self) -> None:
+        repo = self.repo_id()
+        self.assertEqual(self.open_docs(), [DOC_A])
+        self.assertEqual([v.ext_key for v in self.store.entities(repo, "docs_collection")], ["col-1"])
+        self.assertEqual(len(self.store.links(repo, kind="work_doc")), 1)
+        self.assertEqual(len(doc_change_warnings(self.store, repo)), 1)  # D8 경고
+
+    def _alternate(self, other: Path) -> None:
+        self.run_paths(self.clone_a)
+        self.assert_docs_intact()
+        for _ in range(2):  # 교대로 대조해도 문서 결과가 남고, 평시 호출 수 기준이 유지된다
+            self.run_paths(other)
+            self.assert_docs_intact()
+            self.outline.calls = 0
+            comments_before = self.plane.names.count("list_comments")
+            self.run_paths(self.clone_a)
+            self.assert_docs_intact()
+            self.assertEqual(self.outline.calls, 2)  # 컬렉션·목록. 본문은 다시 읽지 않는다
+            self.assertEqual(self.plane.names.count("list_comments"), comments_before)  # 댓글도 다시 읽지 않는다
+        fresh = HubStore(self.tmp / "fresh")
+        self.run_paths(self.clone_a, store=fresh)
+        self.assertEqual(self.snapshot(), self.snapshot(fresh))  # 증분 = 재수집
+
+    def test_plane_docs_clone_does_not_clear_outline_clone_results(self) -> None:
+        self._alternate(self._clone("b", docs="plane"))
+
+    def test_clone_without_ledger_does_not_clear_outline_clone_results(self) -> None:
+        self._alternate(self._clone("b", docs=None))
+
+    def test_skipping_docs_sync_does_not_close_outline_rows(self) -> None:
+        self.run_paths(self.clone_a)
+        self.run_paths(self.clone_a, docs_for=False)  # 문서 대조만 생략(어댑터 없음)
+        self.assert_docs_intact()
+        self.assertEqual(self.plane.names.count("list_comments"), 1)
+
+    def test_last_outline_clone_switching_to_plane_still_cleans_up(self) -> None:
+        self.run_paths(self.clone_a)
+        self.assert_docs_intact()
+        save_config(
+            LedgerConfig(method_version=1, workspace="ws", projects=[PlaneProject("HUB", "허브", True)]),
+            self.clone_a / ".ledger" / "ledger.yml",
+        )
+        self.run_paths(self.clone_a)
+        repo = self.repo_id()
+        self.assertEqual(self.open_docs(), [])
+        self.assertEqual(self.store.links(repo, kind="work_doc"), [])
 
 
 if __name__ == "__main__":
