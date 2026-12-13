@@ -100,6 +100,7 @@ class HookTest(unittest.TestCase):
         self.assertTrue(message.startswith('[herdr-flow] 이 세션은 herdr 안의 메인 세션이다(HERDR_ENV=1).'))
         self.assertIn('호스트: agy', message)
         self.assertEqual(json.loads(self.run_hook([self.SCRIPT, 'agy'], {})), {})
+        self.assertIn('호스트: opencode', self.run_hook([self.SCRIPT, 'opencode'], {'HERDR_ENV': '1'}))
 
 
 class LauncherTest(unittest.TestCase):

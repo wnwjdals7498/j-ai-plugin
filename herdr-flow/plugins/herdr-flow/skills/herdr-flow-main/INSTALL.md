@@ -1,6 +1,6 @@
 # herdr-flow 설치 (Linux·macOS·Windows)
 
-전제: herdr, Python 3.9 이상, 쓰려는 CLI(`claude`, `codex`, `agy`)가 설치돼 있고 각 CLI에 한 번 로그인해 설정 폴더가 있다. Windows에서 `python3`은 Microsoft Store 별칭이라 실행이 막힐 수 있다. `python`, `py -3` 또는 절대 경로를 쓴다.
+전제: herdr, Python 3.9 이상, 쓰려는 CLI(`claude`, `codex`, `agy`, `opencode`)가 설치돼 있고 각 CLI에 한 번 로그인해 설정 폴더가 있다. Windows에서 `python3`은 Microsoft Store 별칭이라 실행이 막힐 수 있다. `python`, `py -3` 또는 절대 경로를 쓴다.
 
 ## 1. 플러그인 설치
 
@@ -34,6 +34,24 @@ python <플러그인 폴더>/scripts/hflow.py install-hosts   # hflow가 PATH에
 **데몬 모드를 herdr 패널에서 돌리기 전**: 서브·메인에 쓸 계정(`CLAUDE_CONFIG_DIR`)마다 대상 저장소의 원본 폴더에서 `claude`를 한 번 실행해 폴더 신뢰를 직접 승인한다(worktree는 원본 저장소의 신뢰를 따른다. 데몬은 대신 승인하지 않는다. 미리 안 해 두면 창이 뜬 패널을 닫지 않고 남기니 `hflow status`의 "사람이 눌러야 함" 줄이 알려 주는 패널에서 직접 누른다). herdr 백엔드는 실제 Claude Code로 끝까지 도는 것을 확인했다(`references/daemon.md` 2절). 확인된 경로는 headless(`BACKEND=headless`)다.
 - 바꾸는 설정 파일은 `<파일>.bak-<시각>-herdr-flow`로 백업한다. 링크가 아닌 실제 폴더가 같은 이름으로 있거나 JSON이 깨져 있으면 `STOP:`을 내고 아무것도 바꾸지 않는다.
 - Windows에서 심볼릭 링크 권한(개발자 모드)이 없으면 디렉터리 연결(junction)을 만든다.
+
+### opencode
+
+```bash
+hflow install-hosts --host opencode                    # dry-run
+hflow install-hosts --host opencode --apply            # 적용
+hflow install-hosts --host opencode --remove --apply   # 제거
+```
+
+- 대상은 `~/.config/opencode`(`XDG_CONFIG_HOME`이 있으면 `$XDG_CONFIG_HOME/opencode`)다. PATH에 `opencode`가 없으면 설치하지 않는다. 기본 대상(`--host` 없음)에는 들지 않는다.
+- 등록하는 것: `skills/herdr-flow-main`, `skills/herdr-flow-sub` 링크와 `plugins/herdr-flow.js`. `opencode.json(c)`와 `AGENTS.md`는 고치지 않는다. 모델 제공자 설정은 이 명령의 일이 아니다.
+- OpenCode에는 세션 시작 훅이 없다. 플러그인이 `session_start.py opencode`의 출력을 **모델 요청마다** 시스템 문맥에 넣는다(herdr 밖이면 아무것도 넣지 않는다). OpenCode가 안에서 띄우는 하위 에이전트의 요청에도 같은 안내가 들어간다.
+- **OpenCode 2의 공유 백그라운드 서비스**는 패널의 환경 변수(`HERDR_ENV`, `HERDR_CREW_ROLE`)를 받지 않으므로 플러그인이 안내를 넣지 않는다. herdr 패널에서는 `opencode --standalone`(`opencode run --standalone`)으로 띄우거나 `opencode service set disabled true`를 쓴다. 직접 띄운 `opencode serve`에 붙는 경우도 같다.
+- 링크와 플러그인 파일은 **이 명령을 실행한 플러그인 폴더**를 가리킨다. 브랜치를 바꾸는 작업 폴더가 아니라 고정된 사본에서 실행하고, 폴더를 옮기면 다시 `--apply` 한다.
+- `--remove`는 이 명령이 만든 링크(링크만, 원본은 그대로)와 플러그인 파일만 지운다. 같은 이름의 실제 폴더나 다른 사람이 만든 `herdr-flow.js`는 두고 알린다.
+- OpenCode는 `~/.claude/skills`와 `~/.agents/skills`도 읽는다. 거기 남은 옛 `herdr-crew` 링크는 opencode에도 보인다(4절에서 해제).
+- **L1 보안 훅은 등록하지 않는다.** herdr-flow의 L1은 Claude Code의 PreToolUse용이고 opencode용은 만들지 않았다. 그래서 opencode는 데몬 모드 서브로 쓰지 않는다.
+- 근거: OpenCode 공식 문서(skills·plugins·config)와 저장소 소스(1.19.6, 2.0.0). 자동 시험은 생성된 플러그인을 Node로 불러 확인한다. **실제 OpenCode에서는 아직 확인하지 않았다.**
 
 ## 3. 호스트별 계정 설정(필요할 때만)
 

@@ -58,7 +58,7 @@ claude plugin install herdr-flow@j-ai-plugins
 codex plugin add herdr-flow@j-ai-plugins
 ```
 
-- 설치·계정 설정·agy 등록(`hflow install-hosts`): [INSTALL](herdr-flow/plugins/herdr-flow/skills/herdr-flow-main/INSTALL.md). 설계 결정: [decisions](herdr-flow/docs/decisions.md)
+- 설치·계정 설정·agy·opencode 등록(`hflow install-hosts`): [INSTALL](herdr-flow/plugins/herdr-flow/skills/herdr-flow-main/INSTALL.md). 설계 결정: [decisions](herdr-flow/docs/decisions.md)
 - 개발 검사: `python -m unittest discover -s herdr-flow/tests`
 
 ## 마켓플레이스 구조

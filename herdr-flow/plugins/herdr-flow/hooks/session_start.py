@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""herdr-flow 세션 시작 훅. 사용: session_start.py <claude|codex|agy>
+"""herdr-flow 세션 시작 훅. 사용: session_start.py <claude|codex|agy|opencode>
 
 herdr 안(HERDR_ENV=1)일 때만 메인/서브 역할 한 줄을 문맥에 넣는다.
-claude·codex는 stdout 텍스트, agy는 injectSteps JSON을 쓴다. 출력은 로캘과 상관없이 UTF-8이다.
+claude·codex·opencode는 stdout 텍스트, agy는 injectSteps JSON을 쓴다. 출력은 로캘과 상관없이 UTF-8이다.
 Linux·macOS·Windows 공용이다. 환경 변수 이름(HERDR_ENV, HERDR_CREW_ROLE)은 herdr-crew와 같다.
 """
 import json
@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-HOSTS = ('claude', 'codex', 'agy')
+HOSTS = ('claude', 'codex', 'agy', 'opencode')
 ROOT = Path(__file__).resolve().parent.parent
 
 

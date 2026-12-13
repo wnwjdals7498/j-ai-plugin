@@ -5,7 +5,7 @@
 | 호스트 | `HFLOW` |
 |---|---|
 | claude (플러그인 설치) | `hflow`(플러그인 `bin`이 PATH에 들어간다. PowerShell은 `hflow.cmd`도 같다) |
-| codex, agy, 플러그인 없이 링크만 건 claude | `python <hflow 폴더>/scripts/hflow.py`. Windows에서 `python3`은 쓰지 않는다. `python`, `py -3`, 설정한 경로 중 되는 것을 쓴다 |
+| codex, agy, opencode, 플러그인 없이 링크만 건 claude | `python <hflow 폴더>/scripts/hflow.py`. Windows에서 `python3`은 쓰지 않는다. `python`, `py -3`, 설정한 경로 중 되는 것을 쓴다 |
 
 아래 `CREW`는 모두 `<HFLOW> crew --main <호스트>`다.
 
@@ -35,3 +35,14 @@
 | 메인 에이전트 | agy. `pick`은 agy 모델(hydrogen, argon 등 agy가 제공하는 모든 모델)을 다른 모든 에이전트 뒤로 보낸다. |
 | 대기 방법 | 셸 명령 `herdr agent wait <name> --timeout 600000`을 실행한다. 시간 초과면 `herdr agent read <name> --source recent-unwrapped --lines 40`으로 진행 여부만 보고 다시 기다린다. 그다음 `herdr pane wait-output <pane> --regex "(?m)^[^\r\n[:alnum:]]*CREW-DONE <task-id>[ \t\r]*$" --source recent-unwrapped --lines 400 --timeout 3000`. |
 | 내장 서브에이전트 | agy swarm·subagent 기능. `references/rules.md` 5절 마지막 순위다. |
+
+## opencode (OpenCode)
+
+| 항목 | 값 |
+|---|---|
+| `CREW` | `<HFLOW> crew --main opencode` |
+| 메인 에이전트 | opencode. |
+| 대기 방법 | 셸 명령 `herdr agent wait <name> --timeout 600000`을 실행한다(셸 도구 시간 제한보다 짧게). 시간 초과면 `herdr agent read <name> --source recent-unwrapped --lines 40`으로 진행 여부만 보고 다시 기다린다. 그다음 `herdr pane wait-output <pane> --regex "(?m)^[^\r\n[:alnum:]]*CREW-DONE <task-id>[ \t\r]*$" --source recent-unwrapped --lines 400 --timeout 3000`. |
+| 내장 서브에이전트 | OpenCode의 하위 에이전트 기능. `references/rules.md` 5절 마지막 순위다. |
+
+OpenCode 2는 `opencode --standalone`으로 띄워야 세션 시작 안내가 들어간다(`INSTALL.md`).

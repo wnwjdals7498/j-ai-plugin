@@ -1,10 +1,12 @@
-"""agy·여러 Claude 계정(필요하면 Codex)에 스킬 링크와 세션 시작 훅을 등록한다. 옛 herdr-crew 해제는 따로 지시할 때만 한다.
+"""agy·여러 Claude 계정(필요하면 Codex·opencode)에 스킬 링크와 세션 시작 안내를 등록한다. 옛 herdr-crew 해제는 따로 지시할 때만 한다.
 
-사용: hflow install-hosts [--apply] [--host claude|codex|agy]... [--python 경로] [--legacy-only]
+사용: hflow install-hosts [--apply] [--host claude|codex|agy|opencode]... [--python 경로] [--legacy-only | --remove]
 
 - 기본은 dry-run이다. 바꿀 내용만 출력하고 아무것도 쓰지 않는다. `--apply`가 있어야 바꾼다.
 - 설치 대상 기본값은 Claude 계정(`local.json`까지 반영)과 agy다. Claude·Codex 마켓플레이스로 플러그인을 설치한 호스트는 훅이
-  이미 있으므로 대상에서 뺀다(중복 훅 방지). Codex가 필요하면 `--host codex`.
+  이미 있으므로 대상에서 뺀다(중복 훅 방지). Codex가 필요하면 `--host codex`, opencode는 `--host opencode`.
+- opencode는 세션 시작 훅이 없어 `<설정 폴더>/plugins/herdr-flow.js`를 만든다(`hooks/opencode_plugin.js`). 설정 JSON은 고치지 않는다.
+- `--remove --host opencode`는 이 명령이 만든 opencode 스킬 링크와 플러그인 파일만 지운다(다른 호스트의 제거는 없다).
 - **설치는 옛 herdr-crew를 건드리지 않는다.** `--legacy-only`를 주면 새로 설치하지 않고 옛 herdr-crew의 스킬 링크(`herdr-crew`,
   `herdr-crew-claude|codex|agy`)와 세션 시작 훅만 해제한다(`--host`가 없으면 설치된 모든 호스트). 링크는 링크 자체만 지운다. 링크가 가리키는 원본 폴더는 지우지 않는다. 링크가 아닌 실제 폴더는 건드리지 않고 알린다.
 - 훅 명령은 기록하기 전에 이 컴퓨터의 셸(Windows: Git Bash·cmd·PowerShell, 그 밖: sh)로 실제로 실행해 확인한다. 하나라도
@@ -32,9 +34,11 @@ from .util import WINDOWS, expand
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 HOOK_SCRIPT = PLUGIN_ROOT / 'hooks' / 'session_start.py'
+OPENCODE_TEMPLATE = PLUGIN_ROOT / 'hooks' / 'opencode_plugin.js'
+OPENCODE_MARK = 'herdr-flow:opencode-plugin'  # 이 표지가 있는 파일만 덮어쓰거나 지운다
 SKILL_NAMES = ('herdr-flow-main', 'herdr-flow-sub')
 LEGACY_LINKS = ('herdr-crew', 'herdr-crew-claude', 'herdr-crew-codex', 'herdr-crew-agy')
-HOST_CHOICES = ('claude', 'codex', 'agy')
+HOST_CHOICES = ('claude', 'codex', 'agy', 'opencode')
 DEFAULT_HOSTS = ('claude', 'agy')
 NEW_HOOK_RE = re.compile(r'herdr-flow.*session_start\.py')
 LEGACY_HOOK_RE = re.compile(
@@ -124,28 +128,48 @@ def _shell_runs(cmd):
     return runs
 
 
-def verify_hook_cmd(cmd):
-    """훅 명령을 서브 세션 환경으로 실제로 실행해 안내 문구가 나오는지 본다. 실패하면 Stop."""
+def _verify_run(args, shell, where, cmd):
+    """서브 세션 환경으로 실제로 실행해 안내 문구가 나오는지 본다. 실패하면 Stop."""
     env = {k: v for k, v in os.environ.items() if not k.startswith('HFLOW_')}
     env.update(HERDR_ENV='1', HERDR_CREW_ROLE='sub')
+    try:
+        result = proc.run(args, shell=shell, capture_output=True, env=env, stdin=subprocess.DEVNULL,
+                          timeout=VERIFY_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Stop(f'훅 명령을 {where}에서 실행하지 못했다: {cmd} ({exc})') from exc
+    if result.returncode != 0 or b'[herdr-flow]' not in result.stdout:
+        detail = result.stderr.decode('utf-8', 'replace').strip()[:300]
+        raise Stop(f'훅 명령이 {where}에서 동작하지 않는다(종료 코드 {result.returncode}): {cmd} {detail}')
+
+
+def verify_hook_cmd(cmd):
+    """설정 파일에 적을 훅 명령을 이 컴퓨터의 셸마다 실행해 본다."""
     for name, args, shell in _shell_runs(cmd):
-        try:
-            result = proc.run(args, shell=shell, capture_output=True, env=env, stdin=subprocess.DEVNULL,
-                                    timeout=VERIFY_TIMEOUT)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise Stop(f'훅 명령을 {name}에서 실행하지 못했다: {cmd} ({exc})') from exc
-        if result.returncode != 0 or b'[herdr-flow]' not in result.stdout:
-            detail = result.stderr.decode('utf-8', 'replace').strip()[:300]
-            raise Stop(f'훅 명령이 {name}에서 동작하지 않는다(종료 코드 {result.returncode}): {cmd} {detail}')
+        _verify_run(args, shell, name, cmd)
+
+
+def opencode_plugin_text(python):
+    """opencode 플러그인 파일 내용. 플러그인은 셸 없이 `python session_start.py opencode`를 실행한다."""
+    text = OPENCODE_TEMPLATE.read_text(encoding='utf-8')
+    return (text.replace('__HFLOW_PYTHON__', json.dumps(Path(python).as_posix()))
+            .replace('__HFLOW_SCRIPT__', json.dumps(HOOK_SCRIPT.as_posix())))
+
+
+def is_own_plugin(path):
+    try:
+        return path.is_file() and OPENCODE_MARK in path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 class Installer:
-    def __init__(self, apply=False, hosts=DEFAULT_HOSTS, python=None, install=True, legacy=False):
+    def __init__(self, apply=False, hosts=DEFAULT_HOSTS, python=None, install=True, legacy=False, remove=False):
         self.apply = apply
         self.hosts = tuple(hosts)
         self.python = python or sys.executable
         self.install = install
         self.legacy = legacy
+        self.remove = remove
         self.ts = time.strftime('%Y%m%d-%H%M%S')
         self.home = Path.home()
         self.verified = set()
@@ -280,15 +304,15 @@ class Installer:
                 plans.append({'dst': dst, 'src': src, 'action': 'create'})
         return plans
 
-    def plan_legacy_links(self, skills_dir):
-        """옛 herdr-crew 링크를 찾는다. (제거할 링크, 알릴 말) 목록. 링크가 아니면 건드리지 않는다."""
+    def plan_unlinks(self, skills_dir, names, prefix=''):
+        """지울 링크를 찾는다. (제거할 링크, 알릴 말) 목록. 링크가 아니거나 대상 이름이 다르면 건드리지 않는다."""
         remove, notes = [], []
-        for name in LEGACY_LINKS:
+        for name in names:
             path = skills_dir / name
             if not os.path.lexists(path):
                 continue
             if not self.is_link(path):
-                notes.append(f'옛 이름이지만 링크가 아니라 건드리지 않음 {path}')
+                notes.append(f'{prefix}링크가 아니라 건드리지 않음 {path}')
                 continue
             try:
                 target = os.readlink(path)
@@ -301,6 +325,33 @@ class Installer:
             self.check_dir_writable(skills_dir)
             remove.append((path, target))
         return remove, notes
+
+    # ---- opencode 플러그인 파일 ----
+    def plan_opencode_plugin(self, path):
+        content = opencode_plugin_text(self.python)
+        state = 'added'
+        if os.path.lexists(path):
+            if not is_own_plugin(path):
+                raise Stop(f'herdr-flow가 만든 파일이 아닌 것이 이미 있음 {path}')
+            state = 'ok' if path.read_text(encoding='utf-8') == content else 'updated'
+        if state != 'ok':
+            self.check_file_writable(path)
+        return {'path': path, 'content': content, 'state': state}
+
+    def apply_opencode_plugin(self, plan):
+        path = plan['path']
+        if plan['state'] != 'ok':
+            self.backup(path)
+            if self.apply:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(plan['content'], encoding='utf-8')
+        self.say('plugin ' + plan['state'], path)
+
+    def apply_plugin_removal(self, path):
+        self.backup(path)
+        if self.apply:
+            path.unlink()
+        self.say('plugin removed' if self.apply else 'plugin remove', path)
 
     # ---- 훅 ----
     @staticmethod
@@ -442,36 +493,75 @@ class Installer:
                           'settings': self.home / '.gemini' / 'config' / 'hooks.json', 'default': {}})
         else:
             found.append({'note': 'agy 없음, 건너뜀'})
+        if 'opencode' in self.hosts:
+            # 제거는 opencode를 먼저 지운 뒤에도 할 수 있어야 한다.
+            if self.remove or shutil.which('opencode'):
+                folder = self.opencode_dir()
+                found.append({'label': f'opencode: 설정 폴더 {folder}', 'host': 'opencode', 'skills': folder / 'skills',
+                              'settings': folder / 'plugins' / 'herdr-flow.js', 'default': {}})
+            else:
+                found.append({'note': 'opencode 없음, 건너뜀'})
         return found
+
+    def opencode_dir(self):
+        """OpenCode 1·2의 전역 설정 폴더. Windows에서도 `~/.config`를 쓴다."""
+        base = os.environ.get('XDG_CONFIG_HOME')
+        return (Path(base) if base else self.home / '.config') / 'opencode'
 
     def plan(self):
         actions = []
         for target in self.targets():
             if 'note' in target:
-                actions.append({'kind': 'note', 'parts': (target['note'],)})
+                if not self.remove or 'opencode' in target['note']:
+                    actions.append({'kind': 'note', 'parts': (target['note'],)})
                 continue
             if target['host'] not in self.hosts:
                 if self.install:
                     self.note_leftovers(actions, target)
                 continue
-            action = {'kind': 'target', 'label': target['label'], 'links': [], 'legacy_links': [], 'notes': [], 'hook': None}
+            action = {'kind': 'target', 'label': target['label'], 'links': [], 'legacy_links': [], 'notes': [], 'hook': None,
+                      'plugin': None, 'plugin_removal': None, 'removed_links': []}
+            if self.remove:
+                self.plan_removal(action, target)
+                actions.append(action)
+                continue
             if self.install:
                 action['links'] = self.plan_new_links(target['skills'])
             if self.legacy:
-                action['legacy_links'], action['notes'] = self.plan_legacy_links(target['skills'])
-            cmd = hook_cmd(self.python, target['host']) if self.install else ''
-            if self.install and cmd not in self.verified:
-                verify_hook_cmd(cmd)
-                self.verified.add(cmd)
-            if target['host'] == 'agy':
-                action['hook'] = self.plan_agy_hook(target['settings'], cmd, self.install, self.legacy)
+                action['legacy_links'], action['notes'] = self.plan_unlinks(target['skills'], LEGACY_LINKS, '옛 이름이지만 ')
+            if target['host'] == 'opencode':
+                if self.install:
+                    _verify_run([self.python, str(HOOK_SCRIPT), 'opencode'], False, 'opencode 플러그인 방식',
+                                f'{self.python} {HOOK_SCRIPT} opencode')
+                    action['plugin'] = self.plan_opencode_plugin(target['settings'])
             else:
-                action['hook'] = self.plan_nested_hook(target['settings'], target['default'], target['host'], cmd,
-                                                       self.install, self.legacy)
+                cmd = hook_cmd(self.python, target['host']) if self.install else ''
+                if self.install and cmd not in self.verified:
+                    verify_hook_cmd(cmd)
+                    self.verified.add(cmd)
+                if target['host'] == 'agy':
+                    action['hook'] = self.plan_agy_hook(target['settings'], cmd, self.install, self.legacy)
+                else:
+                    action['hook'] = self.plan_nested_hook(target['settings'], target['default'], target['host'], cmd,
+                                                           self.install, self.legacy)
             actions.append(action)
             if self.install:
                 self.note_leftovers(actions, target)
+                if target['host'] == 'opencode':
+                    actions.append({'kind': 'note', 'parts': (
+                        '주의: OpenCode 2의 공유 백그라운드 서비스에서는 안내를 넣지 않는다. herdr 패널에서는 `opencode --standalone`으로 띄운다',)})
         return actions
+
+    def plan_removal(self, action, target):
+        action['removed_links'], action['notes'] = self.plan_unlinks(target['skills'], SKILL_NAMES)
+        path = target['settings']
+        if not os.path.lexists(path):
+            return
+        if is_own_plugin(path):
+            self.check_file_writable(path)
+            action['plugin_removal'] = path
+        else:
+            action['notes'].append(f'herdr-flow가 만든 파일이 아니라 건드리지 않음 {path}')
 
     def note_leftovers(self, actions, target):
         """설치할 때 옛 herdr-crew가 남아 있으면 알리기만 한다(세션 시작 지시가 둘 다 들어간다)."""
@@ -497,10 +587,17 @@ class Installer:
                 self.apply_new_link(link)
             if action['hook']:
                 self.apply_hook(action['hook'])
+            if action['plugin']:
+                self.apply_opencode_plugin(action['plugin'])
             for note in action['notes']:
                 self.say('주의:', note)
             for path, target in action['legacy_links']:
-                self.apply_legacy_link(path, target)
+                self.apply_unlink(path, target, 'old link')
+            # 제거는 안내(플러그인)를 먼저 끄고 스킬 링크를 지운다.
+            if action['plugin_removal']:
+                self.apply_plugin_removal(action['plugin_removal'])
+            for path, target in action['removed_links']:
+                self.apply_unlink(path, target, 'link')
         if not self.apply:
             self.say('실제로 바꾸려면 --apply를 붙인다.')
 
@@ -519,12 +616,12 @@ class Installer:
             kind = self.make_dir_link(dst, src)
             self.say('link created', f'({kind})', dst, '->', src)
 
-    def apply_legacy_link(self, path, target):
+    def apply_unlink(self, path, target, what):
         if not self.apply:
-            self.say('old link remove', path, '->', target)
+            self.say(what + ' remove', path, '->', target)
         elif os.path.lexists(path):
             self.remove_link(path)
-            self.say('old link removed', path, '->', target, '(원본 폴더는 그대로)')
+            self.say(what + ' removed', path, '->', target, '(원본 폴더는 그대로)')
 
 
 def main(argv=None):
@@ -534,12 +631,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='hflow install-hosts', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--apply', action='store_true', help='실제로 바꾼다(없으면 dry-run)')
     parser.add_argument('--host', action='append', choices=HOST_CHOICES, help='설치할 호스트(여러 번 가능). 기본: claude, agy')
+    parser.add_argument('--remove', action='store_true', help='설치한 스킬 링크·플러그인을 제거한다(--host opencode만)')
     parser.add_argument('--python', help='훅이 쓸 Python 실행 파일(기본: 지금 실행 중인 것)')
     parser.add_argument('--legacy-only', action='store_true',
                         help='새로 설치하지 않고 옛 herdr-crew 링크·훅만 해제한다(--host가 없으면 모든 호스트)')
     args = parser.parse_args(argv)
+    if args.remove and (args.legacy_only or set(args.host or ()) != {'opencode'}):
+        print('STOP: --remove는 `--host opencode`만 지원한다(--legacy-only와 함께 쓰지 않는다)', flush=True)
+        return 2
     hosts = args.host or (HOST_CHOICES if args.legacy_only else DEFAULT_HOSTS)
-    installer = Installer(args.apply, hosts, args.python, install=not args.legacy_only, legacy=args.legacy_only)
+    installer = Installer(args.apply, hosts, args.python, install=not (args.legacy_only or args.remove),
+                          legacy=args.legacy_only, remove=args.remove)
     try:
         installer.run()
     except (Stop, ValueError, OSError) as exc:

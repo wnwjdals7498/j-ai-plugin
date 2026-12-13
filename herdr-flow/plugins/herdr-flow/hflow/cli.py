@@ -20,7 +20,7 @@ DESCRIPTION = """herdr 안에서 메인 세션 1개와 서브 세션으로 일�
   start          요구 문서를 구역별 PLAN 작업으로 등록하고 데몬을 시작한다
   decide         사람의 결정이 필요한 작업(NEEDS_HUMAN)을 보고 결정을 입력한다
   status         데몬 모드 현황(작업·세션·사람 대기·보고서)
-  install-hosts  agy·여러 Claude 계정에 스킬 링크와 세션 시작 훅을 등록하고 옛 herdr-crew 링크·훅을 해제한다
+  install-hosts  agy·여러 Claude 계정·opencode에 스킬 링크와 세션 시작 안내를 등록하고 옛 herdr-crew 링크·훅을 해제한다
 """
 
 
@@ -45,7 +45,7 @@ def build_parser():
     for name, text in (('daemon', '제어 데몬'), ('start', '요구 문서 등록'), ('decide', '사람 결정 조회·입력'), ('status', '데몬 모드 현황')):
         sub = subs.add_parser(name, add_help=False, help='%s (`hflow %s --help`)' % (text, name))
         sub.add_argument('rest', nargs=argparse.REMAINDER)
-    hosts = subs.add_parser('install-hosts', add_help=False, help='agy·여러 Claude 계정용 설치 보조 (`hflow install-hosts --help`)')
+    hosts = subs.add_parser('install-hosts', add_help=False, help='agy·여러 Claude 계정·opencode용 설치 보조 (`hflow install-hosts --help`)')
     hosts.add_argument('rest', nargs=argparse.REMAINDER)
     return parser
 
