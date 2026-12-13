@@ -64,6 +64,8 @@ class FakeGitLab:
                 owner._matches.append(self.headers.get("PRIVATE-TOKEN") == owner.token)
                 queue = owner.responses.get(self.path, [])
                 status, body, headers = queue.pop(0) if queue else (404, {}, {})
+                if not queue and status == 404 and parsed.path.endswith("/repository/commits"):
+                    status, body = 200, []  # 허브 대조가 부르는 기본 브랜치 커밋 목록. 등록하지 않으면 커밋 없음
                 raw = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
                 self.send_response(status)
                 for key, value in headers.items():

@@ -15,18 +15,47 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Optional, Protocol, Sequence, TextIO, TypeVar
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, Optional, Protocol, Sequence, TextIO, TypeVar
 
 from ledger import filelock, privacy
-from ledger.adapters import ForgeAdapter, PmAdapter, WorklogStore
+from ledger.adapters import (
+    DEFAULT_MAX_COMMIT_PAGES,
+    CommitInfo,
+    Comment,
+    DocHubSource,
+    ForgeAdapter,
+    PmAdapter,
+    WorklogStore,
+)
 from ledger.config import PlaneProject, load_settings_config_text
 from ledger.errors import AuthError, ServiceError, UnavailableError, UnsupportedError
 from ledger.factory import connection_env, forge_credentials
 from ledger.flows import Repo
 from ledger.gitlab import InvalidGitLabUrl, parse_gitlab_url
-from ledger.hubstore import LOCK_NAME, SCHEMA_VERSION, WORKSPACE_REPO_ID, EntityRow, HubStore, load_registry, url_digest
+from ledger.hubstore import (
+    LOCK_NAME,
+    SCHEMA_VERSION,
+    WORKSPACE_REPO_ID,
+    EntityRow,
+    HubStore,
+    LinkRow,
+    load_registry,
+    url_digest,
+)
 from ledger.locations import is_local_path_remote, path_key
+from ledger.outline import text_sha256
+from ledger.plane_tracker import (
+    _by_code,
+    _by_source,
+    _lines,
+    _relation_ids,
+    body_blocker_keys,
+    item_priority,
+    state_kind,
+)
 from ledger.profiles import REPO_ENTRY_GUIDE, load_profiles
+from ledger.trailers import DOC_REF_RE, WORK_CODE_RE
+from ledger.work import _pins
 from ledger.settings import (
     GitExecutionError,
     GitQueryError,
@@ -41,6 +70,7 @@ from ledger.settings import (
 
 HUB_FULL_EVERY_HOURS = 24
 HUB_RECENT_MONTHS = 2
+HUB_DETAIL_BUDGET = 30  # 1회 대조에서 작업·문서 한 건씩 부르는 호출(관계·댓글·본문)의 최대 수(처음 복원용)
 
 _SCP_RE = re.compile(r"^(?:[^/@:]+@)?[^/@:]+:(?P<path>[^:]*)$")  # git@host:owner/name
 _LOG_LEVELS = {"ok": "info", "partial": "warning", "skipped": "warning", "failed": "error"}
@@ -240,8 +270,104 @@ def _apply(
     store.close_other_sources(source_id, repo_id, kind, stamp)
 
 
-def _sync_forge(store: HubStore, repo_id: int, ref: RepoRef, forge: ForgeAdapter, apply: _Apply) -> tuple[str, str]:
-    """종류마다 따로 조회·반영한다. (result, error_kind)를 돌려준다."""
+class SourceResult(NamedTuple):
+    """소스 하나를 대조한 결과. `truncated`는 상한에 닿아 일부를 읽지 못했다는 뜻이고, `cursor`는 이어갈 지점이다."""
+
+    result: str
+    error_kind: str
+    truncated: bool = False
+    cursor: str = ""
+
+
+@dataclass(frozen=True)
+class SyncOptions:
+    """대조 한 번의 수집 범위. 기본값은 평시 증분 대조다."""
+
+    full_commits: bool = False  # 직전 수집 지점을 무시하고 처음부터 다시 읽는다(커밋·작업 상세)
+    links_since_commit: str = ""  # 처음 읽을 때 이 커밋 앞에서 멈춘다(`outline.links_since_commit`)
+    docs_collection: str = ""  # `docs: outline`일 때 컬렉션 이름. 비면 문서를 수집하지 않는다
+    collect_doc_pins: bool = False  # 작업 댓글의 `[문서]` 기록을 읽는다(`docs: outline`일 때만)
+    detail_budget: int = HUB_DETAIL_BUDGET  # 1회 대조에서 작업·문서 한 건씩 부르는 호출의 최대 수
+
+
+_TRAILER_LINE_RE = re.compile(r"^(Work|Doc):[ \t]*(.*?)[ \t]*$")
+_PARAGRAPH_RE = re.compile(r"\n[ \t]*\n")
+
+
+def commit_trailers(message: str) -> tuple[list[str], list[str]]:
+    """커밋 메시지 마지막 문단의 `Work:`·`Doc:` 값. 형식이 틀린 값은 건너뛴다.
+
+    git을 부르지 않는 읽기 전용 판독이라 수천 건을 읽어도 느리지 않다. 제목만 있는 메시지에는 트레일러가 없다.
+    """
+    text = message.replace("\r\n", "\n").replace("\r", "\n").strip()
+    paragraphs = _PARAGRAPH_RE.split(text)
+    works: list[str] = []
+    docs: list[str] = []
+    if len(paragraphs) < 2:
+        return works, docs
+    for line in paragraphs[-1].split("\n"):
+        found = _TRAILER_LINE_RE.match(line)
+        if found is None:
+            continue
+        key, value = found.group(1), found.group(2)
+        if key == "Work" and WORK_CODE_RE.fullmatch(value) and value not in works:
+            works.append(value)
+        elif key == "Doc" and DOC_REF_RE.fullmatch(value) and value not in docs:
+            docs.append(value)
+    return works, docs
+
+
+def _commit_attrs(commit: CommitInfo) -> dict[str, Any]:
+    """커밋 엔터티에 저장할 값. 메시지 전체와 작성자 이메일은 담지 않는다."""
+    subject = commit.message.strip().split("\n", 1)[0].strip()
+    return {
+        "subject": subject[:200],
+        "author": commit.author,
+        "authored_at": commit.authored_at,
+        "url": commit.url,
+        "parents": list(commit.parents),
+    }
+
+
+def _commit_links(commit: CommitInfo) -> list[LinkRow]:
+    works, docs = commit_trailers(commit.message)
+    return [
+        *(LinkRow("implements", "commit", commit.sha, "work_item", code, "commit_trailer") for code in works),
+        *(LinkRow("for_doc", "commit", commit.sha, "doc", ref, "commit_trailer") for ref in docs),
+    ]
+
+
+def _collect_commits(
+    store: HubStore, repo_id: int, ref: RepoRef, options: SyncOptions, forge: ForgeAdapter, apply: _Apply
+) -> tuple[bool, str]:
+    """기본 브랜치 커밋과 트레일러 관계를 모은다. (잘림, 이어갈 지점)을 돌려준다. 실패하면 예외다.
+
+    평시에는 직전에 읽은 최신 커밋(`last_sha`)까지만 읽고, 처음·복원(`--full-commits`·기록 없음)에는
+    `links_since_commit` 또는 쪽 수 상한(2000건)까지 읽는다.
+    """
+    previous = store.last_good_run(repo_id, "forge")
+    last_sha = previous.cursor if previous is not None else ""
+    fresh = options.full_commits or not last_sha
+    since = options.links_since_commit.strip() if fresh else last_sha
+    found = forge.list_default_branch_commits(ref.owner, ref.name, since, DEFAULT_MAX_COMMIT_PAGES)
+    commits = found.commits
+    apply("commit", [EntityRow("commit", item.sha, "open", _commit_attrs(item)) for item in commits], False)
+    store.add_links(repo_id, [link for item in commits for link in _commit_links(item)])
+    if commits:
+        cursor = commits[0].sha
+    elif found.since_found:
+        cursor = since
+    else:
+        cursor = "" if fresh else last_sha
+    # 증분 대조에서 직전이 잘림이었으면 오래된 쪽은 여전히 못 읽은 것이다(`--full-commits`나 시작 지점 설정으로 해소).
+    truncated = found.truncated or (not fresh and previous is not None and previous.truncated)
+    return truncated, cursor
+
+
+def _sync_forge(
+    store: HubStore, repo_id: int, ref: RepoRef, options: SyncOptions, forge: ForgeAdapter, apply: _Apply
+) -> SourceResult:
+    """종류마다 따로 조회·반영한다."""
 
     def repo_rows() -> list[EntityRow]:
         info = forge.get_repo(ref.owner, ref.name)
@@ -254,7 +380,7 @@ def _sync_forge(store: HubStore, repo_id: int, ref: RepoRef, forge: ForgeAdapter
 
     def pull_rows() -> list[EntityRow]:
         pulls = forge.list_open_pulls(ref.owner, ref.name)
-        # body(PR 본문)는 허브 DB에 저장하지 않는다. 저장 여부는 4단계에서 정한다.
+        # body(PR 본문)는 허브 DB에 저장하지 않는다. 트레일러 검사에만 쓴다(`ci/check_pr_trailers.py`).
         return [
             EntityRow("pull", str(pull.number), "open", {k: v for k, v in asdict(pull).items() if k != "body"})
             for pull in pulls
@@ -276,12 +402,211 @@ def _sync_forge(store: HubStore, repo_id: int, ref: RepoRef, forge: ForgeAdapter
             apply(kind, fetch(), close_missing)
         except Exception as exc:  # 한 종류의 실패는 나머지를 막지 않는다
             errors.append(_error_kind(exc))
+    # 커밋 수집이 실패하면 지점을 옮기지 않는다(직전 지점을 그대로 이어받아 다음 대조에서 다시 읽는다).
+    previous = store.last_good_run(repo_id, "forge")
+    truncated = previous is not None and previous.truncated
+    cursor = "" if previous is None else previous.cursor
+    try:
+        truncated, cursor = _collect_commits(store, repo_id, ref, options, forge, apply)
+    except Exception as exc:
+        errors.append(_error_kind(exc))
+    total = len(steps) + 1
     if not errors:
-        return "ok", ""
-    return ("failed" if len(errors) == len(steps) else "partial"), errors[0]
+        return SourceResult("ok", "", truncated, cursor)
+    return SourceResult("failed" if len(errors) == total else "partial", errors[0], truncated, cursor)
 
 
-def _sync_tracker(ref: RepoRef, pm: PmAdapter, apply: _Apply) -> tuple[str, str]:
+def _item_order(attrs: Mapping[str, Any]) -> tuple[int, str, int]:
+    """상세를 읽는 순서: 끝나지 않은 작업을 먼저, 그다음 프로젝트·번호 순."""
+    closed = attrs["state"] in ("completed", "canceled")
+    _, _, number = str(attrs["code"]).rpartition("-")
+    return (int(closed), str(attrs["project"]), int(number) if number.isdecimal() else 0)
+
+
+def _collect_items(
+    store: HubStore,
+    repo_id: int,
+    ref: RepoRef,
+    options: SyncOptions,
+    pm: PmAdapter,
+    ids: Mapping[str, str],
+    apply: _Apply,
+) -> SourceResult:
+    """작업 항목을 모아 `work_item` 엔터티와 `blocks`·`work_doc` 관계를 만든다.
+
+    항목 목록은 프로젝트마다 한 번 읽는다(본문 `차단:` 줄도 여기서 나온다). 상태·라벨 이름은 DB에 둔 표를 쓰고, 모르는
+    id가 나올 때만 다시 읽는다. 관계 API와 댓글은 항목마다 1회 호출이라 바뀌었거나 아직 읽지 않은 항목에만 부르고,
+    1회 대조의 호출 수를 `options.detail_budget`으로 제한한다. 남은 항목은 `truncated`로 알리고 다음 대조가 이어받는다.
+    """
+    budget = options.detail_budget
+    spent = 0
+    prior_items = {view.ext_key: view.attrs for view in store.entities(repo_id, "work_item")}
+    prior_meta = {view.ext_key: view.attrs for view in store.entities(repo_id, "tracker_meta")}
+    rows: list[EntityRow] = []
+    meta_rows: list[EntityRow] = []
+    code_of: dict[str, str] = {}  # 항목 id → 작업 코드
+    body_links: list[LinkRow] = []
+    pending: list[tuple[tuple[int, str, int], str, str]] = []  # (순서, 프로젝트 id, 작업 코드)
+    attrs_by_code: dict[str, dict[str, Any]] = {}
+    for key in ref.tracker_keys:
+        if key not in ids:
+            continue
+        project_id = ids[key]
+        items = [item for item in pm.list_items(project_id) if item.get("id") and item.get("sequence_id")]
+        meta = prior_meta.get(key, {})
+        states: dict[str, str] = dict(meta.get("states", {}))
+        labels: dict[str, str] = dict(meta.get("labels", {}))
+        if any(str(item.get("state")) not in states for item in items):
+            states = {str(row["id"]): state_kind(str(row.get("group", ""))) or "" for row in pm.list_states(project_id)}
+            spent += 1
+        if any(str(label) not in labels for item in items for label in item.get("labels") or []):
+            labels = {str(row["id"]): str(row.get("name", "")) for row in pm.list_labels(project_id)}
+            spent += 1
+        meta_rows.append(EntityRow("tracker_meta", key, "open", {"states": states, "labels": labels}))
+        for item in items:
+            code_of[str(item["id"])] = f"{key}-{item['sequence_id']}"
+        by_source = _by_source(items)
+        by_code = _by_code(key, items)
+        for item in items:
+            code = code_of[str(item["id"])]
+            before = prior_items.get(code, {})
+            parent = code_of.get(str(item.get("parent") or ""), "")
+            attrs: dict[str, Any] = {
+                "id": str(item["id"]),
+                "code": code,
+                "project": key,
+                "title": str(item.get("name", "")),
+                "state": states.get(str(item.get("state")), ""),
+                "priority": item_priority(item),
+                "labels": [labels[str(label)] for label in item.get("labels") or [] if str(label) in labels],
+                "parent": parent,
+                "updated_at": str(item.get("updated_at", "")),
+                # 상세(관계·댓글)를 읽은 시점의 updated_at. `--full-commits`는 비워 모두 다시 읽게 한다.
+                "detail_at": "" if options.full_commits else str(before.get("detail_at", "")),
+            }
+            attrs_by_code[code] = attrs
+            if attrs["detail_at"] != attrs["updated_at"]:
+                pending.append((_item_order(attrs), project_id, code))
+            for blocker_key in body_blocker_keys(str(item.get("description_html", ""))):
+                matches = list(by_source.get(blocker_key, ())) or (
+                    [by_code[blocker_key]] if blocker_key in by_code else []
+                )
+                known = len(matches) == 1 and str(matches[0]["id"]) in code_of
+                blocker = code_of[str(matches[0]["id"])] if known else blocker_key
+                if blocker != code:
+                    body_links.append(
+                        LinkRow(
+                            "blocks",
+                            "work_item",
+                            blocker,
+                            "work_item",
+                            code,
+                            "plane_body_blocker",
+                            "" if known else "unresolved",
+                        )
+                    )
+    pending.sort()
+    relation_links: dict[str, list[LinkRow]] = {}
+    pin_links: dict[str, list[LinkRow]] = {}
+    relations_ok = True
+    error = ""
+    truncated = False
+    cursor = ""
+    for _, project_id, code in pending:
+        attrs = attrs_by_code[code]
+        need = int(relations_ok) + int(options.collect_doc_pins)
+        if need == 0:
+            continue
+        if spent + need > budget:
+            truncated = True
+            cursor = cursor or code
+            continue
+        done = True
+        item_id = str(attrs["id"])
+        found_relations: list[LinkRow] = []
+        found_pins: list[LinkRow] = []
+        if relations_ok:
+            spent += 1
+            try:
+                blocked_by = _relation_ids(pm.list_relations(project_id, item_id).get("blocked_by"))
+                found_relations = [
+                    LinkRow(
+                        "blocks",
+                        "work_item",
+                        code_of.get(blocker_id, blocker_id),
+                        "work_item",
+                        code,
+                        "plane_relation",
+                        "" if blocker_id in code_of else "unresolved",
+                    )
+                    for blocker_id in blocked_by
+                    if code_of.get(blocker_id) != code
+                ]
+            except ServiceError as exc:  # 관계를 못 읽으면 이번 대조에서는 다시 부르지 않는다
+                relations_ok = False
+                error = error or _error_kind(exc)
+                done = False
+        if options.collect_doc_pins and done:
+            spent += 1
+            try:
+                comments = [
+                    Comment(
+                        str(row.get("id", "")),
+                        str(row.get("actor", "")),
+                        str(row.get("created_at", "")),
+                        _lines(str(row.get("comment_html", ""))),
+                    )
+                    for row in pm.list_comments(project_id, item_id)
+                ]
+                for pin in _pins(comments):
+                    found_pins.append(
+                        LinkRow(
+                            "work_doc",
+                            "work_item",
+                            code,
+                            "doc",
+                            f"{pin.url_id}@{pin.revision}",
+                            "plane_doc_comment",
+                            f"sha256={pin.sha12}",
+                        )
+                    )
+            except ServiceError as exc:
+                error = error or _error_kind(exc)
+                done = False
+        if done:
+            relation_links[code] = found_relations
+            pin_links[code] = found_pins
+            attrs["detail_at"] = attrs["updated_at"]
+        elif not cursor:
+            cursor = code
+    codes = set(attrs_by_code)
+    rows = [EntityRow("work_item", code, "open", attrs) for code, attrs in sorted(attrs_by_code.items())]
+    apply("tracker_meta", meta_rows)
+    apply("work_item", rows)
+    store.replace_links(repo_id, "plane_body_blocker", body_links)
+    store.replace_links(
+        repo_id,
+        "plane_relation",
+        [link for links in relation_links.values() for link in links],
+        column="to_key",
+        keys=list(relation_links),
+    )
+    store.prune_links(repo_id, "plane_relation", "to_key", codes)
+    if options.collect_doc_pins:
+        store.replace_links(
+            repo_id,
+            "plane_doc_comment",
+            [link for links in pin_links.values() for link in links],
+            column="from_key",
+            keys=list(pin_links),
+        )
+        store.prune_links(repo_id, "plane_doc_comment", "from_key", codes)
+    return SourceResult("partial" if error else "ok", error, truncated, cursor)
+
+
+def _sync_tracker(
+    store: HubStore, repo_id: int, ref: RepoRef, options: SyncOptions, pm: PmAdapter, apply: _Apply
+) -> SourceResult:
     try:
         ids: dict[str, str] = {}
         rows: list[EntityRow] = []
@@ -300,7 +625,7 @@ def _sync_tracker(ref: RepoRef, pm: PmAdapter, apply: _Apply) -> tuple[str, str]
                 rows.append(EntityRow("tracker_project", key, "open", attrs))
         apply("tracker_project", rows)
     except Exception as exc:
-        return "failed", _error_kind(exc)
+        return SourceResult("failed", _error_kind(exc))
 
     cycle_error = ""
     try:
@@ -314,11 +639,53 @@ def _sync_tracker(ref: RepoRef, pm: PmAdapter, apply: _Apply) -> tuple[str, str]
     except Exception as exc:
         cycle_error = _error_kind(exc)
 
+    item_result = SourceResult("ok", "")
+    try:
+        item_result = _collect_items(store, repo_id, ref, options, pm, ids, apply)
+    except Exception as exc:  # 작업 항목 수집 실패는 프로젝트·cycle 반영을 되돌리지 않는다
+        item_result = SourceResult("partial", _error_kind(exc))
+
     if any(key not in ids for key in ref.tracker_keys):
-        return "partial", "not_found"
+        return SourceResult("partial", "not_found", item_result.truncated, item_result.cursor)
     if cycle_error:
-        return "partial", cycle_error
-    return "ok", ""
+        return SourceResult("partial", cycle_error, item_result.truncated, item_result.cursor)
+    return item_result
+
+
+def _sync_docs(store: HubStore, repo_id: int, options: SyncOptions, docs: DocHubSource, apply: _Apply) -> SourceResult:
+    """Outline 컬렉션의 문서 목록과 본문 sha256을 모은다. 댓글은 읽지 않는다.
+
+    `revision`이 바뀌었거나 본문 해시가 아직 없는 문서만 본문을 읽는다(1회 대조의 호출은 `detail_budget`까지).
+    """
+    try:
+        collection_id, collection_name = docs.find_collection(options.docs_collection)
+        summaries = docs.list_documents(collection_id)
+        prior = {view.ext_key: view.attrs for view in store.entities(repo_id, "doc")}
+        rows: list[EntityRow] = []
+        spent = 0
+        cursor = ""
+        for summary in sorted(summaries, key=lambda item: item.doc_id):
+            before = prior.get(summary.doc_id, {})
+            sha = str(before.get("sha256", "")) if before.get("revision") == summary.revision else ""
+            if not sha:
+                if spent < options.detail_budget:
+                    spent += 1
+                    sha = text_sha256(docs.get_document(summary.doc_id).text)
+                else:
+                    cursor = cursor or summary.doc_id
+            attrs = {
+                "uuid": summary.uuid,
+                "title": summary.title,
+                "revision": summary.revision,
+                "sha256": sha,
+                "updated_at": summary.updated_at,
+            }
+            rows.append(EntityRow("doc", summary.doc_id, "open", attrs))
+        apply("docs_collection", [EntityRow("docs_collection", collection_id, "open", {"name": collection_name})])
+        apply("doc", rows)
+    except Exception as exc:
+        return SourceResult("failed", _error_kind(exc))
+    return SourceResult("ok", "", bool(cursor), cursor)
 
 
 def _emit(
@@ -353,23 +720,30 @@ def _run_source(
     source: str,
     base_url: str,
     adapter: Optional[_AdapterT],
-    work: Callable[[_AdapterT, _Apply], tuple[str, str]],
+    work: Callable[[_AdapterT, _Apply], SourceResult],
     now: _Now,
     log: _Log,
     named_profile: bool,
+    failure: str = "",
 ) -> SyncOutcome:
-    """소스 하나를 대조하고 `sync_run` 한 줄과 로그 한 줄을 남긴다."""
+    """소스 하나를 대조하고 `sync_run` 한 줄과 로그 한 줄을 남긴다. `failure`는 어댑터를 만들지 못한 이유다."""
     source_id = store.source_id(role, base_url)
     run_id = store.start_run(source_id, repo_id, _stamp(now))
     started = time.monotonic()
     api_calls = 0
-    if adapter is None:
-        result, error_kind = "skipped", "no_token"
+    outcome = SourceResult("ok", "")
+    if failure:
+        outcome = SourceResult("failed", failure)
+    elif adapter is None:
+        outcome = SourceResult("skipped", "no_token")
     else:
         calls_before = adapter.calls
-        result, error_kind = work(adapter, partial(_apply, store, source_id, repo_id, now))
+        outcome = work(adapter, partial(_apply, store, source_id, repo_id, now))
         api_calls = adapter.calls - calls_before
-    store.finish_run(run_id, result, api_calls, error_kind, _stamp(now))
+    result, error_kind = outcome.result, outcome.error_kind
+    store.finish_run(
+        run_id, result, api_calls, error_kind, _stamp(now), truncated=outcome.truncated, cursor=outcome.cursor
+    )
     _emit(
         log,
         now,
@@ -628,6 +1002,10 @@ def sync_repo(
     env: Mapping[str, str],
     *,
     settings: Optional[RepoSettings] = None,
+    options: SyncOptions = SyncOptions(),
+    docs: Optional[DocHubSource] = None,
+    docs_url: str = "",
+    docs_failure: str = "",
 ) -> list[SyncOutcome]:
     repo_id, workspace = register_repo(store, ref, env, settings=settings)
     named_profile = settings is not None and settings.profile != "default"
@@ -640,7 +1018,7 @@ def sync_repo(
             ref.forge,
             forge_url,
             forge,
-            partial(_sync_forge, store, repo_id, ref),
+            partial(_sync_forge, store, repo_id, ref, options),
             now,
             log,
             named_profile,
@@ -656,7 +1034,7 @@ def sync_repo(
                 ref.tracker,
                 pm_url,
                 pm,
-                partial(_sync_tracker, ref),
+                partial(_sync_tracker, store, repo_id, ref, options),
                 now,
                 log,
                 named_profile,
@@ -664,6 +1042,23 @@ def sync_repo(
         )
     elif not workspace:
         _close_tracker_rows(store, repo_id, ref, pm_url, now, log)
+    if options.docs_collection:
+        outcomes.append(
+            _run_source(
+                store,
+                repo_id,
+                ref,
+                "docs",
+                "outline",
+                docs_url,
+                docs,
+                partial(_sync_docs, store, repo_id, options),
+                now,
+                log,
+                named_profile,
+                docs_failure,
+            )
+        )
     return outcomes
 
 
@@ -759,6 +1154,8 @@ def sync_paths(
     ] = None,
     make_forge_settings: Optional[Callable[[RepoSettings], tuple[Optional[ForgeAdapter], str]]] = None,
     make_pm_settings: Optional[Callable[[RepoSettings], tuple[Optional[PmAdapter], str]]] = None,
+    docs_for: Optional[Callable[[RepoSettings], tuple[Optional[DocHubSource], str]]] = None,
+    full_commits: bool = False,
 ) -> list[SyncOutcome]:
     """경로들을 차례로 대조한다. 한 경로를 읽지 못해도 다음 경로는 대조한다."""
     # 어댑터는 호출 한도를 스스로 세므로 저장소끼리 같은 것을 쓴다.
@@ -797,8 +1194,37 @@ def sync_paths(
                 raise
             outcomes.append(path_failure(path, now, log))
             continue
+        options = SyncOptions(
+            full_commits=full_commits,
+            links_since_commit=settings.links_since_commit,
+            docs_collection=settings.docs_collection if settings.docs == "outline" and docs_for is not None else "",
+            collect_doc_pins=settings.docs == "outline",
+        )
+        docs, docs_url, docs_failure = None, "", ""
+        if options.docs_collection and docs_for is not None:
+            try:
+                docs, docs_url = docs_for(settings)
+            except (OSError, ValueError, ServiceError) as exc:  # 문서 연결만 못 만들었으면 나머지는 대조한다
+                docs_failure = _error_kind(exc)
         try:
-            outcomes.extend(sync_repo(store, ref, forge, forge_url, pm, pm_url, now, log, env, settings=settings))
+            outcomes.extend(
+                sync_repo(
+                    store,
+                    ref,
+                    forge,
+                    forge_url,
+                    pm,
+                    pm_url,
+                    now,
+                    log,
+                    env,
+                    settings=settings,
+                    options=options,
+                    docs=docs,
+                    docs_url=docs_url,
+                    docs_failure=docs_failure,
+                )
+            )
         except (RepoResolveError, OSError, ValueError, ServiceError):
             if explicit:
                 raise

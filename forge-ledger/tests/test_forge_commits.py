@@ -481,11 +481,15 @@ class ContractShapeTest(unittest.TestCase):
         self.assertEqual(PullInfo(1, "a", False, "2026-11-21T00:00:00Z", "본문").body, "본문")
 
     def test_doc_hub_source_members_and_minimal_implementation(self) -> None:
-        self.assertEqual(_members(DocHubSource), {"list_documents", "get_document"})
+        self.assertEqual(_members(DocHubSource), {"find_collection", "list_documents", "get_document"})
         self.assertIn("calls", DocHubSource.__annotations__)  # hubsync._run_source가 calls로 호출 수를 센다
 
         class Fake:
             calls: int = 0
+
+            def find_collection(self, name_or_id: str) -> tuple[str, str]:
+                self.calls += 1
+                return "col", name_or_id
 
             def list_documents(self, collection_id: str) -> list[DocSummary]:
                 self.calls += 1
@@ -499,15 +503,16 @@ class ContractShapeTest(unittest.TestCase):
         summary = source.list_documents("col")[0]
         self.assertEqual((summary.doc_id, summary.revision), ("aB3kX9mP2q", 5))
         self.assertEqual(source.get_document(summary.doc_id).text, "본문")
-        self.assertEqual(source.calls, 2)
+        self.assertEqual(source.find_collection("이름"), ("col", "이름"))
+        self.assertEqual(source.calls, 3)
 
 
 class HubSyncWithForgeTest(test_hubsync._SyncCase):
-    def test_fake_forge_without_commit_methods_syncs(self) -> None:
-        """커밋 메서드가 없는 기존 가짜 포지로 실제 동기화가 끝난다(허브는 새 메서드를 부르지 않는다)."""
-        self.assertFalse(hasattr(self.forge, "list_default_branch_commits"))
+    def test_hub_sync_reads_commit_list_once_per_sync(self) -> None:
+        """4단계부터 허브가 기본 브랜치 커밋 목록을 부른다(저장소·이슈·PR·실행·커밋 5회)."""
         outcomes = self._sync(self._ref())
         self.assertEqual(outcomes["gitea"].result, "ok")
+        self.assertEqual(outcomes["gitea"].api_calls, 5)
         self.assertEqual(self._keys("pull"), ["3"])
 
     def test_pull_body_is_not_stored_in_hub(self) -> None:

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import patch
 
-from ledger.adapters import CycleInfo, IssueInfo, ProjectInfo, PullInfo, RepoInfo, RunInfo
+from ledger.adapters import CommitList, CycleInfo, IssueInfo, ProjectInfo, PullInfo, RepoInfo, RunInfo
 from ledger.config import LedgerConfig, PlaneProject, save_config
 from ledger.errors import ServiceError
 from ledger.gitea import GiteaAuthError, GiteaError, GiteaUnavailable
@@ -104,6 +104,12 @@ class FakeForge(_Fake):
         self._call("list_runs")
         return list(self.runs)
 
+    def list_default_branch_commits(
+        self, owner: str, name: str, since_sha: str = "", max_pages: int = 40
+    ) -> CommitList:
+        self._call("list_default_branch_commits")
+        return CommitList()
+
 
 class FakePm(_Fake):
     """`HUB`에는 현재 cycle이 있고 `OPS`에는 없다."""
@@ -123,6 +129,26 @@ class FakePm(_Fake):
     def current_cycle(self, project_id: str) -> Optional[CycleInfo]:
         self._call("current_cycle")
         return self.cycles.get(project_id)
+
+    def list_items(self, project_id: str) -> list[dict[str, Any]]:
+        self._call("list_items")
+        return []
+
+    def list_states(self, project_id: str) -> list[dict[str, Any]]:
+        self._call("list_states")
+        return []
+
+    def list_labels(self, project_id: str) -> list[dict[str, Any]]:
+        self._call("list_labels")
+        return []
+
+    def list_relations(self, project_id: str, item_id: str) -> dict[str, Any]:
+        self._call("list_relations")
+        return {}
+
+    def list_comments(self, project_id: str, item_id: str) -> list[dict[str, Any]]:
+        self._call("list_comments")
+        return []
 
 
 def _write_ledger(root: Path, keys: tuple[str, ...]) -> None:
@@ -358,8 +384,8 @@ class SyncRepoTest(_SyncCase):
         self.assertEqual(
             outcomes,
             {
-                "gitea": SyncOutcome("o/n", "gitea", "ok", 4, ""),
-                "plane": SyncOutcome("o/n", "plane", "ok", 3, ""),
+                "gitea": SyncOutcome("o/n", "gitea", "ok", 5, ""),  # 저장소·이슈·PR·실행·커밋
+                "plane": SyncOutcome("o/n", "plane", "ok", 5, ""),  # 프로젝트·cycle 2·작업 목록 2
             },
         )
         self.assertEqual(self._keys("repo"), ["o/n"])
@@ -422,7 +448,7 @@ class SyncRepoTest(_SyncCase):
         self.pm.cycles = {}
         outcomes = self._sync(ref)
         # 어댑터를 다시 써도 호출 수는 이번 실행분만 센다.
-        self.assertEqual((outcomes["gitea"].api_calls, outcomes["plane"].api_calls), (4, 3))
+        self.assertEqual((outcomes["gitea"].api_calls, outcomes["plane"].api_calls), (5, 5))
         self.assertEqual(self._keys("issue"), ["1"])
         self.assertEqual(self._keys("pull"), [])
         self.assertEqual(self._keys("ci_run"), ["11", "12", "13"])
@@ -443,13 +469,13 @@ class SyncRepoTest(_SyncCase):
     def test_early_failure_does_not_block_later_kinds(self) -> None:
         self.forge.errors["get_repo"] = GiteaError("형식 오류")
         outcome = self._sync(self._ref())["gitea"]
-        self.assertEqual((outcome.result, outcome.error_kind, outcome.api_calls), ("partial", "error", 4))
+        self.assertEqual((outcome.result, outcome.error_kind, outcome.api_calls), ("partial", "error", 5))
         self.assertEqual(self._keys("repo"), [])
         self.assertEqual(self._keys("issue"), ["1", "2"])
         self.assertEqual(self._keys("ci_run"), ["11", "12", "13"])
 
     def test_all_gitea_kinds_failing_is_failed(self) -> None:
-        for name in ("get_repo", "list_open_issues", "list_open_pulls", "list_runs"):
+        for name in ("get_repo", "list_open_issues", "list_open_pulls", "list_runs", "list_default_branch_commits"):
             self.forge.errors[name] = GiteaAuthError("토큰 확인")
         outcomes = self._sync(self._ref())
         self.assertEqual((outcomes["gitea"].result, outcomes["gitea"].error_kind), ("failed", "auth"))
@@ -519,7 +545,7 @@ class SyncRepoTest(_SyncCase):
         outcomes = sync_repo(self.store, self._ref(), None, "", self.pm, PM_URL, _now, self.events.append, {})
         self.assertEqual(
             outcomes,
-            [SyncOutcome("o/n", "gitea", "skipped", 0, "no_token"), SyncOutcome("o/n", "plane", "ok", 3, "")],
+            [SyncOutcome("o/n", "gitea", "skipped", 0, "no_token"), SyncOutcome("o/n", "plane", "ok", 5, "")],
         )
         self.assertEqual(self._keys("issue"), [])
         self.assertEqual(self._keys("tracker_project"), ["HUB", "OPS"])
@@ -1404,7 +1430,7 @@ class SyncPathsTest(_SyncCase):
         live, gone = (str(clone) for clone in clones)
         self._sync_paths([live, gone])
         shutil.rmtree(gone)
-        for name in ("get_repo", "list_open_issues", "list_open_pulls", "list_runs"):
+        for name in ("get_repo", "list_open_issues", "list_open_pulls", "list_runs", "list_default_branch_commits"):
             self.forge.errors[name] = GiteaError("형식 오류")
         # 살아 있는 경로를 함께 넘기지 않아도(일부 경로만 대조) 저장소의 다른 경로를 확인한다.
         for paths in ([live, gone], [gone]):
@@ -1616,7 +1642,7 @@ class LogTest(_SyncCase):
             self.assertEqual((line["ts"], line["component"], line["action"]), ("2026-11-25T01:02:03Z", "sync", "sync"))
         self.assertEqual(
             [(ln["source"], ln["level"], ln["result"], ln["correlation_id"], ln["api_calls"]) for ln in lines],
-            [("gitea", "warning", "partial", "run-1", 4), ("plane", "error", "failed", "run-2", 1)],
+            [("gitea", "warning", "partial", "run-1", 5), ("plane", "error", "failed", "run-2", 1)],
         )
         for forbidden in (token, "forge.invalid", "pm.invalid"):
             self.assertNotIn(forbidden, text)

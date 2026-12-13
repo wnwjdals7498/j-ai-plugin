@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from typing import Callable, Literal, Optional, Protocol
+from typing import Any, Callable, Literal, Optional, Protocol
 
 from ledger.worklog import Entry, RemoteEntry
 
@@ -215,6 +215,17 @@ class PmAdapter(Protocol):
 
     def current_cycle(self, project_id: str) -> Optional[CycleInfo]: ...
 
+    # 작업 항목 수집(허브 4단계). 목록·상태·라벨은 프로젝트마다 한 번, 관계·댓글은 항목마다 1회 호출이다.
+    def list_items(self, project_id: str) -> list[dict[str, Any]]: ...
+
+    def list_states(self, project_id: str) -> list[dict[str, Any]]: ...
+
+    def list_labels(self, project_id: str) -> list[dict[str, Any]]: ...
+
+    def list_relations(self, project_id: str, item_id: str) -> dict[str, Any]: ...
+
+    def list_comments(self, project_id: str, item_id: str) -> list[dict[str, Any]]: ...
+
 
 @dataclass(frozen=True)
 class DocSummary:
@@ -241,6 +252,10 @@ class DocHubSource(Protocol):
     """허브가 문서 서비스 메타데이터를 읽는 규격(읽기 전용)."""
 
     calls: int
+
+    def find_collection(self, name_or_id: str) -> tuple[str, str]:
+        """컬렉션 이름 또는 id로 `(id, 이름)`을 찾는다."""
+        ...
 
     def list_documents(self, collection_id: str) -> list[DocSummary]: ...
 
