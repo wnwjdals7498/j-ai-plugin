@@ -472,6 +472,15 @@ class PlaneBudgetTest(_HubCase):
             ["list_relations", "list_comments"],
         )
 
+    def test_items_without_updated_at_are_read_once(self) -> None:
+        item = self.plane.add_item(1)
+        item["updated_at"] = ""
+        self.plane.relations["id-1"] = []
+        self.sync()
+        self.assertEqual(self.plane.names.count("list_relations"), 1)
+        self.sync()
+        self.assertEqual(self.plane.names.count("list_relations"), 1)  # 다시 읽지 않는다
+
     def test_plane_docs_without_outline_skip_comments(self) -> None:
         self.plane.add_item(1)
         self.sync()

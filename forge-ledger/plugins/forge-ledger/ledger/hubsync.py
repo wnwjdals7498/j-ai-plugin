@@ -416,6 +416,11 @@ def _sync_forge(
     return SourceResult("failed" if len(errors) == total else "partial", errors[0], truncated, cursor)
 
 
+def _detail_stamp(updated_at: str) -> str:
+    """상세를 읽었다는 표지. `updated_at`이 비어 있는 항목도 읽은 것으로 구분되도록 `-`를 쓴다."""
+    return updated_at or "-"
+
+
 def _item_order(attrs: Mapping[str, Any]) -> tuple[int, str, int]:
     """상세를 읽는 순서: 끝나지 않은 작업을 먼저, 그다음 프로젝트·번호 순."""
     closed = attrs["state"] in ("completed", "canceled")
@@ -470,7 +475,9 @@ def _collect_items(
             missing.extend(sorted(used_labels - labels.keys() - set(missing)))
             spent += 1
         meta_rows.append(
-            EntityRow("tracker_meta", key, "open", {"states": states, "labels": labels, "missing": sorted(set(missing))})
+            EntityRow(
+                "tracker_meta", key, "open", {"states": states, "labels": labels, "missing": sorted(set(missing))}
+            )
         )
         for item in items:
             code_of[str(item["id"])] = f"{key}-{item['sequence_id']}"
@@ -494,7 +501,7 @@ def _collect_items(
                 "detail_at": "" if options.full_commits else str(before.get("detail_at", "")),
             }
             attrs_by_code[code] = attrs
-            if attrs["detail_at"] != attrs["updated_at"]:
+            if attrs["detail_at"] != _detail_stamp(attrs["updated_at"]):
                 pending.append((_item_order(attrs), project_id, code))
             for blocker_key in body_blocker_keys(str(item.get("description_html", ""))):
                 matches = list(by_source.get(blocker_key, ())) or (
@@ -585,7 +592,7 @@ def _collect_items(
         if done:
             relation_links[code] = found_relations
             pin_links[code] = found_pins
-            attrs["detail_at"] = attrs["updated_at"]
+            attrs["detail_at"] = _detail_stamp(attrs["updated_at"])
         elif not cursor:
             cursor = code
     codes = set(attrs_by_code)
