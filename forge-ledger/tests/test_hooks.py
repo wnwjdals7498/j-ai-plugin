@@ -1,3 +1,4 @@
+2 files reformatted
 from __future__ import annotations
 
 import io
@@ -933,8 +934,24 @@ class HooksTest(unittest.TestCase):
         run_id = store.start_run(source_id, repo_id, _iso(synced_at))
         store.finish_run(run_id, "partial", 3, "", _iso(synced_at), truncated=True)
         stamp = _iso(synced_at)
-        work = {"code": "CORE-1", "project": "CORE", "title": "병렬 작업", "state": "unstarted", "labels": [], "priority": "none", "relations_at": stamp}
-        pinned = {"code": "CORE-2", "project": "CORE", "title": "고정 작업", "state": "started", "labels": [], "priority": "none", "relations_at": stamp}
+        work = {
+            "code": "CORE-1",
+            "project": "CORE",
+            "title": "병렬 작업",
+            "state": "unstarted",
+            "labels": [],
+            "priority": "none",
+            "relations_at": stamp,
+        }
+        pinned = {
+            "code": "CORE-2",
+            "project": "CORE",
+            "title": "고정 작업",
+            "state": "started",
+            "labels": [],
+            "priority": "none",
+            "relations_at": stamp,
+        }
         store.apply_kind(
             source_id,
             repo_id,
@@ -1367,12 +1384,20 @@ class HooksTest(unittest.TestCase):
             with self.subTest(url=url):
                 hosts = pre_tool_use.configured_outline_hosts({"FORGE_LEDGER_OUTLINE_URL": url})
                 self.assertTrue(hosts)
-                self.assertIsNone(should_block({"tool_name": "mcp__outline__documents_info", "tool_input": tool_input}, outline_hosts=hosts))
+                self.assertIsNone(
+                    should_block(
+                        {"tool_name": "mcp__outline__documents_info", "tool_input": tool_input}, outline_hosts=hosts
+                    )
+                )
         # 키 이름이 호스트와 같아도 값에 없으면 통과하고, 값에 있으면 막는다.
         hosts = pre_tool_use.configured_outline_hosts({"FORGE_LEDGER_OUTLINE_URL": "http://doc:3000"})
-        self.assertIsNone(should_block({"tool_name": "mcp__outline__x", "tool_input": {"doc": "문서"}}, outline_hosts=hosts))
+        self.assertIsNone(
+            should_block({"tool_name": "mcp__outline__x", "tool_input": {"doc": "문서"}}, outline_hosts=hosts)
+        )
         self.assertIsNotNone(
-            should_block({"tool_name": "mcp__outline__x", "tool_input": {"list": ["http://doc:3000/d/1"]}}, outline_hosts=hosts)
+            should_block(
+                {"tool_name": "mcp__outline__x", "tool_input": {"list": ["http://doc:3000/d/1"]}}, outline_hosts=hosts
+            )
         )
 
     def test_outline_host_check_normalizes_direct_arguments(self) -> None:
@@ -1384,7 +1409,9 @@ class HooksTest(unittest.TestCase):
     def test_outline_host_check_sees_percent_encoding_and_schemeless_urls(self) -> None:
         for text in ("https://wiki%2Eteam-docs%2Einvalid/doc/x", "https://%77iki.team-docs.invalid/doc/x"):
             with self.subTest(text=text):
-                hosts = pre_tool_use.configured_outline_hosts({"FORGE_LEDGER_OUTLINE_URL": "wiki.team-docs.invalid/a//b"})
+                hosts = pre_tool_use.configured_outline_hosts(
+                    {"FORGE_LEDGER_OUTLINE_URL": "wiki.team-docs.invalid/a//b"}
+                )
                 self.assertEqual(hosts, ("wiki.team-docs.invalid",))
                 self.assertIsNotNone(
                     should_block({"tool_name": "mcp__outline__x", "tool_input": {"text": text}}, outline_hosts=hosts)
@@ -1398,7 +1425,10 @@ class HooksTest(unittest.TestCase):
     def test_outline_host_block_survives_broken_profile_file(self) -> None:
         profile = self.tmp_path / "broken.yml"
         profile.write_text("profiles: [broken", encoding="utf-8")
-        payload = {"tool_name": "mcp__outline__documents_info", "tool_input": {"id": "https://wiki.team-docs.invalid/d"}}
+        payload = {
+            "tool_name": "mcp__outline__documents_info",
+            "tool_input": {"id": "https://wiki.team-docs.invalid/d"},
+        }
         env = {
             **self.state_env,
             "FORGE_LEDGER_PROFILES_FILE": str(profile),
@@ -1411,7 +1441,10 @@ class HooksTest(unittest.TestCase):
     def test_outline_host_is_blocked_in_ledger_file_writes_from_env_only(self) -> None:
         write = {
             "tool_name": "Write",
-            "tool_input": {"file_path": "/r/.ledger/design/data.md", "content": "접속 https://wiki.team-docs.invalid/d"},
+            "tool_input": {
+                "file_path": "/r/.ledger/design/data.md",
+                "content": "접속 https://wiki.team-docs.invalid/d",
+            },
         }
         hosts = pre_tool_use.configured_outline_hosts({"FORGE_LEDGER_OUTLINE_URL": "https://wiki.team-docs.invalid"})
         blocked = should_block(write, outline_hosts=hosts)
@@ -1420,11 +1453,17 @@ class HooksTest(unittest.TestCase):
         self.assertIn("outline_host", blocked)
         self.assertNotIn("team-docs", blocked)
         self.assertIsNone(should_block(write))
-        other = {"tool_name": "Write", "tool_input": {"file_path": "/r/src/a.py", "content": "https://wiki.team-docs.invalid"}}
+        other = {
+            "tool_name": "Write",
+            "tool_input": {"file_path": "/r/src/a.py", "content": "https://wiki.team-docs.invalid"},
+        }
         self.assertIsNone(should_block(other, outline_hosts=hosts))  # .ledger 밖의 쓰기는 대상이 아니다
         multi = {
             "tool_name": "MultiEdit",
-            "tool_input": {"file_path": ".ledger/x.md", "edits": [{"old_string": "a", "new_string": "wiki.team-docs.invalid"}]},
+            "tool_input": {
+                "file_path": ".ledger/x.md",
+                "edits": [{"old_string": "a", "new_string": "wiki.team-docs.invalid"}],
+            },
         }
         self.assertIsNotNone(should_block(multi, outline_hosts=hosts))
         profile = self.tmp_path / "broken-write.yml"
@@ -1434,7 +1473,11 @@ class HooksTest(unittest.TestCase):
                 r = run_hook(
                     "pre_tool_use.py",
                     write,
-                    env={**self.state_env, "FORGE_LEDGER_PROFILES_FILE": str(profile), name: "https://wiki.team-docs.invalid"},
+                    env={
+                        **self.state_env,
+                        "FORGE_LEDGER_PROFILES_FILE": str(profile),
+                        name: "https://wiki.team-docs.invalid",
+                    },
                 )
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertEqual(r.stderr, "forge-ledger: 비밀값(outline_host)이 있어 쓰기를 막았습니다\n")
@@ -1458,7 +1501,9 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(len(spawned), 1)
         # docs: plane이면 Outline 토큰만으로는 갱신하지 않는다.
         save_config(
-            LedgerConfig(method_version=1, workspace="forge", projects=[PlaneProject(key="CORE", title="Core", default=True)]),
+            LedgerConfig(
+                method_version=1, workspace="forge", projects=[PlaneProject(key="CORE", title="Core", default=True)]
+            ),
             self.repo / ".ledger" / "ledger.yml",
         )
         self.assertEqual(self._refresh(env), (False, []))

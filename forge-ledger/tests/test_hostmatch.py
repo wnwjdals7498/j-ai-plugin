@@ -38,7 +38,14 @@ class HostMatchTest(unittest.TestCase):
         )
         self.assertEqual(hostmatch.extract_hosts(["wiki.team-docs.invalid/a//b"]), ("wiki.team-docs.invalid",))
         self.assertEqual(hostmatch.extract_hosts(["//wiki.team-docs.invalid"]), ("wiki.team-docs.invalid",))
-        for url in ("", "  ", "http://localhost.:3000", "http://sub.localhost:3000", "http://[::1]:3000", "http://[bad"):
+        for url in (
+            "",
+            "  ",
+            "http://localhost.:3000",
+            "http://sub.localhost:3000",
+            "http://[::1]:3000",
+            "http://[bad",
+        ):
             with self.subTest(url=url):
                 self.assertEqual(hostmatch.extract_hosts([url]), ())
         self.assertEqual(
