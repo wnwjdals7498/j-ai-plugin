@@ -1192,6 +1192,22 @@ class PinnedDocWarningTest(unittest.TestCase):
         self.assertEqual(out.splitlines(), ["종료: FL-1 (done)", warning])
         self.assertEqual(self.t.group(), "completed")  # 경고는 종료를 막지 않는다
 
+    def test_next_shows_hub_document_title_when_known(self) -> None:
+        """허브 DB가 아는 문서는 제목을 곁들이고, 모르면 지금 표기 그대로다."""
+        self.docs.versions[URL_ID] = (6, SHA_B)
+        with tempfile.TemporaryDirectory() as tmp:
+            text = work.render_next(
+                self.w,
+                self.w.find_project("FL"),
+                Repo.at(Path(tmp)),
+                NOW + timedelta(minutes=2),
+                docs=self.docs,
+                doc_titles={URL_ID: "설계 문서", "other00000x": "다른 문서"},
+            )
+        self.assertIn(f"문서: {URL_ID}@5 설계 문서(변경됨 → @6)", text)
+        self.assertNotIn("다른 문서", text)
+        self.assertIn(f"문서: {URL_ID}@5(변경됨 → @6)", self._next())  # 제목이 없으면 그대로
+
     def test_same_body_with_newer_revision_is_silent(self) -> None:
         self.docs.versions[URL_ID] = (6, SHA_A)  # 제목 변경 등으로 revision만 올랐다
         self.docs.stamps.add((URL_ID, "aaaaaaa", "FL-1"))

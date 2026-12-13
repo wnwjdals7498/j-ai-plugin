@@ -45,7 +45,7 @@ EXPECTED_JSONL = "".join(
 ).encode()
 EXPECTED_SENT = b'{"a": "c1"}'
 EXPECTED_REGISTRY = b'{"version": 1, "paths": ["/repo"]}'
-EXPECTED_WORKLOG_FULL = b'{"at": "2026-11-26T03:00:00+00:00", "source_digest": "877c59eb4d22ab10", "schema": 2}'
+EXPECTED_WORKLOG_FULL = b'{"at": "2026-11-26T03:00:00+00:00", "source_digest": "877c59eb4d22ab10", "schema": 3}'
 EXPECTED_RATE = b"[1000.0]"
 EXPECTED_APPLIED = (
     b'{\n  "version": 1,\n  "entries": {\n    "k": {\n      "target": "g",\n      "applied_at": "t",\n'

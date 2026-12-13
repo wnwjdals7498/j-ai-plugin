@@ -177,6 +177,7 @@ class RepoSettings:
     docs: str = "plane"
     docs_conn: Connection = Connection("plane")
     docs_collection: str = ""
+    links_since_commit: str = ""  # 허브가 커밋 관계를 처음 읽을 때 멈추는 커밋(`outline.links_since_commit`)
 
 
 def _config_exists(path: Path) -> bool:
@@ -303,6 +304,7 @@ def resolve_settings(
         docs=docs,
         docs_conn=docs_conn,
         docs_collection=docs_collection,
+        links_since_commit=config.links_since_commit if config is not None else "",
     )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 
@@ -20,7 +21,7 @@ STATE_LABELS = {
 
 _PATH_MISSING_LABEL = "경로 없음"  # `skipped`의 다른 이유(error_kind=path_missing)
 _STALE_GRACE_SECONDS = 300
-_SOURCE_NAMES = {"gitea": "Gitea", "gitlab": "GitLab", "plane": "Plane"}
+_SOURCE_NAMES = {"gitea": "Gitea", "gitlab": "GitLab", "plane": "Plane", "outline": "Outline"}
 _PENDING_NAMES = {
     "missing_docs": "빠진 문서",
     "penpot_changes": "Penpot 변경",
@@ -28,6 +29,11 @@ _PENDING_NAMES = {
     "unclassified": "미분류",
 }
 _EMPTY_TEXT = "등록된 저장소 없음 — ledger sync로 등록하세요"
+_DONE_KINDS = ("completed", "canceled")
+_PRIORITY_RANK = {"urgent": 0, "high": 1, "medium": 2, "low": 3}
+_READY_SHOWN = 5  # 글 출력에 보이는 병렬 시작 가능 작업 수
+_WORK_CODE_RE = re.compile(r"^[A-Z0-9]{1,12}-[1-9][0-9]*$")
+_HEX_RE = re.compile(r"^[0-9a-f]{7,64}$")
 
 
 def _stamp(moment: datetime) -> str:
@@ -82,9 +88,17 @@ def _source_status(store: HubStore, repo_id: int, source: str, now: datetime, in
     }
 
 
-def _sources_of(repo: RepoRow) -> tuple[tuple[str, str], ...]:
-    """저장소가 모으는 소스. `ledger.yml`이 없으면 Plane 상태를 보이지 않는다(토큰 문제로 오해되지 않게)."""
-    return (("forge", repo.forge), ("tracker", repo.tracker)) if repo.tracker_workspace else (("forge", repo.forge),)
+def _sources_of(store: HubStore, repo: RepoRow) -> tuple[tuple[str, str], ...]:
+    """저장소가 모으는 소스. `ledger.yml`이 없으면 Plane 상태를 보이지 않는다(토큰 문제로 오해되지 않게).
+
+    문서(Outline) 소스는 한 번이라도 대조한 저장소에만 있다.
+    """
+    sources = [("forge", repo.forge)]
+    if repo.tracker_workspace:
+        sources.append(("tracker", repo.tracker))
+    if store.last_run(repo.id, "docs") is not None:
+        sources.append(("docs", "outline"))
+    return tuple(sources)
 
 
 def _projects(store: HubStore, repo_id: int, today: date) -> list[dict[str, Any]]:
@@ -111,13 +125,94 @@ def _projects(store: HubStore, repo_id: int, today: date) -> list[dict[str, Any]
     ]
 
 
+def _work_items(store: HubStore, repo_id: int) -> dict[str, dict[str, Any]]:
+    return {view.ext_key: view.attrs for view in store.entities(repo_id, "work_item")}
+
+
+def doc_titles(store: HubStore, repo_id: int) -> dict[str, str]:
+    """문서 `urlId` → 제목. 허브가 수집한 문서가 없으면 비어 있다."""
+    return {view.ext_key: str(view.attrs.get("title", "")) for view in store.entities(repo_id, "doc")}
+
+
+def parallel_ready(store: HubStore, repo_id: int) -> list[dict[str, Any]]:
+    """지금 병렬로 시작할 수 있는 작업. `blocks` 선행이 모두 끝났고 `paused`·하위 항목이 없는 `unstarted` 작업이다.
+
+    DB에 없는 선행(다른 프로젝트·읽지 못한 항목)은 끝나지 않은 것으로 본다. 선행이 하나도 없는데 `blocked`
+    라벨이 있으면 사람이 막아 둔 것이므로 뺀다. 우선순위(urgent → low → none), 프로젝트, 번호 순이다.
+    """
+    items = _work_items(store, repo_id)
+    blockers: dict[str, list[str]] = {}
+    for link in store.links(repo_id, kind="blocks", to_kind="work_item"):
+        blockers.setdefault(link.to_key, []).append(link.from_key)
+    parents = {attrs["parent"] for attrs in items.values() if attrs.get("parent")}
+    ready: list[dict[str, Any]] = []
+    for code, attrs in items.items():
+        labels = attrs.get("labels", [])
+        if attrs["state"] != "unstarted" or "paused" in labels or code in parents:
+            continue
+        if not attrs.get("relations_at"):
+            continue  # 관계 API를 아직 읽지 못한 항목은 선행을 알 수 없다(복원·전수 수집 중)
+        before = blockers.get(code, [])
+        if any(items.get(blocker, {}).get("state") not in _DONE_KINDS for blocker in before):
+            continue
+        if not before and "blocked" in labels:
+            continue
+        ready.append({"code": code, "title": attrs["title"], "priority": attrs["priority"]})
+
+    def order(row: dict[str, Any]) -> tuple[int, str, int]:
+        project, _, number = row["code"].rpartition("-")
+        return (
+            _PRIORITY_RANK.get(row["priority"], len(_PRIORITY_RANK)),
+            project,
+            int(number) if number.isdecimal() else 0,
+        )
+
+    return sorted(ready, key=order)
+
+
+def doc_change_warnings(store: HubStore, repo_id: int) -> list[str]:
+    """D8: 끝나지 않은 작업에 고정한 문서의 본문이 그 뒤 바뀌었으면 알린다. 본문이 같으면 알리지 않는다."""
+    docs = {view.ext_key: view.attrs for view in store.entities(repo_id, "doc")}
+    items = _work_items(store, repo_id)
+    lines = []
+    for link in store.links(repo_id, kind="work_doc"):
+        if items.get(link.from_key, {}).get("state") in _DONE_KINDS:
+            continue
+        url_id, _, pinned = link.to_key.partition("@")
+        latest = docs.get(url_id)
+        pinned_sha = link.extra.partition("sha256=")[2]
+        if latest is None or not latest["sha256"] or not pinned.isdecimal():
+            continue
+        if latest["revision"] > int(pinned) and not latest["sha256"].startswith(pinned_sha):
+            title = f" ({latest['title']})" if latest["title"] else ""
+            lines.append(f"고정 문서 변경됨: {link.from_key} {url_id}@{pinned} → 최신 @{latest['revision']}{title}")
+    return lines
+
+
+def sync_warnings(store: HubStore, repo: RepoRow) -> list[str]:
+    """불완전 수집 경고(상한에 닿아 일부를 읽지 못한 소스)."""
+    lines = []
+    for role, text in (
+        (
+            "forge",
+            "커밋 일부를 읽지 못함(상한) — ledger sync --full-commits 또는 outline.links_since_commit으로 시작 지점 지정",
+        ),
+        ("tracker", "작업 상세(관계·댓글)를 일부만 읽음 — ledger sync를 다시 실행하면 이어서 읽음"),
+        ("docs", "문서 본문을 일부만 읽음 — ledger sync를 다시 실행하면 이어서 읽음"),
+    ):
+        last = store.last_good_run(repo.id, role)
+        if last is not None and last.truncated:
+            lines.append(f"불완전 동기화: {text}")
+    return lines
+
+
 def repo_summary(store: HubStore, repo: RepoRow, now: datetime, interval_s: int = 600) -> dict[str, Any]:
     pulls = store.entities(repo.id, "pull")
     waiting = [view.attrs for view in pulls if not view.attrs["draft"]]
     ages = [(now - _moment(attrs["created_at"])).days for attrs in waiting if attrs["created_at"]]
     runs = [view.attrs for view in store.entities(repo.id, "ci_run")]
     sources: dict[str, dict[str, Any]] = {}
-    for role, source in _sources_of(repo):
+    for role, source in _sources_of(store, repo):
         status = _source_status(store, repo.id, role, now, interval_s)
         sources[source] = {key: status[key] for key in ("state", "label", "last_ok_at")}
     return {
@@ -130,6 +225,8 @@ def repo_summary(store: HubStore, repo: RepoRow, now: datetime, interval_s: int 
         "ci_window": CI_WINDOW,
         "sources": sources,
         "last_sync_at": max((item["last_ok_at"] for item in sources.values() if item["last_ok_at"]), default=None),
+        "parallel": parallel_ready(store, repo.id),
+        "warnings": [*sync_warnings(store, repo), *doc_change_warnings(store, repo.id)],
         "pending": list(PENDING_1ST),
     }
 
@@ -152,7 +249,7 @@ def health(store: HubStore, now: datetime, interval_s: int = 600) -> dict[str, A
                 **_source_status(store, repo.id, role, now, interval_s),
             }
             for repo in store.repos()
-            for role, source in _sources_of(repo)
+            for role, source in _sources_of(store, repo)
         ],
     }
 
@@ -175,6 +272,14 @@ def _source_line(source: str, status: dict[str, Any]) -> str:
     return f"{line} (마지막 성공 {status['last_ok_at']})"
 
 
+def _parallel_lines(ready: list[dict[str, Any]]) -> list[str]:
+    if not ready:
+        return []
+    shown = ", ".join(f"{row['code']} {row['title']}".rstrip() for row in ready[:_READY_SHOWN])
+    more = f" 외 {len(ready) - _READY_SHOWN}건" if len(ready) > _READY_SHOWN else ""
+    return [f"  병렬 시작 가능 {len(ready)}건: {shown}{more}"]
+
+
 def _repo_lines(repo_sum: dict[str, Any]) -> list[str]:
     """저장소 하나의 본문. 잘려도 수치가 남도록 길이가 늘어나는 프로젝트 줄을 뒤에 둔다."""
     review = repo_sum["review_prs"]
@@ -188,6 +293,8 @@ def _repo_lines(repo_sum: dict[str, Any]) -> list[str]:
         f"  CI 실패: {repo_sum['ci_failures']} (최근 실행 {repo_sum['ci_window']}건 기준)",
         *(_source_line(source, status) for source, status in repo_sum["sources"].items()),
         *(_project_line(project) for project in repo_sum["projects"]),
+        *_parallel_lines(repo_sum["parallel"]),
+        *(f"  경고: {text}" for text in repo_sum["warnings"]),
         f"  1차에서 제공: {', '.join(_PENDING_NAMES[key] for key in repo_sum['pending'])}",
     ]
 
@@ -220,3 +327,212 @@ def worklog_view(store: HubStore, from_: date, to: date, user: Optional[str]) ->
     ]
     entries.sort(key=lambda row: datetime.fromisoformat(row["at"]))
     return {"from": from_.isoformat(), "to": to.isoformat(), "entries": entries}
+
+
+# --- ledger trace: 문서·작업·커밋 중 하나에서 연결된 나머지를 DB(entity·link)만으로 찾는다. 네트워크 호출이 없다 ---
+
+
+def _short(sha: str) -> str:
+    return sha[:7]
+
+
+def _doc_ref(ref: str, titles: dict[str, str]) -> dict[str, Any]:
+    url_id = ref.partition("@")[0]
+    return {"ref": ref, "title": titles.get(url_id, "")}
+
+
+def _commit_row(store: HubStore, repo_id: int, sha: str) -> dict[str, Any]:
+    found = store.find_entities(repo_id, "commit", sha)
+    exact = next((view for view in found if view.ext_key == sha), None)
+    return {"sha": sha, "subject": "" if exact is None else str(exact.attrs.get("subject", ""))}
+
+
+def _work_row(items: dict[str, dict[str, Any]], code: str, unresolved: bool = False) -> dict[str, Any]:
+    attrs = items.get(code)
+    return {
+        "code": code,
+        "title": "" if attrs is None else str(attrs["title"]),
+        "state": "" if attrs is None else str(attrs["state"]),
+        "unresolved": unresolved and attrs is None,
+    }
+
+
+def _uniq(rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    out = []
+    for row in rows:
+        if row[key] not in seen:
+            seen.add(row[key])
+            out.append(row)
+    return out
+
+
+def _trace_work(store: HubStore, repo: RepoRow, code: str, titles: dict[str, str]) -> dict[str, Any]:
+    items = _work_items(store, repo.id)
+    commits = [link.from_key for link in store.links(repo.id, kind="implements", to_kind="work_item", to_key=code)]
+    docs = [
+        {**_doc_ref(link.to_key, titles), "source": "pinned"}
+        for link in store.links(repo.id, kind="work_doc", from_kind="work_item", from_key=code)
+    ]
+    for sha in commits:
+        docs.extend(
+            {**_doc_ref(link.to_key, titles), "source": "commit"}
+            for link in store.links(repo.id, kind="for_doc", from_kind="commit", from_key=sha)
+        )
+    return {
+        "kind": "work_item",
+        "key": code,
+        "title": "" if code not in items else items[code]["title"],
+        "state": "" if code not in items else items[code]["state"],
+        "known": code in items,
+        "commits": [_commit_row(store, repo.id, sha) for sha in commits],
+        "docs": _uniq(docs, "ref"),
+        # 본문 `차단:`과 관계 API가 같은 선후 관계를 각각 남기므로 작업 코드로 한 번만 보인다(확인된 쪽 우선).
+        "blocked_by": _uniq(
+            sorted(
+                (
+                    _work_row(items, link.from_key, link.extra == "unresolved")
+                    for link in store.links(repo.id, kind="blocks", to_kind="work_item", to_key=code)
+                ),
+                key=lambda row: row["unresolved"],
+            ),
+            "code",
+        ),
+        "blocks": _uniq(
+            [_work_row(items, link.to_key) for link in store.links(repo.id, kind="blocks", from_key=code)], "code"
+        ),
+    }
+
+
+def _trace_doc(store: HubStore, repo: RepoRow, url_id: str, titles: dict[str, str]) -> dict[str, Any]:
+    items = _work_items(store, repo.id)
+    docs = [view for view in store.entities(repo.id, "doc", None) if view.ext_key == url_id]
+    # 서버 주소가 바뀌면 옛 소스의 닫힌 행이 남는다. 열린 행을 먼저 쓴다.
+    doc = next((view for view in docs if view.state == "open"), docs[0] if docs else None)
+    pinned = [
+        {**_work_row(items, link.from_key), "ref": link.to_key}
+        for link in store.links(repo.id, kind="work_doc", to_kind="doc")
+        if link.to_key.partition("@")[0] == url_id
+    ]
+    by_commit = [
+        {**_commit_row(store, repo.id, link.from_key), "ref": link.to_key}
+        for link in store.links(repo.id, kind="for_doc", to_kind="doc")
+        if link.to_key.partition("@")[0] == url_id
+    ]
+    works = [
+        _work_row(items, link.to_key)
+        for row in by_commit
+        for link in store.links(repo.id, kind="implements", from_kind="commit", from_key=row["sha"])
+    ]
+    return {
+        "kind": "doc",
+        "key": url_id,
+        "title": "" if doc is None else str(doc.attrs.get("title", "")),
+        "known": doc is not None,
+        "revision": None if doc is None else doc.attrs.get("revision"),
+        "pinned_by": pinned,
+        "commits": by_commit,
+        "works": _uniq(works, "code"),
+    }
+
+
+def _trace_commit(store: HubStore, repo: RepoRow, sha: str, titles: dict[str, str]) -> dict[str, Any]:
+    items = _work_items(store, repo.id)
+    row = _commit_row(store, repo.id, sha)
+    return {
+        "kind": "commit",
+        "key": sha,
+        "title": row["subject"],
+        "works": [
+            _work_row(items, link.to_key)
+            for link in store.links(repo.id, kind="implements", from_kind="commit", from_key=sha)
+        ],
+        "docs": [
+            _doc_ref(link.to_key, titles)
+            for link in store.links(repo.id, kind="for_doc", from_kind="commit", from_key=sha)
+        ],
+    }
+
+
+def trace(store: HubStore, repo: RepoRow, target: str) -> list[dict[str, Any]]:
+    """`target`(작업 코드·문서 urlId·커밋 sha 접두어)과 연결된 항목. 찾지 못하면 빈 목록이다."""
+    want = target.strip()
+    titles = doc_titles(store, repo.id)
+    found: list[dict[str, Any]] = []
+    if _WORK_CODE_RE.fullmatch(want):
+        known = {view.ext_key for view in store.entities(repo.id, "work_item")}
+        linked = {link.to_key for link in store.links(repo.id, to_kind="work_item")} | {
+            link.from_key for link in store.links(repo.id, from_kind="work_item")
+        }
+        if want in known or want in linked:
+            found.append(_trace_work(store, repo, want, titles))
+    url_id = want.partition("@")[0]
+    in_docs = any(view.ext_key == url_id for view in store.entities(repo.id, "doc", None))
+    in_links = any(
+        link.to_key.partition("@")[0] == url_id
+        for kind in ("work_doc", "for_doc")
+        for link in store.links(repo.id, kind=kind, to_kind="doc")
+    )
+    if url_id and not _WORK_CODE_RE.fullmatch(want) and (in_docs or in_links):
+        found.append(_trace_doc(store, repo, url_id, titles))
+    lowered = want.lower()
+    if _HEX_RE.fullmatch(lowered):
+        shas = [view.ext_key for view in store.find_entities(repo.id, "commit", lowered)]
+        shas.extend(
+            link.from_key
+            for kind in ("implements", "for_doc")
+            for link in store.links(repo.id, kind=kind, from_kind="commit")
+            if link.from_key.startswith(lowered)
+        )
+        found.extend(_trace_commit(store, repo, sha, titles) for sha in sorted(set(shas)))
+    return found
+
+
+def _work_text(row: dict[str, Any]) -> str:
+    state = f" [{row['state']}]" if row["state"] else ""
+    note = " (허브에 없음)" if row.get("unresolved") else ""
+    return f"{row['code']} {row['title']}".rstrip() + state + note
+
+
+def _doc_text(row: dict[str, Any]) -> str:
+    return f"{row['ref']} {row['title']}".rstrip()
+
+
+def _commit_text(row: dict[str, Any]) -> str:
+    return f"{_short(row['sha'])} {row['subject']}".rstrip()
+
+
+def render_trace(repo_name: str, result: dict[str, Any]) -> str:
+    kind = result["kind"]
+    head = {"work_item": "작업", "doc": "문서", "commit": "커밋"}[kind]
+    key = _short(result["key"]) if kind == "commit" else result["key"]
+    title = f" {result['title']}" if result["title"] else ""
+    lines = [f"{head} {key}{title} ({repo_name})"]
+
+    def section(name: str, rows: list[str]) -> None:
+        if rows:
+            lines.append(f"  {name}:")
+            lines.extend(f"    - {row}" for row in rows)
+
+    if kind == "work_item":
+        if result["state"]:
+            lines[0] += f" [{result['state']}]"
+        section("선행 작업", [_work_text(row) for row in result["blocked_by"]])
+        section("후행 작업", [_work_text(row) for row in result["blocks"]])
+        section(
+            "문서",
+            [_doc_text(row) + (" (고정)" if row["source"] == "pinned" else " (커밋)") for row in result["docs"]],
+        )
+        section("커밋", [_commit_text(row) for row in result["commits"]])
+    elif kind == "doc":
+        if result["revision"] is not None:
+            lines[0] += f" (최신 @{result['revision']})"
+        section("고정한 작업", [f"{_work_text(row)} — @{row['ref'].partition('@')[2]}" for row in result["pinned_by"]])
+        section("커밋", [f"{_commit_text(row)} — {row['ref']}" for row in result["commits"]])
+        section("커밋이 구현한 작업", [_work_text(row) for row in result["works"]])
+    else:
+        section("구현한 작업", [_work_text(row) for row in result["works"]])
+        section("참조한 문서", [_doc_text(row) for row in result["docs"]])
+    if len(lines) == 1:
+        lines.append("  연결된 항목 없음")
+    return "\n".join(lines)

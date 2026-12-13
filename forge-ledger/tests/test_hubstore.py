@@ -130,8 +130,8 @@ class SchemaTest(_StoreCase):
     def test_creates_store_with_schema(self) -> None:
         store = HubStore(self.state_dir)
         self.assertEqual(store.path, self.state_dir / DB_NAME)
-        self.assertEqual(SCHEMA_VERSION, 2)
-        self.assertEqual(_user_version(store.path), 2)
+        self.assertEqual(SCHEMA_VERSION, 3)
+        self.assertEqual(_user_version(store.path), SCHEMA_VERSION)
 
     @posix_only
     def test_creates_files_with_private_modes(self) -> None:
@@ -147,7 +147,7 @@ class SchemaTest(_StoreCase):
             old.commit()
         store = HubStore(self.state_dir)
         self.assertEqual((store.repos(), load_registry(self.state_dir)), ([], ["/work/a"]))
-        self.assertEqual(_user_version(store.path), 2)
+        self.assertEqual(_user_version(store.path), SCHEMA_VERSION)
 
     @posix_only  # Windows는 다른 연결이 연 파일을 지우지 못해 HubInUseError다(test_oscompat의 Windows 시험)
     def test_old_database_is_rebuilt_and_registry_kept(self) -> None:
@@ -161,7 +161,7 @@ class SchemaTest(_StoreCase):
         store = HubStore(self.state_dir)
         self.assertEqual((store.repos(), load_registry(self.state_dir)), ([], ["/work/a"]))
         with closing(sqlite3.connect(store.path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
         old.close()
 
     def test_same_owner_name_on_two_forges_are_two_repos(self) -> None:
@@ -178,12 +178,12 @@ class SchemaTest(_StoreCase):
         _corrupt_db(self.state_dir)
         store = HubStore(self.state_dir)
         self.assertEqual(store.repos(), [])
-        self.assertEqual(_user_version(store.path), 2)
+        self.assertEqual(_user_version(store.path), SCHEMA_VERSION)
 
     def test_schema_mismatch_rebuilds(self) -> None:
         path = _mismatched_db(self.state_dir)
         store = HubStore(self.state_dir)
-        self.assertEqual(_user_version(path), 2)
+        self.assertEqual(_user_version(path), SCHEMA_VERSION)
         self.assertEqual(store.repos(), [])
 
     @posix_only
@@ -258,7 +258,7 @@ class ConcurrentCreateTest(_StoreCase):
                     if stream is not None:
                         stream.close()
         path = state_dir / DB_NAME
-        self.assertEqual(_user_version(path), 2)
+        self.assertEqual(_user_version(path), SCHEMA_VERSION)
         return path
 
     def test_four_processes_create_new_store(self) -> None:
