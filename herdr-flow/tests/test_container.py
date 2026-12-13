@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import dsupport
 import gsupport
@@ -170,7 +171,11 @@ class RunnerTest(unittest.TestCase):
 
     def test_timeout_removes_the_container_not_just_the_client(self):
         self.proc = FakeProc(b'partial', hang=True)
-        result = self.runner()('sleep 999', self.tmp, 1)
+        killed = []
+        # FakeProc.pid는 가짜(1)다. 실제 kill_tree를 부르면 Linux에서 killpg(getpgid(1))로 init 그룹(WSL이면 세션 전체)을 죽인다.
+        with mock.patch.object(container, '_kill_tree', killed.append):
+            result = self.runner()('sleep 999', self.tmp, 1)
+        self.assertEqual(killed, [self.proc], '시간 초과면 클라이언트 프로세스 트리를 끊는다')
         self.assertTrue(result.timed_out)
         self.assertEqual(self.removed, [['/usr/bin/docker', 'rm', '-f', 'hflow-acc-fixed']])
 
