@@ -9,6 +9,7 @@
 <body>
 <svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
   <symbol id="i-play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l5 3.5-5 3.5z"/></symbol>
+  <symbol id="i-done" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7"/></symbol>
   <symbol id="i-ready" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/></symbol>
   <symbol id="i-block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></symbol>
   <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
@@ -56,6 +57,7 @@
             <span><svg class="i ok" aria-hidden="true"><use href="#i-play"/></svg>진행 중</span>
             <span><svg class="i" aria-hidden="true"><use href="#i-ready"/></svg>바로 시작 가능</span>
             <span><svg class="i bad" aria-hidden="true"><use href="#i-block"/></svg>막힘</span>
+            <span id="legend-done" hidden><svg class="i dim" aria-hidden="true"><use href="#i-done"/></svg>끝난 선행</span>
             <span id="legend-hold" hidden><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>세 칸 밖(보류·관계 미수집)</span>
           </div>
         </section>

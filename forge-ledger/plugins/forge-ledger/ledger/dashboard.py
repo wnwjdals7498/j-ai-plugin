@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional, TextIO
 from ledger import oscompat
 from ledger.hubstore import HubStore
 from ledger.hubsync import json_logger
-from ledger.hubview import board_view, health, repo_summary, repos_overview, summary, trace, worklog_view
+from ledger.hubview import board_view, health, repo_summary, repos_overview, summary, trace_view, worklog_view
 
 API_MAX_DAYS = 62
 
@@ -179,7 +179,7 @@ class _Handler(BaseHTTPRequestHandler):
                     query = params.get("q", [""])[0].strip()
                     if not query or len(query) > _TRACE_QUERY_MAX:
                         return _error_reply(HTTPStatus.BAD_REQUEST)
-                    return _json_reply({"query": query, "results": trace(store, repo, query)})
+                    return _json_reply({"query": query, "results": trace_view(store, repo, query)})
                 if not action:
                     return _json_reply(repo_summary(store, repo, now, interval_s))
         return _error_reply(HTTPStatus.NOT_FOUND)

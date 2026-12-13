@@ -11,6 +11,7 @@ from typing import Any, Optional
 from ledger.adapters import CycleInfo, IssueInfo, PullInfo, RunInfo
 from ledger.hubstore import WORKSPACE_REPO_ID, EntityRow, HubStore, RunRow
 from ledger.hubview import (
+    _pull_ci,
     CI_WINDOW,
     PENDING_1ST,
     STATE_LABELS,
@@ -21,6 +22,8 @@ from ledger.hubview import (
     render_text,
     repo_summary,
     repos_overview,
+    trace,
+    trace_view,
     source_state,
     summary,
     worklog_view,
@@ -300,14 +303,24 @@ class SourceStateTest(unittest.TestCase):
         edge = self._row("ok", 900)  # interval_s + 300초까지는 지연이 아니다
         self.assertEqual(self._state(edge, edge), "ok")
         self.assertEqual(self._state(old_good, old_good), "stale")
-        self.assertEqual(set(STATE_LABELS), {"never", "failed", "skipped", "stale", "partial", "ok"})
+        self.assertEqual(set(STATE_LABELS), {"never", "failed", "skipped", "stale", "partial", "ok", "running"})
 
-    def test_unfinished_run_is_judged_by_last_good(self) -> None:
+    def test_recent_unfinished_run_is_running_whatever_the_last_good_was(self) -> None:
+        # 도는 중인 실행은 직전 성공이 오래돼도 "수집 지연"이 아니라 "수집 중"이다
         running = self._row("", finished=False)
-        self.assertEqual(self._state(running, None), "never")
-        self.assertEqual(self._state(running, self._row("ok", 10)), "ok")
-        self.assertEqual(self._state(running, self._row("partial", 10)), "partial")
-        self.assertEqual(self._state(running, self._row("ok", 901)), "stale")
+        for good in (None, self._row("ok", 10), self._row("partial", 10), self._row("ok", 901), self._row("ok", 5000)):
+            self.assertEqual(self._state(running, good), "running")
+        self.assertEqual(STATE_LABELS["running"], "수집 중")
+        edge = self._row("", 900, finished=False)  # interval_s + 300초까지는 도는 중으로 본다
+        self.assertEqual(self._state(edge, self._row("ok", 5000)), "running")
+
+    def test_old_unfinished_run_is_judged_by_last_good(self) -> None:
+        # 비정상 종료로 결과 없이 남은 오래된 행이 영원히 "수집 중"이 되지 않는다
+        stuck = self._row("", 901, finished=False)
+        self.assertEqual(self._state(stuck, None), "never")
+        self.assertEqual(self._state(stuck, self._row("ok", 10)), "ok")
+        self.assertEqual(self._state(stuck, self._row("partial", 10)), "partial")
+        self.assertEqual(self._state(stuck, self._row("ok", 5000)), "stale")
 
 
 class RenderTest(_ViewCase):
@@ -396,8 +409,31 @@ class WorklogViewTest(_ViewCase):
         self.assertEqual(len(worklog_view(self.store, date(2026, 11, 25), date(2026, 11, 25), "첫째")["entries"]), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class RunningSourceTest(_ViewCase):
+    def test_running_source_is_shown_as_running_not_stale(self) -> None:
+        repo_id = self._repo()
+        worklog = self.store.source_id("worklog", "http://pm.invalid")
+        self._record(worklog, WORKSPACE_REPO_ID, "ok", _ago(hours=2))  # 직전 성공은 15분보다 오래됐다
+        self.store.start_run(worklog, WORKSPACE_REPO_ID, _ago(seconds=20))  # 지금 도는 대조(결과 없음)
+        repo = next(row for row in self.store.repos() if row.id == repo_id)
+        rows = {row["source"]: row for row in board_view(self.store, repo, NOW)["sources"]}
+        self.assertEqual((rows["worklog"]["state"], rows["worklog"]["label"]), ("running", "수집 중"))
+        self.assertEqual(rows["worklog"]["last_ok_at"], _ago(hours=2))  # 마지막 성공 시각은 그대로 보인다
+
+    def test_health_and_text_follow_the_same_state(self) -> None:
+        repo_id = self._repo()
+        self._record(self.plane, repo_id, "ok", _ago(hours=2))
+        self.store.start_run(self.plane, repo_id, _ago(seconds=5))
+        states = {row["source"]: row["state"] for row in health(self.store, NOW)["sources"]}
+        self.assertEqual(states["plane"], "running")
+        self.assertIn("Plane: 수집 중", render_text(summary(self.store, NOW)))
+
+    def test_stuck_run_does_not_stay_running(self) -> None:
+        repo_id = self._repo()
+        self._record(self.plane, repo_id, "ok", _ago(hours=2))
+        self.store.start_run(self.plane, repo_id, _ago(hours=1))  # 비정상 종료로 결과 없이 남은 행
+        states = {row["source"]: row["state"] for row in health(self.store, NOW)["sources"]}
+        self.assertEqual(states["plane"], "stale")
 
 
 class BoardViewTest(_ViewCase):
@@ -414,7 +450,8 @@ class BoardViewTest(_ViewCase):
             lanes,
             {"started": ["FL-2", "FL-1"], "ready": ["FL-3", "FL-4"], "blocked": ["FL-5", "FL-7", "FL-8"]},
         )
-        self.assertEqual(board["unlisted"], 4)  # FL-9 관계 미수집, FL-10 보류, FL-11 상위 작업, FL-12 보류
+        # FL-9 관계 미수집, FL-10·FL-12 보류, FL-11 상위 작업, FL-14 보류(선행에 막혀 있어도 세 칸 밖이다)
+        self.assertEqual(board["unlisted"], 5)
         json.dumps(board)
 
     def test_blockers_are_deduplicated_and_unknown_is_marked(self) -> None:
@@ -438,27 +475,121 @@ class BoardViewTest(_ViewCase):
         cards = {card["code"]: card for cards in board["lanes"].values() for card in cards}
         self.assertEqual(
             cards["FL-1"]["docs"],
-            [{"url_id": DOC_A, "title": "대시보드 설계", "pinned": 2, "latest": 4, "changed": True}],
+            [
+                {
+                    "ref": f"{DOC_A}@2",
+                    "url_id": DOC_A,
+                    "title": "대시보드 설계",
+                    "pinned": 2,
+                    "latest": 4,
+                    "changed": True,
+                }
+            ],
         )
-        self.assertEqual(cards["FL-3"]["docs"][0]["changed"], False)  # 본문이 같으면 바뀐 것이 아니다
+        # 판은 올랐지만(@2→@3) 본문이 같으면 바뀐 것이 아니다
+        self.assertEqual((cards["FL-3"]["docs"][0]["latest"], cards["FL-3"]["docs"][0]["changed"]), (3, False))
         self.assertEqual((cards["FL-1"]["idle"], cards["FL-2"]["idle"], cards["FL-3"]["idle"]), (True, False, False))
         self.assertEqual(
             cards["FL-3"]["pulls"], [{"number": 11, "title": "feat(FL-3): 작업판", "draft": False, "ci": "failure"}]
         )
         self.assertEqual(cards["FL-4"]["pulls"], [])  # 제목에 코드가 없으면 잇지 않는다
         stats = board["stats"]
-        self.assertEqual((stats["started"], stats["doc_changes"], stats["ci_failures"]), (2, 1, 1))
-        self.assertEqual(stats["review_prs"]["count"], 1)
+        self.assertEqual((stats["started"], stats["doc_changes"], stats["ci_failures"]), (2, 2, 1))
+        self.assertEqual(stats["review_prs"]["count"], 3)
+
+    def test_pull_matching_respects_code_boundaries(self) -> None:
+        # PR #12 `FL-3A`와 #13 `FL-30`은 FL-3의 PR이 아니다
+        cards = {card["code"]: card for cards in self._board()["lanes"].values() for card in cards}
+        self.assertEqual([pull["number"] for pull in cards["FL-3"]["pulls"]], [11])
+
+    def test_pull_ci_looks_at_every_workflow(self) -> None:
+        # test.yml(#9)은 통과지만 pr-check.yml(#7)의 최신 완료 실행이 실패이므로 KPI와 같이 실패다
+        self.assertEqual(
+            self._pull_ci([("pr-check.yml", 7, "completed", "failure"), ("test.yml", 9, "completed", "success")]),
+            "failure",
+        )
+        self.assertEqual(
+            self._pull_ci([("pr-check.yml", 7, "completed", "failure"), ("pr-check.yml", 8, "completed", "success")]),
+            "success",
+        )
+        self.assertEqual(
+            self._pull_ci([("a.yml", 1, "completed", "success"), ("b.yml", 2, "in_progress", "")]), "pending"
+        )
+        self.assertEqual(
+            self._pull_ci([("a.yml", 1, "completed", "success"), ("b.yml", 2, "completed", "cancelled")]), "other"
+        )
+        self.assertEqual(self._pull_ci([]), "")
+
+    @staticmethod
+    def _pull_ci(rows: list[tuple[str, int, str, str]]) -> str:
+        runs = [
+            {
+                "workflow": workflow,
+                "run_number": number,
+                "status": status,
+                "conclusion": conclusion,
+                "pull_numbers": (5,),
+            }
+            for workflow, number, status, conclusion in rows
+        ]
+        return _pull_ci(runs, 5)
+
+    def test_doc_changes_outside_the_lanes_are_listed_in_warnings(self) -> None:
+        board = self._board()
+        # 카드 배지로 볼 수 없는 FL-10(보류)의 D8 변경만 머리 아래 안내에 오른다. FL-1은 카드 배지로 보인다.
+        self.assertEqual(board["warnings"], [f"고정 문서 변경됨: FL-10 {DOC_A}@2 → 최신 @4 (대시보드 설계)"])
+
+    def test_trace_view_adds_latest_changed_and_pulls_for_any_work(self) -> None:
+        repo_id = self._repo()
+        seed_board(self.store, repo_id, NOW)
+        repo = next(row for row in self.store.repos() if row.id == repo_id)
+
+        def docs_of(code: str) -> list[tuple[str, Any, bool]]:
+            (result,) = trace_view(self.store, repo, code)
+            return [(row["source"], row["latest"], row["changed"]) for row in result["docs"]]
+
+        self.assertEqual(docs_of("FL-10"), [("pinned", 4, True)])  # 세 칸 밖(보류)
+        self.assertEqual(docs_of("FL-6"), [("pinned", 4, False)])  # 끝난 작업은 D8 대상이 아니다
+        self.assertEqual(docs_of("FL-3"), [("pinned", 3, False)])  # 본문이 같다
+        self.assertEqual(docs_of("FL-1"), [("pinned", 4, True), ("commit", 4, False)])
+        (work,) = trace_view(self.store, repo, "FL-3")
+        self.assertEqual([pull["number"] for pull in work["pulls"]], [11])
+        # 기존 trace(ledger trace의 원본)는 바뀌지 않는다
+        (plain,) = trace(self.store, repo, "FL-1")
+        self.assertEqual(set(plain["docs"][0]), {"ref", "title", "source"})
+        self.assertNotIn("pulls", plain)
+        # 문서·커밋 결과는 그대로다
+        self.assertEqual(trace_view(self.store, repo, DOC_A), trace(self.store, repo, DOC_A))
+
+    def test_sources_include_docs_and_worklog_runs(self) -> None:
+        repo_id = self._repo()
+        docs = self.store.source_id("docs", "http://docs.invalid")
+        worklog = self.store.source_id("worklog", "http://pm.invalid")
+        self._record(self.plane, repo_id, "ok", _ago(minutes=3))
+        self._record(docs, repo_id, "partial", _ago(minutes=4))
+        self._record(worklog, WORKSPACE_REPO_ID, "ok", _ago(minutes=5))
+        repo = next(row for row in self.store.repos() if row.id == repo_id)
+        names = {row["source"]: (row["name"], row["state"]) for row in board_view(self.store, repo, NOW)["sources"]}
+        self.assertEqual(
+            names,
+            {
+                "gitea": ("Gitea", "never"),
+                "plane": ("Plane", "ok"),
+                "outline": ("Outline", "partial"),
+                "worklog": ("작업 일지", "ok"),
+            },
+        )
 
     def test_graph_has_open_items_and_their_known_blockers(self) -> None:
         graph = self._board()["graph"]
         nodes = {node["code"]: node["lane"] for node in graph["nodes"]}
         self.assertEqual(nodes["FL-6"], "done")  # 끝났지만 FL-4의 선행이라 남는다
+        self.assertEqual(nodes["FL-14"], "")  # 세 칸 밖 미착수
         self.assertNotIn("FL-13", nodes)  # 백로그는 그리지 않는다
         self.assertNotIn("FL-99", nodes)  # 허브에 없는 선행은 노드가 아니라 카드 배지(?)로만 보인다
         self.assertEqual(
             sorted((edge["from"], edge["to"], edge["done"]) for edge in graph["edges"]),
-            [("FL-1", "FL-5", False), ("FL-6", "FL-4", True)],
+            [("FL-1", "FL-14", False), ("FL-1", "FL-5", False), ("FL-6", "FL-4", True)],
         )
 
     def test_empty_repo_and_overview(self) -> None:
@@ -471,4 +602,8 @@ class BoardViewTest(_ViewCase):
             repos_overview(self.store), {"repos": [{"repo": "o/n", "owner": "o", "name": "n", "open_work": 0}]}
         )
         seed_board(self.store, repo_id, NOW)
-        self.assertEqual(repos_overview(self.store)["repos"][0]["open_work"], 11)  # 진행 중 2 + 미착수 9
+        self.assertEqual(repos_overview(self.store)["repos"][0]["open_work"], 12)  # 진행 중 2 + 미착수 10
+
+
+if __name__ == "__main__":
+    unittest.main()

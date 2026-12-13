@@ -4,7 +4,6 @@
 const REFRESH_MS = 60000;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const EMPTY_TEXT = "등록된 저장소 없음 — ledger sync로 등록하세요";
-const PRI_ORDER = ["urgent", "high", "medium", "low"];
 const PRI_KO = { urgent: "긴급", high: "높음", medium: "보통", low: "낮음", none: "없음" };
 const STATE_KO = { started: "진행 중", unstarted: "미착수", completed: "완료", canceled: "취소", backlog: "백로그" };
 const DONE_STATES = ["completed", "canceled"];
@@ -16,6 +15,7 @@ const SOURCE_TONES = {
   skipped: ["warn", "alert"],
   failed: ["bad", "alert"],
   never: ["dim", "clock"],
+  running: ["dim", "clock"],
 };
 const CI_TEXT = { success: ["ok", "ready", "통과"], failure: ["bad", "alert", "실패"], pending: ["warn", "clock", "진행 중"], other: ["dim", "clock", "끝남"] };
 const GRAPH = { boxW: 168, boxH: 50, rowGap: 14, colMin: 48, titleMax: 14 };
@@ -131,7 +131,7 @@ function drawSide() {
       const since = source.last_ok_at ? ` · ${ago(secondsSince(source.last_ok_at, now))}` : "";
       const status = el("span", `st ${tone}`, `${source.label}${since}`);
       status.title = source.last_ok_at ? `마지막 성공 ${source.last_ok_at}` : "성공한 수집 없음";
-      row.append(icon(name, tone), document.createTextNode(source.name), status);
+      row.append(icon(name, tone), el("span", "nm", source.name), status);
       return row;
     }),
   );
@@ -149,7 +149,7 @@ function drawHead() {
     notes.replaceChildren();
     return;
   }
-  const failing = board.sources.filter((source) => source.state !== "ok").map((source) => `${source.name} ${source.label}`);
+  const failing = board.sources.filter((source) => source.state !== "ok" && source.state !== "running").map((source) => `${source.name} ${source.label}`);
   const parts = [`바로 시작 가능 ${board.lanes.ready.length}건`, `막힘 ${board.lanes.blocked.length}건`, ...failing];
   $("headline").textContent = parts.join(" · ");
   const lines = [...board.warnings];
@@ -299,7 +299,7 @@ function nodeIcon(node) {
   if (node.lane === "") {
     return ["clock", "hold"]; // 세 칸에 넣지 않은 미착수 작업(보류·상위 작업·관계 미수집)
   }
-  return node.lane === "done" ? ["ready", "done"] : ["ready", "ready"];
+  return node.lane === "done" ? ["done", "done"] : ["ready", "ready"];
 }
 
 function marker(id, tone) {
@@ -312,6 +312,7 @@ function drawGraph() {
   const svg = $("g");
   const graph = state.board ? state.board.graph : { nodes: [], edges: [] };
   $("legend-hold").hidden = !graph.nodes.some((node) => node.lane === "");
+  $("legend-done").hidden = !graph.nodes.some((node) => node.lane === "done");
   if (!graph.nodes.length) {
     svg.replaceChildren();
     svg.setAttribute("height", 0);
@@ -329,11 +330,13 @@ function drawGraph() {
   const gap = (width - boxW * colCount) / colCount;
   const linkedRows = Math.max(0, ...Object.values(cols).map((list) => list.length));
   const pos = {};
-  Object.entries(cols).forEach(([col, list]) =>
-    list.forEach((node, row) => {
-      pos[node.code] = { x: gap / 2 + Number(col) * (boxW + gap), y: 6 + row * (boxH + rowGap) };
-    }),
-  );
+  Object.keys(cols)
+    .sort((a, b) => Number(a) - Number(b))
+    .forEach((key, col) =>
+      cols[key].forEach((node, row) => {
+        pos[node.code] = { x: gap / 2 + col * (boxW + gap), y: 6 + row * (boxH + rowGap) };
+      }),
+    );
   // 선후 관계가 없는 작업은 아래에 여러 줄로 모아 그래프가 길어지지 않게 한다.
   const perRow = Math.max(1, Math.floor((width - 12) / (boxW + colMin / 2)));
   const looseTop = linkedRows ? 6 + linkedRows * (boxH + rowGap) + rowGap : 6;
@@ -426,23 +429,17 @@ function docLabel(title, ref) {
   return node;
 }
 
-function panelDocs(result, card) {
-  const overlay = {};
-  for (const doc of card ? card.docs : []) {
-    overlay[doc.url_id] = doc;
-  }
+function panelDocs(result) {
   return panelList(
     result.docs,
     (row) => {
-      const urlId = row.ref.split("@")[0];
-      const doc = overlay[urlId];
       if (row.source === "commit") {
         return li(docLabel(row.title, row.ref), right("dim", "", "커밋 참조"));
       }
-      if (doc && doc.changed) {
-        return li(docLabel(doc.title || row.title, row.ref), right("warn", "alert", `최신 @${doc.latest}`));
+      if (row.changed) {
+        return li(docLabel(row.title, row.ref), right("warn", "alert", `최신 @${row.latest}`));
       }
-      return li(docLabel(row.title, row.ref), right(doc && doc.latest !== null ? "ok" : "dim", "", doc && doc.latest !== null ? "최신" : "허브에 없음"));
+      return li(docLabel(row.title, row.ref), row.latest === null ? right("dim", "", "허브에 없음") : right("ok", "", "최신"));
     },
     "연결된 문서 없음",
   );
@@ -450,13 +447,11 @@ function panelDocs(result, card) {
 
 function workLine(row) {
   const done = DONE_STATES.includes(row.state);
-  const title = row.title || (row.unresolved || !row.state ? "허브에 없음" : "");
-  const status = done ? right("ok", "", "끝남") : right("bad", "", row.state ? "안 끝남" : "허브에 없음");
-  return li(el("span", "m", row.code), el("span", "", title), status);
+  const title = row.title || (row.state ? "" : "허브에 없음");
+  return li(el("span", "m", row.code), el("span", "", title), done ? right("ok", "", "끝남") : right("bad", "", "안 끝남"));
 }
 
-function panelPulls(card) {
-  const rows = card ? card.pulls : [];
+function panelPulls(rows) {
   return panelList(
     rows,
     (pull) => {
@@ -479,7 +474,7 @@ function renderTrace(code, result) {
     meta.append(el("span", "", `우선순위 ${PRI_KO[card.priority] || "없음"}`));
   }
   panel.replaceChildren(el("span", "code", code), el("h2", "", title || code), meta);
-  panelSection(panel, "doc", "문서", panelDocs(result, card));
+  panelSection(panel, "doc", "문서", panelDocs(result));
   panelSection(
     panel,
     "commit",
@@ -490,8 +485,8 @@ function renderTrace(code, result) {
       "연결된 커밋 없음",
     ),
   );
-  if (card && card.pulls.length) {
-    panelSection(panel, "pr", "PR (제목에 작업 코드가 든 열린 PR)", panelPulls(card));
+  if (result.pulls.length) {
+    panelSection(panel, "pr", "PR (제목에 작업 코드가 든 열린 PR)", panelPulls(result.pulls));
   }
   panelSection(panel, "block", "선행", panelList(result.blocked_by, workLine, "없음"));
   panelSection(panel, "link", "이 작업을 기다리는 작업", panelList(result.blocks, workLine, "없음"));
@@ -542,38 +537,40 @@ function select(code) {
   drawPanel();
 }
 
-function candidateCodes(results) {
-  const codes = [];
-  const add = (code) => {
-    if (code && !codes.includes(code)) {
-      codes.push(code);
+// 검색 결과가 가리키는 작업 코드와 제목(세 칸 밖 작업도 결과 행에 제목이 있다).
+function candidateWorks(results) {
+  const works = new Map();
+  const add = (code, title) => {
+    if (code && (!works.has(code) || (!works.get(code) && title))) {
+      works.set(code, title || "");
     }
   };
   for (const row of results) {
     if (row.kind === "work_item") {
-      add(row.key);
+      add(row.key, row.title);
     }
-    (row.pinned_by || []).forEach((work) => add(work.code));
-    (row.works || []).forEach((work) => add(work.code));
+    (row.pinned_by || []).forEach((work) => add(work.code, work.title));
+    (row.works || []).forEach((work) => add(work.code, work.title));
   }
-  return codes;
+  return works;
 }
 
-function showCandidates(query, codes, results) {
+function showCandidates(query, works, results) {
   const panel = $("panel");
   panel.replaceChildren(withIcon("h3", "", "search", "", "찾기"));
-  if (!codes.length) {
+  if (!works.size) {
     const titles = results.map((row) => row.title || row.key).join(", ");
     panel.append(el("p", "note", `"${query}"와 연결된 작업이 없습니다. (${titles})`));
     return;
   }
-  panel.append(el("p", "note", `"${query}"에 연결된 작업 ${codes.length}건`));
-  for (const code of codes) {
+  panel.append(el("p", "note", `"${query}"에 연결된 작업 ${works.size}건`));
+  for (const [code, title] of works) {
     const card = findCard(code);
+    const label = title || (card ? card.title : "");
     const button = el("button", "pick");
     button.type = "button";
     button.dataset.pick = code;
-    button.append(el("span", "m", code), document.createTextNode(card ? ` ${card.title}` : ""));
+    button.append(el("span", "m", code), document.createTextNode(label ? ` ${label}` : ""));
     panel.append(button);
   }
 }
@@ -583,25 +580,26 @@ async function find(query) {
   if (!text || !state.repo) {
     return;
   }
+  const seq = ++state.traceSeq;
   const data = await fetchJson(`${repoApi(state.repo, "trace")}?q=${encodeURIComponent(text)}`, true);
-  if (!data) {
-    return;
+  if (!data || seq !== state.traceSeq) {
+    return; // 그 사이 다른 검색·선택이 있었으면 늦은 응답은 버린다
   }
-  state.traceSeq += 1;
   if (!data.results.length) {
     state.sel = "";
     markSelected();
     panelMessage("search", "찾기", `허브 DB에 "${text}"와 연결된 항목이 없습니다.`);
     return;
   }
-  const codes = candidateCodes(data.results);
-  if (codes.length === 1) {
-    select(codes[0]);
-    document.querySelector(`.card[data-code="${CSS.escape(codes[0])}"]`)?.scrollIntoView({ block: "nearest" });
+  const works = candidateWorks(data.results);
+  if (works.size === 1) {
+    const [code] = works.keys();
+    select(code);
+    document.querySelector(`.card[data-code="${CSS.escape(code)}"]`)?.scrollIntoView({ block: "nearest" });
   } else {
     state.sel = "";
     markSelected();
-    showCandidates(text, codes, data.results);
+    showCandidates(text, works, data.results);
   }
 }
 
@@ -648,6 +646,14 @@ function drawAll() {
   }
 }
 
+function repoFromHash() {
+  try {
+    return decodeURIComponent(location.hash.slice(1));
+  } catch (error) {
+    return ""; // 잘못 인코딩된 해시는 무시하고 첫 저장소를 연다
+  }
+}
+
 function pickRepo(name) {
   return state.repos.find((repo) => repo.repo === name) || state.repos[0] || null;
 }
@@ -658,11 +664,15 @@ async function refresh(keepPanel) {
     return;
   }
   state.repos = overview.repos;
-  const wanted = state.repo ? state.repo.repo : decodeURIComponent(location.hash.slice(1));
+  const wanted = state.repo ? state.repo.repo : repoFromHash();
   const repo = pickRepo(wanted);
   const changed = (repo && repo.repo) !== (state.repo && state.repo.repo);
+  const board = repo ? await fetchJson(repoApi(repo, "board")) : null;
+  if (repo && !board) {
+    return; // 보드만 실패하면 직전에 그린 화면을 그대로 둔다(안내는 fetchJson이 띄운다)
+  }
   state.repo = repo;
-  state.board = repo ? await fetchJson(repoApi(repo, "board")) : null;
+  state.board = board;
   if (changed) {
     state.sel = "";
   }

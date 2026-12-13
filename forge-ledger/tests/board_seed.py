@@ -42,8 +42,9 @@ def seed_board(store: HubStore, repo_id: int, now: datetime) -> None:
 
     FL-1 진행 중(문서 변경, 이틀째 갱신 없음) · FL-2 진행 중 · FL-3 시작 가능(높음, PR·CI 있음) ·
     FL-4 시작 가능(끝난 선행 FL-6) · FL-5 FL-1에 막힘(본문·관계 중복) · FL-7 허브에 없는 FL-99에 막힘 ·
-    FL-8 `blocked` 라벨만 · FL-9 관계 미수집 · FL-10 보류 · FL-11 상위 작업(하위 FL-12가 FL-11을 부모로 가짐) ·
-    FL-6 끝남.
+    FL-8 `blocked` 라벨만 · FL-9 관계 미수집 · FL-10 보류(D8 변경 문서를 고정) · FL-11 상위 작업(하위 FL-12가 FL-11을
+    부모로 가짐) · FL-14 보류인데 FL-1에 막힘 · FL-6 끝남(고정 문서는 바뀌었어도 D8 대상 아님).
+    PR #11(제목에 FL-3)은 워크플로 둘 중 하나가 실패, PR #12·#13은 제목의 FL-3A·FL-30이 FL-3과 다르다.
     """
     forge = store.source_id("forge", "http://forge.invalid")
     tracker = store.source_id("tracker", "http://pm.invalid")
@@ -62,11 +63,13 @@ def seed_board(store: HubStore, repo_id: int, now: datetime) -> None:
         _item("FL-11", "unstarted", now),
         _item("FL-12", "unstarted", now, parent="FL-11", labels=["paused"]),
         _item("FL-13", "backlog", now),
+        _item("FL-14", "unstarted", now, labels=["paused"]),
     ]
     store.apply_kind(tracker, repo_id, "work_item", rows, stamp)
     docs = [
         EntityRow("doc", DOC_A, "open", {"title": "대시보드 설계", "revision": 4, "sha256": "b" * 64}),
-        EntityRow("doc", DOC_B, "open", {"title": "확인 항목", "revision": 2, "sha256": "d" * 64}),
+        # 판은 올랐지만 본문(sha)이 같아 D8 변경이 아니다
+        EntityRow("doc", DOC_B, "open", {"title": "확인 항목", "revision": 3, "sha256": "d" * 64}),
     ]
     store.apply_kind(tracker, repo_id, "doc", docs, stamp)
     commits = [
@@ -75,9 +78,15 @@ def seed_board(store: HubStore, repo_id: int, now: datetime) -> None:
     ]
     store.apply_kind(forge, repo_id, "commit", commits, stamp)
     pull = PullInfo(11, "feat(FL-3): 작업판", False, stamp)
-    store.apply_kind(forge, repo_id, "pull", [EntityRow("pull", "11", "open", asdict(pull))], stamp)
-    run = RunInfo(500, 7, "pull_request", "completed", "failure", "pr-check.yml", "", "abc", (11,), stamp)
-    store.apply_kind(forge, repo_id, "ci_run", [EntityRow("ci_run", "500", "open", asdict(run))], stamp)
+    pulls = [pull, PullInfo(12, "chore: update FL-3A schema", False, stamp), PullInfo(13, "fix FL-30", False, stamp)]
+    store.apply_kind(
+        forge, repo_id, "pull", [EntityRow("pull", str(p.number), "open", asdict(p)) for p in pulls], stamp
+    )
+    # 같은 PR에 워크플로가 둘이다: 번호가 큰 test.yml은 통과, pr-check.yml은 실패(KPI는 실패 1로 센다)
+    failed = RunInfo(500, 7, "pull_request", "completed", "failure", "pr-check.yml", "", "abc", (11,), stamp)
+    passed = RunInfo(501, 9, "pull_request", "completed", "success", "test.yml", "", "abc", (11,), stamp)
+    runs = [EntityRow("ci_run", str(r.run_id), "open", asdict(r)) for r in (failed, passed)]
+    store.apply_kind(forge, repo_id, "ci_run", runs, stamp)
     store.add_links(
         repo_id,
         [
@@ -87,6 +96,9 @@ def seed_board(store: HubStore, repo_id: int, now: datetime) -> None:
             LinkRow("blocks", "work_item", "FL-6", "work_item", "FL-4", "plane_relation"),
             LinkRow("work_doc", "work_item", "FL-1", "doc", f"{DOC_A}@2", "plane_doc_comment", "sha256=" + "a" * 12),
             LinkRow("work_doc", "work_item", "FL-3", "doc", f"{DOC_B}@2", "plane_doc_comment", "sha256=" + "d" * 12),
+            LinkRow("work_doc", "work_item", "FL-6", "doc", f"{DOC_A}@2", "plane_doc_comment", "sha256=" + "a" * 12),
+            LinkRow("work_doc", "work_item", "FL-10", "doc", f"{DOC_A}@2", "plane_doc_comment", "sha256=" + "a" * 12),
+            LinkRow("blocks", "work_item", "FL-1", "work_item", "FL-14", "plane_relation"),
             LinkRow("implements", "commit", SHA_X, "work_item", "FL-1", "commit_trailer"),
             LinkRow("for_doc", "commit", SHA_X, "doc", f"{DOC_A}@3", "commit_trailer"),
         ],

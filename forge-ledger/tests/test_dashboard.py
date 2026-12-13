@@ -160,13 +160,14 @@ class DashboardServerTest(unittest.TestCase):
         )
         blocked = {card["code"]: card for card in board["lanes"]["blocked"]}
         self.assertEqual([(row["code"], row["known"]) for row in blocked["FL-7"]["blockers"]], [("FL-99", False)])
-        self.assertEqual(board["stats"]["doc_changes"], 1)  # D8
+        self.assertEqual(board["stats"]["doc_changes"], 2)  # D8: FL-1(카드 배지)과 세 칸 밖 FL-10
         self.assertEqual({row["source"] for row in board["sources"]}, {"gitea", "plane"})
-        self.assertEqual({edge["to"] for edge in board["graph"]["edges"]}, {"FL-4", "FL-5"})
+        self.assertEqual(board["warnings"], [f"고정 문서 변경됨: FL-10 {DOC_A}@2 → 최신 @4 (대시보드 설계)"])
+        self.assertEqual({edge["to"] for edge in board["graph"]["edges"]}, {"FL-4", "FL-5", "FL-14"})
         # 기존 API는 그대로다
         self.assertEqual(self._get("/api/v1/repos/o/n")["repo"], "o/n")
         self.assertEqual(
-            self._get("/api/v1/repos")["repos"], [{"repo": "o/n", "owner": "o", "name": "n", "open_work": 11}]
+            self._get("/api/v1/repos")["repos"], [{"repo": "o/n", "owner": "o", "name": "n", "open_work": 12}]
         )
 
     def test_board_of_empty_repo_and_gitlab_owner(self) -> None:
@@ -185,10 +186,20 @@ class DashboardServerTest(unittest.TestCase):
         self.assertEqual([row["sha"] for row in by_work[0]["commits"]], [SHA_X])
         by_doc = self._get(f"/api/v1/repos/o/n/trace?q={DOC_A}")["results"]
         self.assertEqual([row["kind"] for row in by_doc], ["doc"])
-        self.assertEqual([row["code"] for row in by_doc[0]["pinned_by"]], ["FL-1"])
+        self.assertEqual([row["code"] for row in by_doc[0]["pinned_by"]], ["FL-1", "FL-10", "FL-6"])
         by_commit = self._get(f"/api/v1/repos/o/n/trace?q={SHA_X[:7]}")["results"]
         self.assertEqual([(row["kind"], row["key"]) for row in by_commit], [("commit", SHA_X)])
         self.assertEqual([row["code"] for row in by_commit[0]["works"]], ["FL-1"])
+        # 세 칸 밖(보류·완료) 작업도 문서 최신판·D8 변경을 서버가 준다
+
+        def docs(code: str) -> list[tuple[Any, bool]]:
+            rows = self._get(f"/api/v1/repos/o/n/trace?q={code}")["results"][0]["docs"]
+            return [(row["latest"], row["changed"]) for row in rows]
+
+        self.assertEqual((docs("FL-10"), docs("FL-6")), ([(4, True)], [(4, False)]))
+        self.assertEqual(
+            [p["number"] for p in self._get("/api/v1/repos/o/n/trace?q=FL-3")["results"][0]["pulls"]], [11]
+        )
         self.assertEqual(self._get("/api/v1/repos/o/n/trace?q=FL-404")["results"], [])
         self.assertEqual(self._get("/api/v1/repos/o/n/trace?q=nothing")["results"], [])
 
@@ -413,7 +424,17 @@ class DashboardScriptTest(unittest.TestCase):
         self.assertIn('"리뷰 대기 MR"', source)
         self.assertIn('"리뷰 대기 PR"', source)
         self.assertIn('source.source === "gitlab"', source)
-        self.assertIn("name: source.name", source.replace("document.createTextNode(source.name)", "name: source.name"))
+        self.assertIn('el("span", "nm", source.name)', source)
+
+    def test_app_js_keeps_review_fixes(self) -> None:
+        source = (_STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn("PRI_ORDER", source)  # 쓰지 않는 상수
+        self.assertIn("function repoFromHash", source)  # 잘못 인코딩된 해시도 화면을 막지 않는다
+        self.assertIn("catch (error)", source[source.index("function repoFromHash") :][:200])
+        self.assertIn("if (repo && !board)", source)  # 보드만 실패하면 직전 화면 유지
+        # 검색과 패널 모두 요청 전에 번호를 받아 늦은 응답을 버린다
+        self.assertEqual(source.count("++state.traceSeq"), 2)
+        self.assertEqual(source.count("seq !== state.traceSeq"), 2)
 
     def test_app_js_never_uses_html_sinks(self) -> None:
         source = (_STATIC / "app.js").read_text(encoding="utf-8")

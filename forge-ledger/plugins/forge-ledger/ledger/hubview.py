@@ -17,6 +17,7 @@ STATE_LABELS = {
     "partial": "일부 실패",
     "skipped": "토큰 없음",
     "never": "수집 전",
+    "running": "수집 중",
 }
 
 _PATH_MISSING_LABEL = "경로 없음"  # `skipped`의 다른 이유(error_kind=path_missing)
@@ -59,9 +60,15 @@ def count_ci_failures(runs: Sequence[dict[str, Any]], open_pulls: set[int], defa
 
 
 def source_state(last: Optional[RunRow], last_good: Optional[RunRow], now: datetime, interval_s: int) -> str:
-    """수집 상태. `last_good`은 결과가 ok·partial인 마지막 실행이다."""
+    """수집 상태. `last_good`은 결과가 ok·partial인 마지막 실행이다.
+
+    결과 없는 실행이 대조 주기 + 여유 안에 시작했으면 지금 도는 중이므로 `running`이다. 그보다 오래 결과 없이 남은
+    행(비정상 종료)은 도는 중으로 보지 않고, 결과가 없으므로 직전 성공으로 판단한다.
+    """
     if last is not None and not last.result:
-        last = last_good  # 끝나지 않은 실행은 결과가 없으므로 직전 성공으로 판단한다
+        if now - _moment(last.started_at) <= timedelta(seconds=interval_s + _STALE_GRACE_SECONDS):
+            return "running"
+        last = last_good
     if last is None:
         return "never"
     if last.result in ("failed", "skipped"):
@@ -207,13 +214,14 @@ def doc_changes(store: HubStore, repo_id: int) -> list[dict[str, Any]]:
     return rows
 
 
+def _change_line(row: dict[str, Any]) -> str:
+    title = f" ({row['title']})" if row["title"] else ""
+    return f"고정 문서 변경됨: {row['code']} {row['url_id']}@{row['pinned']} → 최신 @{row['latest']}{title}"
+
+
 def doc_change_warnings(store: HubStore, repo_id: int) -> list[str]:
     """D8 경고 줄. 끝나지 않은 작업에 고정한 문서의 본문이 그 뒤 바뀌었으면 알린다."""
-    return [
-        f"고정 문서 변경됨: {row['code']} {row['url_id']}@{row['pinned']} → 최신 @{row['latest']}"
-        + (f" ({row['title']})" if row["title"] else "")
-        for row in doc_changes(store, repo_id)
-    ]
+    return [_change_line(row) for row in doc_changes(store, repo_id)]
 
 
 def sync_warnings(store: HubStore, repo: RepoRow) -> list[str]:
@@ -396,14 +404,24 @@ def _blockers_of(items: dict[str, dict[str, Any]], store: HubStore, repo_id: int
 
 
 def _pull_ci(runs: Sequence[dict[str, Any]], number: int) -> str:
-    """PR의 최신 실행 결과: success·failure·pending·other, 실행이 없으면 빈 문자열."""
-    mine = [run for run in runs if number in run["pull_numbers"]]
-    if not mine:
+    """PR의 실행 결과: failure·pending·success·other, 실행이 없으면 빈 문자열.
+
+    `count_ci_failures`와 같이 워크플로마다 따로 본다. 워크플로 하나라도 최신 완료 실행이 실패면 failure,
+    아니면 아직 도는 실행이 있으면 pending, 모두 success면 success다.
+    """
+    latest: dict[str, dict[str, Any]] = {}  # 워크플로 → 최신 실행
+    latest_done: dict[str, str] = {}  # 워크플로 → 최신 완료 실행의 conclusion
+    for run in sorted((run for run in runs if number in run["pull_numbers"]), key=lambda run: run["run_number"]):
+        latest[run["workflow"]] = run
+        if run["status"] == "completed":
+            latest_done[run["workflow"]] = str(run["conclusion"])
+    if not latest:
         return ""
-    latest = max(mine, key=lambda run: run["run_number"])
-    if latest["status"] != "completed":
+    if "failure" in latest_done.values():
+        return "failure"
+    if any(run["status"] != "completed" for run in latest.values()):
         return "pending"
-    return str(latest["conclusion"]) if latest["conclusion"] in ("success", "failure") else "other"
+    return "success" if all(value == "success" for value in latest_done.values()) else "other"
 
 
 def _pulls_by_code(store: HubStore, repo_id: int, codes: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
@@ -414,7 +432,7 @@ def _pulls_by_code(store: HubStore, repo_id: int, codes: Sequence[str]) -> dict[
     runs = [view.attrs for view in store.entities(repo_id, "ci_run")]
     found: dict[str, list[dict[str, Any]]] = {}
     for code in codes:
-        pattern = re.compile(rf"(?<![A-Za-z0-9-]){re.escape(code)}(?![0-9])")
+        pattern = re.compile(rf"(?<![A-Za-z0-9-]){re.escape(code)}(?![A-Za-z0-9])")
         rows = [
             {
                 "number": pull["number"],
@@ -461,10 +479,12 @@ def _classify(attrs: dict[str, Any], blockers: list[dict[str, Any]], parents: se
         return "started"
     if attrs["state"] != _UNSTARTED:
         return ""
+    if "paused" in labels or attrs["code"] in parents:
+        return ""  # 보류·하위 항목이 있는 상위 작업은 선행이 있어도 세 칸에 넣지 않는다
     if any(row["open"] for row in blockers) or (not blockers and "blocked" in labels):
         return "blocked"
-    if "paused" in labels or attrs["code"] in parents or not attrs.get("relations_at"):
-        return ""  # 보류·하위 항목이 있는 상위 작업·관계를 아직 읽지 못한 작업은 시작 가능하다고 말할 수 없다
+    if not attrs.get("relations_at"):
+        return ""  # 관계를 아직 읽지 못한 작업은 시작 가능하다고 말할 수 없다
     return "ready"
 
 
@@ -487,6 +507,7 @@ def _doc_pins(store: HubStore, repo_id: int) -> dict[str, list[dict[str, Any]]]:
         )
         pins.setdefault(link.from_key, []).append(
             {
+                "ref": link.to_key,
                 "url_id": url_id,
                 "title": "" if latest is None else str(latest["title"]),
                 "pinned": number,
@@ -578,7 +599,11 @@ def board_view(store: HubStore, repo: RepoRow, now: datetime, interval_s: int = 
         "html_url": overview["html_url"],
         "sources": _board_sources(store, repo, now, interval_s),
         "last_sync_at": overview["last_sync_at"],
-        "warnings": sync_warnings(store, repo),
+        # 세 칸 카드에 배지로 보이지 않는 작업(보류·상위·관계 미수집·백로그)의 D8 변경은 여기서 알린다.
+        "warnings": [
+            *sync_warnings(store, repo),
+            *(_change_line(row) for row in doc_changes(store, repo.id) if not lanes_of.get(row["code"])),
+        ],
         "stats": {
             "started": len(lanes["started"]),
             "doc_changes": len({row["code"] for row in doc_changes(store, repo.id)}),
@@ -590,6 +615,28 @@ def board_view(store: HubStore, repo: RepoRow, now: datetime, interval_s: int = 
         "unlisted": sum(1 for code, attrs in items.items() if attrs["state"] == _UNSTARTED and not lanes_of[code]),
         "graph": {"nodes": nodes, "edges": edges},
     }
+
+
+def trace_view(store: HubStore, repo: RepoRow, target: str) -> list[dict[str, Any]]:
+    """대시보드 추적: `trace` 결과에 작업 항목의 문서 최신판·변경 여부(D8)와 제목에 코드가 든 열린 PR을 더한다.
+
+    작업 항목이 세 칸 안에 있든 밖(완료·보류·백로그)이든 같은 값을 낸다. `ledger trace` 출력은 `trace`를 그대로 쓴다.
+    """
+    results = trace(store, repo, target)
+    works = [result for result in results if result["kind"] == "work_item"]
+    if not works:
+        return results
+    latest = {view.ext_key: view.attrs for view in store.entities(repo.id, "doc")}
+    pins = _doc_pins(store, repo.id)
+    pulls = _pulls_by_code(store, repo.id, [result["key"] for result in works])
+    for result in works:
+        changed = {pin["ref"] for pin in pins.get(result["key"], []) if pin["changed"]}
+        for row in result["docs"]:
+            doc = latest.get(row["ref"].partition("@")[0])
+            row["latest"] = None if doc is None else doc["revision"]
+            row["changed"] = row["source"] == "pinned" and row["ref"] in changed and result["state"] not in _DONE_KINDS
+        result["pulls"] = pulls.get(result["key"], [])
+    return results
 
 
 # --- ledger trace: 문서·작업·커밋 중 하나에서 연결된 나머지를 DB(entity·link)만으로 찾는다. 네트워크 호출이 없다 ---
