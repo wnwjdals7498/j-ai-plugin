@@ -1,7 +1,7 @@
 {
   "description": "herdr-flow session start, L1 security",
   "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "\"${HFLOW_PYTHON:-python}\" \"${PLUGIN_ROOT}/hooks/session_start.py\" codex", "commandWindows": "if defined HFLOW_PYTHON (\"%HFLOW_PYTHON%\" \"${PLUGIN_ROOT}/hooks/session_start.py\" codex) else (py -3 \"${PLUGIN_ROOT}/hooks/session_start.py\" codex)", "timeout": 5 }] }],
-    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "\"${HFLOW_PYTHON:-python}\" \"${PLUGIN_ROOT}/hooks/pre_tool_use.py\" codex", "commandWindows": "if defined HFLOW_PYTHON (\"%HFLOW_PYTHON%\" \"${PLUGIN_ROOT}/hooks/pre_tool_use.py\" codex) else (py -3 \"${PLUGIN_ROOT}/hooks/pre_tool_use.py\" codex)", "timeout": 600 }] }]
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "\"${HFLOW_PYTHON:-python}\" \"${PLUGIN_ROOT}/hooks/session_start.py\" codex", "commandWindows": "cmd /d /v:on /c \"!PLUGIN_ROOT!\\hooks\\codex_hook.cmd\" session_start.py codex", "timeout": 5 }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "\"${HFLOW_PYTHON:-python}\" \"${PLUGIN_ROOT}/hooks/pre_tool_use.py\" codex", "commandWindows": "cmd /d /v:on /c \"!PLUGIN_ROOT!\\hooks\\codex_hook.cmd\" pre_tool_use.py codex", "timeout": 600 }] }]
   }
 }

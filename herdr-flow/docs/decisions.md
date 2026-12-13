@@ -287,3 +287,10 @@ hf-s3에서 원본 코드로는 herdr 패널 방식이 끝까지 돌지 않았�
 - **D5 메인의 기록 의무**: 약한 모델이 "대신 결정하지 않는다"를 "기록하지 않는다"로 읽었다. 지시문이 `queue log`·`ack`를 판단과 무관한 의무로 적고, 시도하지 않은 명령을 못 했다고 쓰지 못하게 한다. ack가 없으면 데몬이 이벤트를 다시 넘기는 기존 보호는 그대로다.
 - **링크 경로(실동작에서 확인)**: 이 PC는 `C:\Users`가 `D:\Users`로 가는 링크라 `C:` 표기로 데몬을 띄우면 지시문의 경로(`C:`)와 `Edit(//d/...)` 규칙이 달라 메인의 보고서·명세 쓰기가 거부됐다(hf-s1 D3와 같다). 실제 `claude -p`로 확인: `C:` 표기 파일 쓰기는 `//d/` 규칙에도 `//c/` 규칙에도 맞지 않고 `D:` 표기만 통과한다. 규칙에 두 표기를 모두 넣는 방법은 소용없어서(시도해 확인) 데몬이 시작할 때 저장소 경로를 실제 경로로 풀게 했다. 지시문·권한 규칙·worktree 경로가 모두 같은 표기가 된다.
 - **herdr 백엔드 실동작**: 고친 원본 코드로 요구 문서부터 `QUEUE_DRAINED` 최종 보고까지 돌렸다(`hf-f5` 보고서). 메인 하나가 표지를 안 찍은 채 끝났고 `agent_status`로 완료를 알아챘으며, 메인이 PowerShell 도구로 `queue log`·`ack`를 불렀다. 사람 결정 재개(결정 문서 읽기)·시도 횟수 초기화·L2 허용 왕복도 확인했다.
+
+## Codex의 Windows 훅 명령
+
+- **확인한 실행 방식**(rust-v0.177.4 `codex-rs/hooks/src/engine/command_runner.rs`, `core/src/session/mod.rs`, `shell-command/src/shell_detect.rs`): 기본은 PowerShell(`CODEX_POWERSHELL_PATH` > pwsh > powershell) `-NoProfile -Command`이고 Codex가 종료 코드 보존 줄을 덧붙인다. PowerShell이 없거나 로컬 환경이 하나가 아니면 `cmd /c "<명령>"`이다. 훅 프로세스에는 `PLUGIN_ROOT`가 있다.
+- **그래서**: `commandWindows`는 두 셸에서 같은 뜻인 `cmd /d /v:on /c "!PLUGIN_ROOT!\hooks\codex_hook.cmd" <스크립트> codex` 한 줄이고, `HFLOW_PYTHON` 분기는 `hooks/codex_hook.cmd`에 둔다. 이전 값은 cmd 문법(`if defined`)이라 PowerShell에서 늘 실패했다.
+- **`${PLUGIN_ROOT}`를 명령에 치환해 넣지 않는 이유**: PowerShell 5.1은 공백 없는 인자의 따옴표를 떼고 넘겨서, 경로에 `(`·`&`가 있으면 cmd가 잘라 읽는다. 지연 확장은 cmd가 줄을 해석한 뒤에 경로를 펼친다.
+- **시험**: `tests/test_codex_hook_windows.py`가 Codex와 같은 방식으로 실제 셸에서 실행한다. 문자열 포함만 보는 시험은 이 버그를 놓쳤다.

@@ -51,7 +51,8 @@ class ManifestTest(unittest.TestCase):
         for key in ('command', 'commandWindows'):
             self.assertNotIn('python3', hook[key])
             self.assertIn('session_start.py', hook[key])
-        self.assertIn('py -3', hook['commandWindows'])
+        self.assertIn('codex_hook.cmd', hook['commandWindows'])   # 실제 실행은 test_codex_hook_windows.py
+        self.assertIn('py -3', (PLUGIN / 'hooks/codex_hook.cmd').read_text(encoding='ascii'))
 
     def test_skill_files_exist_with_frontmatter(self):
         for name in ('herdr-flow-main', 'herdr-flow-sub'):

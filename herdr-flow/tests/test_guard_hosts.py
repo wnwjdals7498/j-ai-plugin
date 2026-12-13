@@ -131,8 +131,10 @@ class RegistrationTest(unittest.TestCase):
             self.assertNotIn('python3', hook[key])
             self.assertIn('pre_tool_use.py', hook[key])
             self.assertTrue(hook[key].rstrip().endswith('codex)') or hook[key].rstrip().endswith('codex'))
-        self.assertIn('py -3', hook['commandWindows'])
-        self.assertIn('HFLOW_PYTHON', hook['commandWindows'])
+        self.assertIn('codex_hook.cmd', hook['commandWindows'])   # 실제 실행은 test_codex_hook_windows.py
+        launcher = (PLUGIN / 'hooks' / 'codex_hook.cmd').read_text(encoding='ascii')
+        self.assertIn('py -3', launcher)
+        self.assertIn('HFLOW_PYTHON', launcher)
 
     def test_session_start_hook_is_still_registered(self):
         self.assertIn('SessionStart', load('hooks/hooks.json')['hooks'])
