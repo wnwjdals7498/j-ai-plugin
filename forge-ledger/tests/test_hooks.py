@@ -1,4 +1,3 @@
-2 files reformatted
 from __future__ import annotations
 
 import io
