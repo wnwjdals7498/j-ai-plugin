@@ -4,6 +4,7 @@ import re
 from typing import Mapping, Sequence
 from urllib.parse import urlsplit
 
+from ledger.hostmatch import host_regex
 from ledger.profiles import Connection
 from ledger.secrets import find_secrets
 
@@ -41,7 +42,7 @@ def redact_connection_error(message: str, env: Mapping[str, str], connections: S
     single = " ".join(message.splitlines()).strip()
     alternatives = [(len(value.strip()), re.escape(value.strip())) for value in values if value.strip()]
     alternatives.extend((len(url), rf"(?i:{re.escape(url)})") for url in addresses if url)
-    alternatives.extend((len(host), rf"(?<![\w.-])(?i:{re.escape(host)})(?![\w-]|\.\w)") for host in hosts if host)
+    alternatives.extend((len(host), host_regex(host)) for host in hosts if host)
     if alternatives:
         pattern = "|".join(expr for _, expr in sorted(alternatives, reverse=True))
         single = re.sub(pattern, "[REDACTED]", single)

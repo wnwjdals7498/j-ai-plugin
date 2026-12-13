@@ -45,6 +45,7 @@ claude plugin install forge-ledger@j-ai-plugins
 ```
 
 - 설정: 필요한 연결에 따라 Plane 주소·워크스페이스·API 키를 선택해 지정합니다. 비밀값은 플러그인 설정(sensitive)에 둡니다.
+- Outline 문서 연결(선택): 설치 옵션 `outline_url`·`outline_api_key`와 `docs: outline` 전환 순서는 [프로필 안내](forge-ledger/plugins/forge-ledger/docs/profiles.md#outline-문서-연결)를 따릅니다. 명령은 `/forge-ledger:doc`(문서 읽기·쓰기·고정)과 `/forge-ledger:trace`(작업·문서·커밋 연결 조회, 허브 DB 전용)입니다.
 - GitLab 읽기 연결: [토큰 발급·설정·복구 안내](forge-ledger/plugins/forge-ledger/docs/gitlab.md). GitLab 지원 빌드를 저장소를 쓰는 모든 컴퓨터에 설치한 뒤 설정합니다.
 - Windows 11: [설치 전제·파일 위치·권한 안내](forge-ledger/plugins/forge-ledger/docs/windows.md). 0.4.0 이상, Git for Windows와 Python 3.9 이상이 필요합니다.
 - 개발 검사: `forge-ledger/`에서 `bash scripts/dev-setup.sh` 뒤 `bash scripts/dev-check.sh`.

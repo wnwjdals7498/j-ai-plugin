@@ -11,13 +11,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlsplit
 
 _PLUGIN_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PLUGIN_ROOT not in sys.path:
     sys.path.insert(0, _PLUGIN_ROOT)
 
-from ledger import filelock, locations, newlines, oscompat, privacy, profiles, secrets, stdio  # noqa: E402
+from ledger import filelock, hostmatch, locations, newlines, oscompat, privacy, profiles, secrets, stdio  # noqa: E402
 
 # 기존 프로젝트 키 규칙([A-Z0-9]{1,12})과 같은 정식 코드 형식(앞의 0 없음).
 WORK_CODE_RE = re.compile(r"^[A-Z0-9]{1,12}-[1-9][0-9]*$")
@@ -50,8 +49,6 @@ _URL_ENV_KEYS: tuple[str, ...] = (
     "FORGE_LEDGER_GITLAB_URL",
     "FORGE_LEDGER_OUTLINE_URL",
 )
-_SAFE_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "github.com", "gitlab.com"})
-_SAFE_HOST_SUFFIXES: tuple[str, ...] = (".localhost", ".github.com", ".gitlab.com")
 _KEEP_COMMENT_CLEANUPS = frozenset({"whitespace", "verbatim", "scissors"})
 
 
@@ -550,32 +547,8 @@ def prepare_commit_message(
     return added_work
 
 
-def _is_safe_host(host: str) -> bool:
-    lower = host.lower().rstrip(".")
-    if lower in _SAFE_HOSTS:
-        return True
-    return lower.endswith(_SAFE_HOST_SUFFIXES)
-
-
 def _extract_hosts_from_urls(urls: Sequence[str]) -> tuple[str, ...]:
-    hosts: list[str] = []
-    for raw in urls:
-        cleaned = raw.strip()
-        if not cleaned:
-            continue
-        try:
-            parsed = urlsplit(cleaned)
-        except ValueError:
-            continue
-        hostname = (parsed.hostname or "").strip().lower()
-        if not hostname or _is_safe_host(hostname):
-            continue
-        if hostname not in hosts:
-            hosts.append(hostname)
-        netloc = parsed.netloc.strip().lower()
-        if netloc and netloc not in hosts and not _is_safe_host(netloc):
-            hosts.append(netloc)
-    return tuple(hosts)
+    return hostmatch.extract_hosts(urls)
 
 
 def configured_hosts_with_warnings(env: Mapping[str, str]) -> HostConfigResult:
@@ -619,8 +592,7 @@ def configured_hosts(env: Mapping[str, str]) -> tuple[str, ...]:
 
 
 def _contains_host(line: str, host: str) -> bool:
-    pattern = rf"(?<![\w.-])(?i:{re.escape(host)})(?![\w-]|\.\w)"
-    return re.search(pattern, line) is not None
+    return hostmatch.contains_host(line, host)
 
 
 def _is_valid_work_or_doc_line(line: str) -> bool:
