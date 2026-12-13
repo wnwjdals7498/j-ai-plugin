@@ -1032,6 +1032,32 @@ class HooksTest(unittest.TestCase):
                 self.assertTrue(output.endswith("\n작업 일지 미전송 1건\n"))
                 self.assertIn("가" * (size if size < 1400 else 1400), output)
 
+    def test_agent_memory_session_survives_sensitive_looking_folder_name(self) -> None:
+        repo = self.tmp_path / ("srv-10." + "1.2.3")  # 폴더 이름에 IP 모양이 있어도 요약은 나가야 한다
+        repo.mkdir()
+        profile = self.tmp_path / "memory-ip.yml"
+        profile.write_text(
+            "profiles:\n  named:\n    storage: agent-memory\n    worklog: off\n"
+            "    tracker:\n      kind: plane\n    forge:\n      kind: gitea\n"
+            "    instructions:\n      record: [save]\n      search: memory-hint\n"
+            "    hooks:\n      auto_sync: off\n"
+            f"rules:\n  - path: {repo}\n    profile: named\n"
+            f"repos:\n  - path: {repo}\n    profile: named\n    tracker: plane\n    forge: gitea\n"
+            "    plane:\n      projects:\n        - key: CORE\n          title: Core\n          default: true\n",
+            encoding="utf-8",
+        )
+        env = {**self.state_env, "CLAUDE_PROJECT_DIR": str(repo), "FORGE_LEDGER_PROFILES_FILE": str(profile)}
+        out = io.StringIO()
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(session_start, "hub_summary", return_value="허브 요약 줄"),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(session_start.main(), 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[:2], ["forge-ledger 프로필: named", "허브 요약 줄"])
+        self.assertEqual(lines.count("memory-hint"), 1)
+
     def test_session_start_without_network_keeps_one_second_with_records(self) -> None:
         import time
 

@@ -22,7 +22,7 @@ from ledger import proc, stdio  # noqa: E402
 from ledger.flows import Repo  # noqa: E402
 from ledger.factory import connection_env, forge_credentials  # noqa: E402
 from ledger.profiles import REPO_ENTRY_GUIDE  # noqa: E402
-from ledger.records import RepoLedgerStore, make_record_store  # noqa: E402
+from ledger.records import RepoLedgerStore  # noqa: E402
 from ledger.settings import RepoSettings, resolve_settings  # noqa: E402
 from ledger.history import parse_history  # noqa: E402
 from ledger.hubstore import DB_NAME, HubStore, load_registry  # noqa: E402
@@ -166,8 +166,10 @@ _UNREGISTERED_HINT = "허브 미등록: ledger sync로 등록하면 진행 상�
 
 
 def _local_sections(settings: RepoSettings) -> list[tuple[str, list[str]]]:
-    """저장소 파일에서 읽는 최근 결정·사실(네트워크 없음). 메모리 저장 방식은 파일이 없어 비어 있다."""
-    store = RepoLedgerStore(settings.repo.root) if settings.storage == "repo-ledger" else make_record_store(settings)
+    """저장소 파일에서 읽는 최근 결정·사실(네트워크 없음). 메모리 저장 방식은 읽을 파일이 없어 비어 있다."""
+    if settings.storage != "repo-ledger":
+        return []
+    store = RepoLedgerStore(settings.repo.root)
     try:
         decisions, facts = store.recent_decisions(3), store.recent_facts(3)
     except Exception:  # 기록 파일 손상이 요약을 막지 않는다
