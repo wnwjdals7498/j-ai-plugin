@@ -588,6 +588,10 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(health_calls, sync_calls)
         results.append(["health", health_result])
         results.append(["worklog", worklog_view(store, date(2026, 11, 1), date(2026, 11, 30), None)])
+        # 아무것도 바뀌지 않은 두 번째 대조는 평시 호출 수 안에서 끝난다(작업 상세·문서·상태 표를 다시 읽지 않는다).
+        result = self.sync_hub()
+        self.assertEqual(result[0], 0, result)
+        results.append(["sync again", result])
         (self.repo / ".ledger" / "ledger.yml").unlink()
         result = self.sync_hub()
         self.assertEqual(result[0], 0, result)

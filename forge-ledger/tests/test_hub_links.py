@@ -415,6 +415,17 @@ class PlaneBudgetTest(_HubCase):
         self.assertLessEqual(steady["plane"].api_calls, 3)
         self.assertEqual(self.plane.names[-3:], ["list_project_infos", "current_cycle", "list_items"])
 
+    def test_unknown_state_and_label_ids_do_not_reread_tables_every_sync(self) -> None:
+        self.plane.add_item(1, "s-ghost", labels=("l-ghost",))
+        self.sync()
+        self.assertEqual(self.plane.names.count("list_states"), 1)
+        self.assertEqual(self.plane.names.count("list_labels"), 1)
+        [view] = self.store.entities(self.repo_id(), "work_item")
+        self.assertEqual((view.attrs["state"], view.attrs["labels"]), ("", []))  # 모르는 상태는 빈 값
+        steady = self.sync()
+        self.assertEqual(steady["plane"].api_calls, 3)
+        self.assertEqual(self.plane.names.count("list_states"), 1)
+
     def test_restore_shares_one_budget_between_relations_and_comments_and_resumes(self) -> None:
         for number in range(1, 41):
             self.plane.add_item(number)

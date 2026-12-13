@@ -456,13 +456,22 @@ def _collect_items(
         meta = prior_meta.get(key, {})
         states: dict[str, str] = dict(meta.get("states", {}))
         labels: dict[str, str] = dict(meta.get("labels", {}))
-        if any(str(item.get("state")) not in states for item in items):
+        missing: list[str] = list(meta.get("missing", []))  # 표를 읽고도 없던 id. 다시 읽어도 소용없으므로 기억한다
+        used_states = {str(item["state"]) for item in items if item.get("state")}
+        used_labels = {str(label) for item in items for label in item.get("labels") or []}
+        if used_states - states.keys() - set(missing):
             states = {str(row["id"]): state_kind(str(row.get("group", ""))) or "" for row in pm.list_states(project_id)}
+            missing = [value for value in missing if value not in states]
+            missing.extend(sorted(used_states - states.keys()))
             spent += 1
-        if any(str(label) not in labels for item in items for label in item.get("labels") or []):
+        if used_labels - labels.keys() - set(missing):
             labels = {str(row["id"]): str(row.get("name", "")) for row in pm.list_labels(project_id)}
+            missing = [value for value in missing if value not in labels]
+            missing.extend(sorted(used_labels - labels.keys() - set(missing)))
             spent += 1
-        meta_rows.append(EntityRow("tracker_meta", key, "open", {"states": states, "labels": labels}))
+        meta_rows.append(
+            EntityRow("tracker_meta", key, "open", {"states": states, "labels": labels, "missing": sorted(set(missing))})
+        )
         for item in items:
             code_of[str(item["id"])] = f"{key}-{item['sequence_id']}"
         by_source = _by_source(items)
