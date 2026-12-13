@@ -22,11 +22,12 @@ from ledger import proc, stdio  # noqa: E402
 from ledger.flows import Repo  # noqa: E402
 from ledger.factory import connection_env, forge_credentials  # noqa: E402
 from ledger.profiles import REPO_ENTRY_GUIDE  # noqa: E402
+from ledger.records import RepoLedgerStore, make_record_store  # noqa: E402
 from ledger.settings import RepoSettings, resolve_settings  # noqa: E402
 from ledger.history import parse_history  # noqa: E402
 from ledger.hubstore import DB_NAME, HubStore, load_registry  # noqa: E402
 from ledger.hubsync import project_root  # noqa: E402
-from ledger.hubview import render_session, repo_summary  # noqa: E402
+from ledger.hubview import render_session, repo_summary, started_items  # noqa: E402
 from ledger.locations import native_path, path_key  # noqa: E402
 from ledger.ratelimit import default_state_dir  # noqa: E402
 from ledger.worklog import LocalLog  # noqa: E402
@@ -142,6 +143,48 @@ def hub_summary(repo_root: Path, env: Mapping[str, str], now: datetime) -> Optio
     if repo is None:
         return None
     return render_session(repo_summary(store, repo, now), now)
+
+
+def hub_started(repo_root: Path, env: Mapping[str, str]) -> list[str]:
+    """허브 DB에 있는 진행 중 작업 줄. 허브가 저장소를 모르면 비어 있다."""
+    state_dir = default_state_dir(env)
+    if not (state_dir / DB_NAME).is_file():
+        return []
+    store = HubStore(state_dir)
+    repo = store.find_repo_by_path(str(repo_root.resolve()))
+    return [] if repo is None else started_items(store, repo.id)
+
+
+_UNREGISTERED_HINT = "허브 미등록: ledger sync로 등록하면 진행 상황이 보입니다. 이어받을 작업은 ledger next"
+
+
+def _local_sections(settings: RepoSettings) -> list[tuple[str, list[str]]]:
+    """저장소 파일에서 읽는 최근 결정·사실(네트워크 없음). 메모리 저장 방식은 파일이 없어 비어 있다."""
+    store = RepoLedgerStore(settings.repo.root) if settings.storage == "repo-ledger" else make_record_store(settings)
+    try:
+        decisions, facts = store.recent_decisions(3), store.recent_facts(3)
+    except Exception:  # 기록 파일 손상이 요약을 막지 않는다
+        return []
+    return [("최근 결정", decisions or []), ("최근 사실", facts or [])]
+
+
+def _fit_sections(sections: list[tuple[str, list[str]]], limit: int) -> str:
+    """제목 아래 줄을 `limit`자 안에 맞춘다. 넘치면 가장 긴 마지막 줄부터 덜어내고 `… 외 N건`을 남긴다."""
+    kept = [(heading, list(lines), len(lines)) for heading, lines in sections if lines]
+
+    def output() -> str:
+        blocks = []
+        for heading, lines, total in kept:
+            omitted = total - len(lines)
+            blocks.append("\n".join([heading, *lines, *([f"… 외 {omitted}건"] if omitted else [])]))
+        return "\n".join(blocks)
+
+    while output() and len(output()) > limit:
+        candidates = [lines for _, lines, _ in kept if lines]
+        if not candidates:
+            return ""
+        max(candidates, key=lambda lines: len(lines[-1])).pop()
+    return output()
 
 
 def _last_sync_start(state_dir: Path, path: str) -> Optional[datetime]:
@@ -333,11 +376,14 @@ def _print_summary(
     repo_root: Path, child_env: dict[str, str], settings: RepoSettings, now: datetime, pending: int
 ) -> None:
     try:
-        text = hub_summary(repo_root, child_env, now)
+        hub_text = hub_summary(repo_root, child_env, now)
     except Exception:
-        text = None
+        hub_text = None
+    text = hub_text
     if text is None:
         text = summary(repo_root, settings.repo) if settings.storage == "repo-ledger" else ""
+        if text or (settings.storage == "agent-memory" and settings.has_repo_entry):
+            text = "\n".join(part for part in (text, _UNREGISTERED_HINT) if part)
     if settings.profile != "default":
         text = "\n".join(part for part in (f"forge-ledger 프로필: {settings.profile}", text) if part)
     if settings.storage == "agent-memory" and not settings.has_repo_entry:
@@ -345,6 +391,17 @@ def _print_summary(
     search_text = settings.search_line
     pending_text = f"작업 일지 미전송 {pending}건" if pending else ""
     # 세션 시작은 허브 DB와 저장소 파일만 읽는다. Plane·Outline에는 호출하지 않고, 갱신은 백그라운드 동기화가 맡는다.
+    sections: list[tuple[str, list[str]]] = []
+    if hub_text is not None:
+        try:
+            sections.append(("진행 중", hub_started(repo_root, child_env)))
+        except Exception:  # 허브를 읽지 못해도 요약은 나간다
+            pass
+    sections.extend(_local_sections(settings))
+    # 뒤에 붙을 줄을 남기고, 허브 요약은 자르지 않은 채 남는 자리에만 덧붙인다.
+    reserve = sum(len(line) + 1 for line in (search_text, pending_text) if line)
+    extra = _fit_sections(sections, max(0, 1498 - len(text or "") - reserve - 1))
+    text = "\n".join(part for part in (text, extra) if part)
     if search_text:
         text = (
             (text or "")[: max(0, 1498 - len(search_text) - (len(pending_text) + 1 if pending_text else 0))] + "\n"

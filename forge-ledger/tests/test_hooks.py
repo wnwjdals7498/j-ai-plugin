@@ -933,8 +933,8 @@ class HooksTest(unittest.TestCase):
         run_id = store.start_run(source_id, repo_id, _iso(synced_at))
         store.finish_run(run_id, "partial", 3, "", _iso(synced_at), truncated=True)
         stamp = _iso(synced_at)
-        work = {"title": "병렬 작업", "state": "unstarted", "labels": [], "priority": "none", "relations_at": stamp}
-        pinned = {"title": "고정 작업", "state": "started", "labels": [], "priority": "none", "relations_at": stamp}
+        work = {"code": "CORE-1", "project": "CORE", "title": "병렬 작업", "state": "unstarted", "labels": [], "priority": "none", "relations_at": stamp}
+        pinned = {"code": "CORE-2", "project": "CORE", "title": "고정 작업", "state": "started", "labels": [], "priority": "none", "relations_at": stamp}
         store.apply_kind(
             source_id,
             repo_id,
@@ -962,6 +962,75 @@ class HooksTest(unittest.TestCase):
             any(line.startswith("  경고: 불완전 동기화: 문서 본문을 일부만 읽음") for line in lines), r.stdout
         )
         self.assertTrue(any(line.startswith("  경고: 고정 문서 변경됨: CORE-2 docAAAA@2") for line in lines), r.stdout)
+
+    def test_session_start_restores_recent_records_from_local_files(self) -> None:
+        from ledger.facts import Fact, upsert_fact
+
+        upsert_fact(self.repo / ".ledger/facts.md", Fact("F1", "Active", "2026-11-25", "첫 사실", ""))
+        upsert_fact(self.repo / ".ledger/facts.md", Fact("F2", "Active", "2026-11-26", "둘째 사실", ""))
+        r = run_hook("session_start.py", {}, env={**self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo)})
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        lines = r.stdout.splitlines()
+        self.assertEqual(
+            lines[1:],
+            [
+                "허브 미등록: ledger sync로 등록하면 진행 상황이 보입니다. 이어받을 작업은 ledger next",
+                "최근 결정",
+                "- D-261123-0002 두 번째 결정",
+                "- D-261123-0001 초기 결정",
+                "최근 사실",
+                "- F2 둘째 사실",
+                "- F1 첫 사실",
+            ],
+        )
+        self.assertTrue(lines[0].startswith("forge-ledger: Plane 프로젝트 3개"))
+
+    def test_session_start_shows_started_work_from_hub_and_no_unregistered_hint(self) -> None:
+        self._seed_hub_with_warnings(NOW - timedelta(minutes=5))
+        r = run_hook("session_start.py", {}, env={**self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo)})
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        lines = r.stdout.splitlines()
+        self.assertIn("진행 중", lines)
+        self.assertEqual(lines[lines.index("진행 중") + 1], "- CORE-2 고정 작업")
+        self.assertNotIn("- CORE-1 병렬 작업", lines[lines.index("진행 중") :])  # 착수 전 작업은 진행 중이 아니다
+        self.assertEqual(lines[lines.index("진행 중") + 2], "최근 결정")
+        self.assertFalse(any("허브 미등록" in line for line in lines))
+        self.assertLessEqual(len(r.stdout.rstrip("\n")), 1499)
+
+    def test_session_start_drops_extra_lines_before_cutting_hub_text(self) -> None:
+        env = {**self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo)}
+        LocalLog(self.state_dir).append(new_entry("작업", source="manual", env=env, now=NOW))
+        for size, expect_records in ((1000, True), (1480, False)):
+            with self.subTest(hub_size=size):
+                out = io.StringIO()
+                with (
+                    patch.dict(os.environ, env, clear=True),
+                    patch.object(session_start, "hub_summary", return_value="가" * size),
+                    patch.object(session_start, "_spawn_detached"),
+                    redirect_stdout(out),
+                ):
+                    self.assertEqual(session_start.main(), 0)
+                output = out.getvalue()
+                self.assertEqual("최근 결정" in output, expect_records)
+                self.assertLessEqual(len(output.rstrip("\n")), 1499)
+                self.assertTrue(output.endswith("\n작업 일지 미전송 1건\n"))
+                self.assertIn("가" * (size if size < 1400 else 1400), output)
+
+    def test_session_start_without_network_keeps_one_second_with_records(self) -> None:
+        import time
+
+        self._seed_hub_with_warnings(NOW - timedelta(hours=1))
+        env = {**self.state_env, "CLAUDE_PROJECT_DIR": str(self.repo), "FORGE_LEDGER_PLANE_URL": "http://127.0.0.1:9"}
+        started = time.monotonic()
+        out = io.StringIO()
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(session_start, "_spawn_detached"),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(session_start.main(), 0)
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertIn("최근 결정", out.getvalue())
 
     def test_session_start_ignores_unresponsive_outline(self) -> None:
         import socket

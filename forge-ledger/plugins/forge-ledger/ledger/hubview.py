@@ -129,6 +129,17 @@ def _work_items(store: HubStore, repo_id: int) -> dict[str, dict[str, Any]]:
     return {view.ext_key: view.attrs for view in store.entities(repo_id, "work_item")}
 
 
+def started_items(store: HubStore, repo_id: int) -> list[str]:
+    """진행 중(`started`) 작업을 `- <코드> <제목>` 줄로 낸다. 프로젝트·번호 순이다. 점유자·인계는 DB에 없다."""
+    rows = [attrs for attrs in _work_items(store, repo_id).values() if attrs["state"] == "started"]
+
+    def order(attrs: dict[str, Any]) -> tuple[str, int]:
+        number = str(attrs["code"]).rpartition("-")[2]
+        return (str(attrs["project"]), int(number) if number.isdecimal() else 0)
+
+    return [f"- {attrs['code']} {attrs['title']}".rstrip() for attrs in sorted(rows, key=order)]
+
+
 def doc_titles(store: HubStore, repo_id: int) -> dict[str, str]:
     """문서 `urlId` → 제목. 허브가 수집한 문서가 없으면 비어 있다."""
     return {view.ext_key: str(view.attrs.get("title", "")) for view in store.entities(repo_id, "doc")}
