@@ -50,7 +50,7 @@ class LayoutTest(unittest.TestCase):
                 self.assertTrue(line.startswith(WRAPPER_LINE), f"{path}: {line}")
             if lines:
                 counts[top] += len(lines)
-        self.assertEqual(counts, {"commands": 9, "skills": 11, "docs": 5})
+        self.assertEqual(counts, {"commands": 10, "skills": 11, "docs": 5})
 
     def test_command_and_skill_blocks_name_the_bash_tool(self) -> None:
         checked = 0
@@ -64,7 +64,7 @@ class LayoutTest(unittest.TestCase):
                     with self.subTest(path=path.name, line=line):
                         self.assertIn("Bash 도구로 실행한다(PowerShell 도구 아님)", lines[fence - 1])
                     checked += 1
-        self.assertEqual(checked, 20)
+        self.assertEqual(checked, 21)
 
     def test_migration_skill_and_command_exist(self) -> None:
         self.assertTrue((PLUGIN / "skills/ledger-migrate/SKILL.md").is_file())
@@ -89,9 +89,13 @@ class LayoutTest(unittest.TestCase):
                 "worklog_project_key",
                 "worklog_host_label",
                 "worklog_auto",
+                "outline_url",
+                "outline_api_key",
             },
         )
         optional_names = {
+            "outline_url",
+            "outline_api_key",
             "plane_url",
             "plane_api_key",
             "plane_mcp_url",
@@ -105,6 +109,7 @@ class LayoutTest(unittest.TestCase):
         )
         self.assertIs(uc["gitea_token"]["sensitive"], True)
         self.assertIs(uc["gitlab_token"]["sensitive"], True)
+        self.assertIs(uc["outline_api_key"]["sensitive"], True)
         self.assertEqual(uc["dashboard_bind"]["default"], "127.0.0.1")
         self.assertTrue(uc["plane_api_key"]["sensitive"])
         self.assertEqual(uc["plane_workspace"]["default"], "forge")
