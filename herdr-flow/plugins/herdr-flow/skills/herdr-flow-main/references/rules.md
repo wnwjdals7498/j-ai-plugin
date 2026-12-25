@@ -130,7 +130,8 @@ CREW release <name>                            # 검증 끝, 후속 작업 없�
 - 완료는 에이전트 상태(`agent wait`)와 화면 출력(`CREW-DONE`)을 함께 본다. 둘 다 아니면 `herdr agent read <name> --source recent-unwrapped --lines 80`으로 상태를 확인한다. 시간 초과는 전달 실패의 증거가 아니므로 같은 지시를 다시 보내지 않는다.
 - agy 서브는 idle이어도 백그라운드 작업이 남아 있을 수 있다. agy 서브의 완료는 `CREW-DONE` 출력과 보고서 파일이 모두 있을 때로 본다.
 - 같은 에이전트·모델이 맞고 맥락이 이어지는 다음 작업은 idle 서브에 새 지시문을 보낸다(새 서브를 만들지 않는다).
-- `CREW launch`가 `BLOCKED <name> <pane>`(종료 코드 4)를 내거나 서브가 `blocked`(승인·질문·폴더 신뢰 창)이면 `herdr agent read <name> --source visible`로 화면을 읽고 사용자에게 묻는다. 메인이 임의로 승인하지 않는다. 사용자가 고른 답만 `herdr agent send-keys`로 보낸다.
+- `CREW launch`가 `BLOCKED <name> <pane>`(종료 코드 4)를 내거나 서브가 `blocked`(권한·폴더 신뢰 창)이면 `herdr agent read <name> --source visible`로 화면을 읽고 메인이 [`resume.md`](resume.md) 4절 기준으로 직접 판단한다. "승인" 열에 드는 요청은 메인이 `herdr agent send-keys`로 승인하고, "사용자에게 묻기" 열에 드는 요청과 기준으로 판단이 서지 않는 요청만 사용자에게 묻는다. 서브의 질문(`CREW-QUESTION`)은 승인 창이 아니므로 사용자에게 묻는다.
+- 사용자가 "승인은 모두 물어봐"처럼 되돌리면 그 말을 따른다(규칙 머리의 사용자 지정 우선).
 - `herdr agent prompt` 뒤에도 서브가 idle이고 화면 입력창에 지시 문장이 남아 있으면 `herdr agent send-keys <name> enter`를 1번 보낸다. 같은 지시를 다시 붙여 넣지 않는다.
 - 메인 패널에는 입력을 보내지 않는다.
 
@@ -138,7 +139,7 @@ CREW release <name>                            # 검증 끝, 후속 작업 없�
 
 | 대상 | 증상 | 조치 |
 |---|---|---|
-| 새 폴더의 codex·agy·claude 서브 | 시작 직후 폴더 신뢰 창(`BLOCKED`) | 사용자가 신뢰 여부를 고른다. 도구·폴더마다 한 번 저장된다. |
+| 새 폴더의 codex·agy·claude 서브 | 시작 직후 폴더 신뢰 창(`BLOCKED`) | 작업 폴더면 메인이 신뢰를 고른다([`resume.md`](resume.md) 4절). 작업 폴더가 아니면 같은 절 6항을 따른다. 도구·폴더마다 한 번 저장된다. |
 | Codex 메인 | 세션 시작 훅이 실행되지 않음(`/hooks`에서 SessionStart가 미승인) | 사용자가 Codex에서 `/hooks`를 열어 herdr-flow 훅을 신뢰한다. |
 | Claude 메인 | 스킬의 `references/rules.md` 읽기에서 "Allow this read outside the working directories?" | 사용자가 답을 고른다. "계속 허용"을 고르면 다시 묻지 않는다. |
 
@@ -152,6 +153,8 @@ CREW release <name>                            # 검증 끝, 후속 작업 없�
 4. 확인 명령과 기대 출력
 5. 제약: 너는 서브 세션이며 다른 에이전트에게 위임하지 않는다. push·배포·파괴적 명령은 지시문에 명시된 경우만 한다.
 6. 보고: `$RUN/<task-id>.report.md`에 결과 한 줄 → 근거(파일:줄, 실행 명령, 출력 원문) → 스스로 정한 판단 → 미완료·위험 순서로 쓰고, 화면에 `CREW-DONE <task-id>` 한 줄을 출력한다.
+
+지시문에 `hflow` 명령을 넣을 때는 **서브의 호스트** 기준으로 쓴다. `hflow`가 PATH에 들어가는 것은 플러그인을 설치한 claude뿐이다. codex·agy·opencode 서브에는 [`hosts.md`](hosts.md)의 `python <hflow 폴더>/scripts/hflow.py` 전체 경로를 적는다. 그냥 `hflow`라고 쓰면 서브가 실행 파일을 찾지 못하고 권한 창이나 실패로 멈춘다.
 
 교차 확인 지시문에는 앞선 결론을 쓰지 않는다.
 
@@ -180,5 +183,6 @@ CREW release <name>                            # 검증 끝, 후속 작업 없�
 | "같은 Claude인데 괜찮겠지" | 메인과 같은 에이전트는 마지막 순위다. claude-co와 claude-per는 서로 다른 에이전트다. |
 | "서브 하나만 더 만들자" | 스페이스당 서브 4개가 상한이다. `release`하거나 기다린다. |
 | "결과가 그럴듯하다" | S 등급·무료 결과는 7절 검증 전에는 사실이 아니다. |
-| "서브가 승인 창에서 멈췄으니 눌러 주자" | 사용자에게 묻는다. 사용자가 "해도 되는 일이면 허용"을 위임한 경우만 `references/resume.md` 4절 기준으로 메인이 직접 승인한다(자동 승인 도구는 없다). |
+| "서브가 승인 창에서 멈췄으니 일단 사용자에게 넘기자" | 메인이 `references/resume.md` 4절 기준으로 판단해 직접 승인한다. 사용자에게는 "사용자에게 묻기" 열의 요청과 판단이 서지 않는 요청만 묻는다(자동 승인 도구는 없다). |
+| "서브 지시문에도 `hflow`라고 쓰면 되겠지" | claude 외 서브는 PATH에 `hflow`가 없다. `python <hflow 폴더>/scripts/hflow.py`로 쓴다. |
 | "서브가 멈췄는지 가끔 들여다보자" | 띄우자마자 `hflow watch`를 백그라운드로 건다(`references/resume.md`). |
