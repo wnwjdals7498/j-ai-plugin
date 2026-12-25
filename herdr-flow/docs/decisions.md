@@ -309,3 +309,10 @@ hf-s3에서 원본 코드로는 herdr 패널 방식이 끝까지 돌지 않았�
 - **그래서**: codex 호스트만 `hookSpecificOutput.additionalContext` JSON으로 낸다. 안내문의 머리말 `[herdr-flow]`를 바꾸는 방법은 claude·agy·OpenCode의 출력까지 바뀌어 쓰지 않았다.
 - **시험**: `tests/codexsupport.py`가 판정 규칙을 흉내 낸다. `[herdr-flow]` 글이 들어 있는지만 보던 시험은 이 버그를 놓쳤다.
 - **PreToolUse는 맞다**: codex에는 허용이면 출력 없이 0, 차단이면 종료 코드 2와 stderr 사유만 낸다(`events/pre_tool_use.rs`).
+
+## 서브 권한 창은 메인이 관리 (0.1.3)
+
+- **바뀐 것**: 대화형 모드에서 서브의 권한·폴더 신뢰 창은 메인이 `resume.md` 4절 기준으로 직접 판단한다. 전에는 사용자가 위임한 경우에만 메인이 승인했고 기본은 사용자에게 묻기였다.
+- **이유**: 실제 사용에서 저장소 읽기·dry-run 같은 요청까지 사용자에게 넘어가 서브가 오래 멈췄다. 사용자가 승인 관리를 메인에게 맡기라고 정했다.
+- **그대로 둔 것**: `git push`·`--force`·대량 삭제·외부 전송·비밀값은 여전히 사용자에게 묻는다. 서브의 질문(`CREW-QUESTION`)도 사용자에게 묻는다. 데몬 모드(`daemon.md`)는 자동 승인하지 않는 규칙을 유지한다. 사용자가 "모두 물어봐"라고 하면 그 말이 우선한다.
+- **지시문의 `hflow`**: claude 외 서브(codex·agy·opencode)에는 PATH에 `hflow`가 없어서, 지시문에 `hflow`만 쓰면 agy가 "실행 파일을 확인할 수 없다"며 권한 창으로 멈췄다. 지시문에는 서브 호스트 기준 `python <hflow 폴더>/scripts/hflow.py`를 쓴다고 `rules.md` 6절에 적었다.
